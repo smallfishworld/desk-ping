@@ -19,6 +19,7 @@ export interface GatewayConfig {
   discoveryPort: number;
   logRetentionDays: number;
   historyRetentionDays: number;
+  suppressSuccess: boolean;
 }
 
 const DEFAULTS: GatewayConfig = {
@@ -33,6 +34,8 @@ const DEFAULTS: GatewayConfig = {
   discoveryPort: 49321,
   logRetentionDays: 30,
   historyRetentionDays: 90,
+  // 评审成功无缺陷（level=success）默认不弹窗，只记录不推送
+  suppressSuccess: true,
 };
 
 export function loadConfig(configPath?: string): GatewayConfig {

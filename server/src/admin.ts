@@ -97,7 +97,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     <h2>推送记录</h2>
     <div class="row" style="margin-bottom:12px">
       <label>用户名过滤<input id="hUser" placeholder="留空查全部"></label>
-      <label>状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option></select></label>
+      <label>状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
       <button onclick="loadHistory()">查询</button>
     </div>
     <div id="history"></div>
@@ -117,6 +117,7 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     <div class="row">
       <label>日志保留天数<input id="logDays" type="number" min="0"></label>
       <label>推送记录保留天数<input id="histDays" type="number" min="0"></label>
+      <label style="display:flex;align-items:center;gap:6px;padding-bottom:9px"><input id="suppressSuccess" type="checkbox" style="min-width:0">评审成功无缺陷不弹窗</label>
       <button onclick="saveSettings()">保存并立即清理</button>
     </div>
     <div id="setMsg" class="msg"></div>
@@ -200,7 +201,7 @@ async function loadHistory() {
     if (st) q.set('status', st);
     q.set('limit', '100');
     const r = await api('/api/v1/admin/history?' + q.toString());
-    const statusText = { delivered: '<span style="color:#2e9e5b">已送达</span>', queued: '<span style="color:#e8a13a">排队中</span>', expired: '<span style="color:#d64545">已过期</span>' };
+    const statusText = { delivered: '<span style="color:#2e9e5b">已送达</span>', queued: '<span style="color:#e8a13a">排队中</span>', expired: '<span style="color:#d64545">已过期</span>', suppressed: '<span style="color:#999">已抑制</span>' };
     document.getElementById('history').innerHTML = r.history.length
       ? '<table><tr><th>时间</th><th>收件人</th><th>来源</th><th>标题</th><th>级别</th><th>状态</th><th>送达时间</th></tr>' +
         r.history.map(h => '<tr><td>' + fmtTime(h.createdAt) + '</td><td>' + esc(h.receiver) + '</td><td>' + esc(h.app) + '</td><td>' + esc(h.title) + '</td><td>' + esc(h.level) + '</td><td>' + (statusText[h.status] || esc(h.status)) + '</td><td>' + (h.deliveredAt ? fmtTime(h.deliveredAt) : '-') + '</td></tr>').join('') + '</table>'
@@ -234,6 +235,7 @@ async function loadSettings() {
     const s = await api('/api/v1/admin/settings');
     document.getElementById('logDays').value = s.logRetentionDays;
     document.getElementById('histDays').value = s.historyRetentionDays;
+    document.getElementById('suppressSuccess').checked = Boolean(s.suppressSuccess);
   } catch (e) { /* ignore */ }
 }
 async function saveSettings() {
@@ -241,7 +243,8 @@ async function saveSettings() {
   try {
     const r = await api('/api/v1/admin/settings', { method: 'POST', body: JSON.stringify({
       logRetentionDays: Number(document.getElementById('logDays').value),
-      historyRetentionDays: Number(document.getElementById('histDays').value)
+      historyRetentionDays: Number(document.getElementById('histDays').value),
+      suppressSuccess: document.getElementById('suppressSuccess').checked
     })});
     el.className = 'msg ok';
     el.textContent = '已保存：日志保留 ' + r.logRetentionDays + ' 天，推送记录保留 ' + r.historyRetentionDays + ' 天，清理已执行';

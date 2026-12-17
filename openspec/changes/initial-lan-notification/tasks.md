@@ -16,6 +16,7 @@
 - [x] 1.12 日志系统：按天落盘 data/logs/、管理界面 SSE 实时窗口、保留天数可设置自动清理
 - [x] 1.13 推送记录：message_history 入库（状态 queued/delivered/expired）、管理界面可查、保留天数可设置自动清理
 - [x] 1.14 服务化部署：systemd 系统级与 --user 模式单元文件、Windows WinSW/NSSM 服务配置
+- [x] 1.15 成功无缺陷通知默认抑制（只记历史不弹窗，管理界面可开关）
 
 ## 2. Agent（C# .NET Framework 4.8）
 

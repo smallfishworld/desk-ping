@@ -25,6 +25,7 @@ before(async () => {
     discoveryPort: 0,
     logRetentionDays: 30,
     historyRetentionDays: 90,
+    suppressSuccess: true,
   };
   gateway = new Gateway(cfg);
   const port = await gateway.start();
@@ -82,12 +83,12 @@ test('鉴权失败返回 401', async () => {
 test('在线投递 + ack 后不再补推', async () => {
   const agent = await connectAgent('ZhangSan');
   await agent.waitFor('registered');
-  const r = await notify([{ receiverUid: 'zhangsan', title: '评审完成', body: 'r123 通过', url: 'http://hub/r/1', level: 'success' }]);
+  const r = await notify([{ receiverUid: 'zhangsan', title: '评审完成', body: 'r123 发现 2 个问题', url: 'http://hub/r/1', level: 'warning' }]);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.rejected, []);
   const msg = await agent.waitFor('notify');
   assert.equal(msg.title, '评审完成');
-  assert.equal(msg.level, 'success');
+  assert.equal(msg.level, 'warning');
   assert.equal(msg.app, 'code-review-hub');
   agent.ws.send(JSON.stringify({ type: 'ack', v: 1, id: msg.id }));
   await new Promise((r2) => setTimeout(r2, 100));
@@ -182,7 +183,7 @@ test('管理员初始密码：随机生成存 txt，强制改密后删除', asyn
     host: '127.0.0.1', port: 0, dataDir: dir,
     apps: [{ id: 'app', key: 'k' }], adminKey: '',
     queueTtlDays: 7, maxQueuePerUser: 10, heartbeatSec: 30, discoveryPort: 0,
-    logRetentionDays: 30, historyRetentionDays: 90,
+    logRetentionDays: 30, historyRetentionDays: 90, suppressSuccess: true,
   };
   const gw = new Gateway(cfg);
   const port = await gw.start();
@@ -246,5 +247,24 @@ test('推送记录入历史，ack 后状态 delivered', async () => {
   assert.equal(history[0].title, '历史记录测试');
   assert.equal(history[0].status, 'delivered');
   assert.ok(history[0].deliveredAt > 0);
+  agent.ws.close();
+});
+
+test('成功无缺陷通知默认抑制：不弹窗、历史记 suppressed', async () => {
+  const agent = await connectAgent('quietuser');
+  await agent.waitFor('registered');
+  const r = await notify([{ receiverUid: 'quietuser', title: '评审通过无缺陷', level: 'success' }]);
+  assert.equal(r.status, 200);
+  await new Promise((r2) => setTimeout(r2, 250));
+  assert.equal(agent.messages.filter((m) => m.type === 'notify').length, 0);
+  // 高优先级成功通知不抑制
+  await notify([{ receiverUid: 'quietuser', title: '重要里程碑通过', level: 'success', priority: 'high' }]);
+  const msg = await agent.waitFor('notify');
+  assert.equal(msg.title, '重要里程碑通过');
+  const res = await fetch(`${base}/api/v1/admin/history?receiver=quietuser`, {
+    headers: { 'x-admin-key': 'test-admin' },
+  });
+  const { history } = await res.json();
+  assert.ok(history.some((h: any) => h.title === '评审通过无缺陷' && h.status === 'suppressed'));
   agent.ws.close();
 });

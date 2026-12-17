@@ -60,6 +60,8 @@ export class Gateway {
     if (logDays) cfg.logRetentionDays = Number(logDays);
     const histDays = this.store.getSetting('historyRetentionDays');
     if (histDays) cfg.historyRetentionDays = Number(histDays);
+    const suppress = this.store.getSetting('suppressSuccess');
+    if (suppress !== null) cfg.suppressSuccess = suppress === '1';
     this.tlsEnabled = Boolean(cfg.tls?.cert && cfg.tls?.key);
     if (this.tlsEnabled) {
       const certPem = fs.readFileSync(cfg.tls!.cert, 'utf8');
@@ -204,13 +206,14 @@ export class Gateway {
         logRetentionDays: this.cfg.logRetentionDays,
         historyRetentionDays: this.cfg.historyRetentionDays,
         queueTtlDays: this.cfg.queueTtlDays,
+        suppressSuccess: this.cfg.suppressSuccess,
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/settings') {
       if (!this.checkAdmin(req, res)) return;
       return readBody(req, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
-        let input: { logRetentionDays?: number; historyRetentionDays?: number };
+        let input: { logRetentionDays?: number; historyRetentionDays?: number; suppressSuccess?: boolean };
         try {
           input = JSON.parse(body) as typeof input;
         } catch {
@@ -224,13 +227,18 @@ export class Gateway {
           this.cfg.historyRetentionDays = Math.max(0, Math.floor(input.historyRetentionDays));
           this.store.setSetting('historyRetentionDays', String(this.cfg.historyRetentionDays));
         }
+        if (input.suppressSuccess !== undefined) {
+          this.cfg.suppressSuccess = Boolean(input.suppressSuccess);
+          this.store.setSetting('suppressSuccess', this.cfg.suppressSuccess ? '1' : '0');
+        }
         this.logger.info(
-          `保留策略更新：日志 ${this.cfg.logRetentionDays} 天，推送记录 ${this.cfg.historyRetentionDays} 天`,
+          `设置更新：日志保留 ${this.cfg.logRetentionDays} 天，记录保留 ${this.cfg.historyRetentionDays} 天，成功通知抑制 ${this.cfg.suppressSuccess ? '开' : '关'}`,
         );
         this.retentionTick();
         json(res, 200, {
           logRetentionDays: this.cfg.logRetentionDays,
           historyRetentionDays: this.cfg.historyRetentionDays,
+          suppressSuccess: this.cfg.suppressSuccess,
         });
       });
     }
@@ -338,8 +346,14 @@ export class Gateway {
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
-        this.store.enqueue(msg);
         this.store.recordHistory(msg);
+        if (this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal') {
+          // 评审成功无缺陷不弹窗：只记历史，不入队不推送
+          this.store.markSuppressed(msg.id);
+          this.logger.info(`成功通知已抑制 app=${app} receiver=${receiver} title=${item.title}`);
+          return;
+        }
+        this.store.enqueue(msg);
         this.deliver(msg);
         this.logger.info(`推送入队 app=${app} receiver=${receiver} title=${item.title}`);
       });

@@ -117,6 +117,10 @@ export class Store {
       .run(m.id, m.app, m.receiver, m.title, m.body, m.url, m.level, m.priority, m.createdAt);
   }
 
+  markSuppressed(id: string): void {
+    this.db.prepare(`UPDATE message_history SET status = 'suppressed' WHERE id = ?`).run(id);
+  }
+
   markDelivered(id: string): void {
     this.db
       .prepare(`UPDATE message_history SET status = 'delivered', delivered_at = ? WHERE id = ?`)
