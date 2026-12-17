@@ -43,7 +43,7 @@ def smoke(archive):
         (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("DESKPING_") and k not in ("NODE_OPTIONS", "NODE_PATH")}
         if windows:
-            system32 = Path(env["SystemRoot"]) / "System32"
+            system32 = Path(os.environ["SystemRoot"]) / "System32"
             env["PATH"] = str(system32)
             runtime = root / "runtime" / "node.exe"
             identity = subprocess.check_output([runtime, "-p", "process.arch+' '+process.version"], env=env, text=True).strip()
