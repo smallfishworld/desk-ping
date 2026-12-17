@@ -1,0 +1,93 @@
+"""Run an extracted gateway package via its launcher in a disposable directory."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tarfile
+import tempfile
+import time
+import urllib.request
+import zipfile
+from contextlib import closing
+from pathlib import Path
+
+
+def smoke(archive):
+    windows = archive.suffix == ".zip"
+    if windows != (os.name == "nt"):
+        raise ValueError("Run the package on its native OS")
+    expected_sha = Path(str(archive) + ".sha256").read_text().split()[0]
+    with archive.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == expected_sha
+
+    with tempfile.TemporaryDirectory(prefix="deskping smoke ") as tmp:
+        work = Path(tmp)
+        if windows:
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(work)
+        else:
+            with tarfile.open(archive) as package:
+                package.extractall(work, filter="data")
+        root, = work.iterdir()
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["candidate"] is True and manifest["component"] == "gateway"
+        for relative, digest in manifest["files"].items():
+            with (root / relative).open("rb") as stream:
+                assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, relative
+
+        config = {"host": "127.0.0.1", "port": 0, "discoveryPort": 0,
+                  "apps": [{"id": "fixture", "key": "fixture-test-key"}]}
+        (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DESKPING_") and k not in ("NODE_OPTIONS", "NODE_PATH")}
+        if windows:
+            system32 = Path(env["SystemRoot"]) / "System32"
+            env["PATH"] = str(system32)
+            runtime = root / "runtime" / "node.exe"
+            identity = subprocess.check_output([runtime, "-p", "process.arch+' '+process.version"], env=env, text=True).strip()
+            expected = "ia32" if manifest["arch"] == "x86" else "x64"
+            assert identity == expected + " v22.24.0", identity
+            command = [system32 / "cmd.exe", "/d", "/c", "call", root / "start.cmd"]
+        else:
+            assert not (root / "runtime").exists()
+            identity = subprocess.check_output(["node", "-p", "process.arch+' '+process.version"], env=env, text=True).strip()
+            command = [root / "start.sh"]
+        with (work / "gateway.log").open("wb") as log_file:
+            # Start outside the archive to check launcher working-directory handling.
+            proc = subprocess.Popen(command, cwd=work, stdout=log_file, stderr=subprocess.STDOUT, env=env)
+            try:
+                for i in range(120):
+                    log = (work / "gateway.log").read_text(encoding="utf-8", errors="replace")
+                    match = re.search(r"127\.0\.0\.1:(\d+) \(HTTP/WS", log)
+                    if match or proc.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                assert match, log
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                base = "http://127.0.0.1:" + match.group(1)
+                with opener.open(base + "/healthz", timeout=5) as res:
+                    assert json.load(res)["ok"] is True
+                push = urllib.request.Request(base + "/api/v1/notify",
+                    data=b'{"items":[{"receiverUid":"fixture","title":"fixture smoke"}]}',
+                    headers={"Content-Type":"application/json","X-API-Key":"fixture-test-key"})
+                with opener.open(push, timeout=5) as res:
+                    assert json.load(res)["rejected"] == []
+                with closing(sqlite3.connect(root / "data" / "desk-ping.db")) as conn:
+                    assert conn.execute("SELECT title FROM messages").fetchall() == [("fixture smoke",)]
+                print(f"{manifest['sourceCommit']}: {identity}; launcher, health, notify and SQLite passed")
+            finally:
+                if proc.poll() is None:
+                    if windows:
+                        subprocess.run([system32 / "taskkill.exe", "/pid", str(proc.pid), "/t", "/f"],
+                                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    else:
+                        proc.terminate()
+                    proc.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    smoke(parser.parse_args().archive.resolve())
