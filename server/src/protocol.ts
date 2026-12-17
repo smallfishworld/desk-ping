@@ -33,6 +33,7 @@ export interface RegisterMessage {
   machine: string;
   platform: string;
   agentVersion: string;
+  notificationPolicy?: boolean;
 }
 
 export interface AckMessage {
@@ -46,7 +47,13 @@ export interface PongMessage {
   v: number;
 }
 
-export type AgentMessage = RegisterMessage | AckMessage | PongMessage;
+export interface NotificationPolicyAck {
+  type: 'notificationPolicyAck';
+  v: number;
+  revision: number;
+}
+
+export type AgentMessage = RegisterMessage | AckMessage | PongMessage | NotificationPolicyAck;
 
 // ---- gateway -> agent ----
 export interface RegisteredMessage {
@@ -88,7 +95,15 @@ export interface NoticeMessage {
   text: string;
 }
 
-export type GatewayMessage = RegisteredMessage | NotifyMessage | PingMessage | MigrateMessage | NoticeMessage;
+export interface NotificationPolicyMessage {
+  type: 'notificationPolicy';
+  v: number;
+  revision: number;
+  durationSec: number | null;
+  sound: boolean | null;
+}
+
+export type GatewayMessage = RegisteredMessage | NotifyMessage | PingMessage | MigrateMessage | NoticeMessage | NotificationPolicyMessage;
 
 export function toNotifyMessage(m: StoredMessage): NotifyMessage {
   return {

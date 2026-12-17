@@ -16,6 +16,7 @@ import {
   type StoredMessage,
 } from './protocol';
 import { Store } from './store';
+import { MAX_POLICY_REVISION, parsePreferences, readNotificationPolicy, type NotificationPolicy } from './notification-policy';
 import { ADMIN_HTML } from './admin';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
@@ -34,11 +35,14 @@ interface AgentConn {
   ip: string;
   connectedAt: number;
   lastSeen: number;
+  supportsPolicy: boolean;
+  policyAckRevision: number | null;
 }
 
 export class Gateway {
   private cfg: GatewayConfig;
   private store: Store;
+  private policy: NotificationPolicy;
   readonly logger: Logger;
   readonly adminAuth: AdminAuth;
   private server: http.Server | https.Server;
@@ -56,6 +60,7 @@ export class Gateway {
     if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
+    this.policy = readNotificationPolicy(this.store.getSetting("notificationPolicy"));
     this.logger = new Logger(cfg.dataDir);
     this.adminAuth = new AdminAuth(cfg.dataDir);
     // 管理界面保存的保留天数覆盖配置文件默认值
@@ -229,6 +234,26 @@ export class Gateway {
         }),
       });
     }
+    if (url.pathname === '/api/v1/admin/notification-policy' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!this.checkPolicyAdmin(req, res)) return;
+      if (req.method === 'GET') return json(res, 200, this.policyStatus());
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        if (!this.checkPolicyAdmin(req, res)) return;
+        let preferences;
+        try { preferences = parsePreferences(JSON.parse(body)); }
+        catch { return json(res, 400, { error: 'bad json' }); }
+        if (preferences === undefined) return json(res, 400, { error: '只允许声音和 3–60 秒显示时长' });
+        if (this.policy.revision >= MAX_POLICY_REVISION)
+          return json(res, 409, { error: '通知设置版本已达到上限，请联系管理员' });
+        const updated = { revision: this.policy.revision + 1, preferences };
+        this.store.setSetting('notificationPolicy', JSON.stringify(updated));
+        this.policy = updated;
+        for (const set of this.agents.values()) for (const agent of set) this.sendPolicy(agent);
+        this.store.audit('notification_policy_updated', `revision=${updated.revision} enabled=${preferences !== null}`);
+        json(res, 200, this.policyStatus());
+      });
+    }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/settings') {
       if (!this.checkAdmin(req, res)) return;
       return json(res, 200, {
@@ -287,6 +312,8 @@ export class Gateway {
           agentVersion: a.agentVersion,
           ip: a.ip,
           connectedAt: a.connectedAt,
+          supportsPolicy: a.supportsPolicy,
+          policyApplied: a.supportsPolicy && a.policyAckRevision === this.policy.revision,
         })),
       );
       return json(res, 200, {
@@ -443,6 +470,39 @@ export class Gateway {
     });
   }
 
+  private checkPolicyAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+    if (!this.tlsEnabled) {
+      json(res, 403, { error: '通知设置管理仅支持 HTTPS' });
+      return false;
+    }
+    const auth = req.headers.authorization;
+    if (typeof auth !== 'string' || !auth.startsWith('Bearer ') || !this.adminAuth.checkToken(auth.slice(7))) {
+      json(res, 401, { error: '请用管理员账号登录' });
+      return false;
+    }
+    return this.checkAdmin(req, res);
+  }
+
+  private policyStatus(): NotificationPolicy & { supportedOnline: number; appliedOnline: number } {
+    let supportedOnline = 0;
+    let appliedOnline = 0;
+    for (const set of this.agents.values()) for (const agent of set) {
+      if (!agent.supportsPolicy) continue;
+      supportedOnline++;
+      if (agent.policyAckRevision === this.policy.revision) appliedOnline++;
+    }
+    return { ...this.policy, supportedOnline, appliedOnline };
+  }
+
+  private sendPolicy(agent: AgentConn): void {
+    if (!agent.supportsPolicy) return;
+    send(agent.ws, {
+      type: 'notificationPolicy', v: PROTOCOL_VERSION, revision: this.policy.revision,
+      durationSec: this.policy.preferences?.durationSec ?? null,
+      sound: this.policy.preferences?.sound ?? null,
+    });
+  }
+
   // ---------- WebSocket ----------
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
     let conn: AgentConn | null = null;
@@ -479,6 +539,8 @@ export class Gateway {
           ip: req.socket.remoteAddress ?? '',
           connectedAt: Date.now(),
           lastSeen: Date.now(),
+          supportsPolicy: this.tlsEnabled && msg.notificationPolicy === true,
+          policyAckRevision: null,
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
@@ -493,6 +555,7 @@ export class Gateway {
           serverTime: Date.now(),
           heartbeatSec: this.cfg.heartbeatSec,
         });
+        this.sendPolicy(conn);
         // offline flush, in order
         for (const m of this.store.listForUser(username)) {
           if (m.expiresAt > Date.now()) send(ws, toNotifyMessage(m));
@@ -503,6 +566,8 @@ export class Gateway {
       if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
         this.store.acknowledge(conn.username, msg.id);
       }
+      if (msg.type === 'notificationPolicyAck' && conn.supportsPolicy && msg.revision === this.policy.revision)
+        conn.policyAckRevision = msg.revision;
       // pong: lastSeen already updated
     });
 

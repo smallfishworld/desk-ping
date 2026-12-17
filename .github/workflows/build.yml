@@ -33,6 +33,29 @@ jobs:
         run: dotnet build agent/DeskPingAgent.csproj -c Release
       - name: Run agent logic tests (net48)
         run: dotnet run --project agent-tests/DeskPingAgentTests.csproj -c Release
+      - name: Package and inspect fixture internal EXE
+        shell: powershell
+        run: |
+          $pem = Get-Content server/test/fixtures-cert.pem -Raw
+          $der = [Convert]::FromBase64String(($pem -replace '-----[^-]+-----', '' -replace '\s', ''))
+          $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($der)).Replace('-', '')
+          ./tools/build-agent.ps1 -GatewayHost 127.0.0.1 -GatewayPort 18443 -Fingerprint $pin -DiscoveryPort 0 -AllowManagedNotifications -OutputDirectory dist/fixture-agent
+          $fixture = [Reflection.Assembly]::LoadFile((Resolve-Path dist/fixture-agent/DeskPing.exe).Path)
+          $generic = [Reflection.Assembly]::LoadFile((Resolve-Path agent/bin/Release/net48/DeskPing.exe).Path)
+          if ($generic.GetManifestResourceNames() -contains 'DeskPing.GatewayDefaults.json') { throw 'Generic EXE contains defaults' }
+          $resource = $fixture.GetManifestResourceStream('DeskPing.GatewayDefaults.json')
+          if ($null -eq $resource) { throw 'Internal EXE missing defaults' }
+          $defaults = (New-Object IO.StreamReader($resource)).ReadToEnd() | ConvertFrom-Json
+          if ($defaults.host -ne '127.0.0.1' -or $defaults.port -ne 18443 -or $defaults.fingerprint -ne $pin -or !$defaults.useTls -or !$defaults.allowManagedNotifications) { throw 'Incorrect fixture defaults' }
+          if (@(Get-ChildItem dist/fixture-agent -File).Count -ne 1) { throw 'Fixture must be a single EXE' }
+          $rejected = $false
+          try { ./tools/build-agent.ps1 -GatewayHost 'https://not-a-host' -Fingerprint $pin } catch { $rejected = $true }
+          if (!$rejected) { throw 'Packaging accepted an invalid hostname' }
+      - name: Upload fixture internal EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskPing-agent-fixture
+          path: dist/fixture-agent/DeskPing.exe
       - name: Upload agent exe
         uses: actions/upload-artifact@v4
         with:

@@ -37,6 +37,7 @@ namespace DeskPing
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
         private bool _registered;
         private int _heartbeatSec;
+        private int _policyRevision;
         private int _failCount;
         private bool _certError;
 
@@ -105,6 +106,7 @@ namespace DeskPing
                     _certError = false;
                     _registered = false;
                     _heartbeatSec = 30;
+                    _policyRevision = 0;
                     using (_ws = new ClientWebSocket())
                         await ConnectAndServe(ct).ConfigureAwait(false);
                 }
@@ -145,7 +147,8 @@ namespace DeskPing
             string register = "{\"type\":\"register\",\"v\":1" +
                 $",\"username\":\"{Json.Escape(_username)}\"" +
                 $",\"machine\":\"{Json.Escape(Environment.MachineName)}\"" +
-                ",\"platform\":\"windows\",\"agentVersion\":\"0.1.0\"}";
+                ",\"platform\":\"windows\",\"agentVersion\":\"0.1.0\"" +
+                (_cfg.CanManageNotifications ? ",\"notificationPolicy\":true" : "") + "}";
             await SendText(register, ct).ConfigureAwait(false);
 
             var buffer = new byte[65536];
@@ -204,6 +207,16 @@ namespace DeskPing
                     OnNotify?.Invoke(n);
                     break;
                 }
+                case "notificationPolicy":
+                    if (_cfg.CanManageNotifications &&
+                        NotificationPreferences.TryParseMessage(obj, out int revision, out var prefs) &&
+                        revision >= _policyRevision && _cfg.TryApplyManagedNotifications(prefs))
+                    {
+                        _policyRevision = revision;
+                        await SendText($"{{\"type\":\"notificationPolicyAck\",\"v\":1,\"revision\":{revision}}}", ct)
+                            .ConfigureAwait(false);
+                    }
+                    break;
                 case "migrate":
                 {
                     string host = Json.GetString(obj, "host");
@@ -212,6 +225,7 @@ namespace DeskPing
                     {
                         _cfg.Host = host;
                         _cfg.Port = port;
+                    _cfg.ReloadManagedNotifications();
                         try { _cfg.Save(); } catch { }
                         // 断开当前连接，RunLoop 会按新地址重连
                         try { _ws?.Abort(); } catch { }
@@ -286,6 +300,7 @@ namespace DeskPing
                     }
                     _cfg.Host = host;
                     _cfg.Port = port;
+                    _cfg.ReloadManagedNotifications();
                     try { _cfg.Save(); } catch { }
                 }
             }
