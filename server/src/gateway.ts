@@ -86,7 +86,7 @@ export class Gateway {
     if (this.adminAuth.generatedInitialPassword) {
       this.logger.warn(`首次启动：管理员初始密码已生成并保存到 ${this.adminAuth.initialPasswordPath}，登录管理界面后须立即修改`);
     }
-    this.startDiscovery();
+    await this.startDiscovery();
     return port;
   }
 
@@ -95,6 +95,7 @@ export class Gateway {
     if (this.purgeTimer) clearInterval(this.purgeTimer);
     if (this.udp) this.udp.close();
     for (const set of this.agents.values()) for (const a of set) a.ws.terminate();
+    for (const client of this.wss.clients) client.terminate();
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
     this.store.close();
@@ -492,8 +493,8 @@ export class Gateway {
   }
 
   // ---------- UDP discovery (fallback only) ----------
-  private startDiscovery(): void {
-    if (!this.cfg.discoveryPort) return;
+  private startDiscovery(): Promise<void> {
+    if (!this.cfg.discoveryPort) return Promise.resolve();
     this.udp = dgram.createSocket('udp4');
     this.udp.on('message', (data, rinfo) => {
       if (!data.toString().startsWith('DESKPING_DISCOVER')) return;
@@ -509,7 +510,10 @@ export class Gateway {
     this.udp.on('error', () => {
       /* discovery is best-effort */
     });
-    this.udp.bind(this.cfg.discoveryPort);
+    return new Promise((resolve) => {
+      this.udp!.bind(this.cfg.discoveryPort, () => resolve());
+      setTimeout(resolve, 1000);
+    });
   }
 }
 

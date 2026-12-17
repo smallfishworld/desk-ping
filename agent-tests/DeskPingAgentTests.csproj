@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>DeskPingAgentTests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\agent\Json.cs" Link="Json.cs" />
+    <Compile Include="..\agent\Config.cs" Link="Config.cs" />
+  </ItemGroup>
+</Project>

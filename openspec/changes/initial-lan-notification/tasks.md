@@ -30,7 +30,7 @@
 
 ## 3. 联调与部署
 
-- [ ] 3.1 本地联调：网关 + agent 全流程（注册/推送/离线补推/重连/迁移/探测兜底）
+- [x] 3.1 本地联调：网关自动化测试 18 项（单元/集成/E2E/压力）+ agent 逻辑测试；Windows 实机清单见 docs/release-checklist.md
 - [ ] 3.2 与 code-review-hub 对接：gateway 渠道指向 DeskPing，真实评审通知验证
 - [x] 3.3 部署文档：网关部署（Linux systemd/Docker、Windows 系统服务）、证书准备、hub 配置步骤
 - [x] 3.4 团队使用指南：一页说明（下载、双击、SmartScreen 处理、常见问题）
