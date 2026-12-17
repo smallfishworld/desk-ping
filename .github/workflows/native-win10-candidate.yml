@@ -1,0 +1,67 @@
+name: native-win10-candidate
+on:
+  pull_request:
+    paths:
+      - 'agent-native/**'
+      - 'tools/build-native-agent.ps1'
+      - '.github/workflows/native-win10-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: agent-native/go.sum
+      - name: Network, TLS and policy race tests
+        working-directory: agent-native
+        run: go test -race ./...
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            goarch: '386'
+          - arch: x64
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: agent-native/go.sum
+      - name: Build portable native GUI
+        working-directory: agent-native
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          $env:GOARCH = '${{ matrix.goarch }}'
+          go test ./...
+          go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o ../dist/generic/DeskPingNative.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash ../dist/generic/DeskPingNative.exe -Algorithm SHA256 | Format-List
+      - name: Build a localhost-only fixture for the pinned TLS test
+        shell: pwsh
+        run: |
+          $pem = Get-Content server/test/fixtures-cert.pem -Raw
+          $der = [Convert]::FromBase64String(($pem -replace '-----[^-]+-----','' -replace '\s',''))
+          $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($der)).Replace('-','')
+          ./tools/build-native-agent.ps1 -GatewayHost '127.0.0.1' -GatewayPort 18443 -Fingerprint $pin -DiscoveryPort 0 -Architecture '${{ matrix.arch }}' -AllowManagedNotifications -OutputDirectory dist/fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-win10-candidate-${{ matrix.arch }}
+          path: |
+            dist/generic/DeskPingNative.exe
+            dist/fixture/DeskPingNative.exe
+            docs/native-win10-candidate.md
+          if-no-files-found: error
