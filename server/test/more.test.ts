@@ -295,14 +295,24 @@ test('队列与历史同步：过期不占容量；收件人、首次确认时�
   }
 });
 
-test('关闭网关不会被管理员实时日志长连接阻塞', { timeout: 5000 }, async () => {
+test('管理员改密关闭旧日志流，重新连接后关闭网关不阻塞', { timeout: 5000 }, async () => {
   const dir = tmpDir();
   const gw = new Gateway(baseCfg(dir));
   const port = await gw.start();
   const initial = fs.readFileSync(gw.adminAuth.initialPasswordPath, 'utf8').match(/初始密码：(\S+)/)![1];
   const token = gw.adminAuth.login(initial)!.token;
   gw.adminAuth.changePassword('changed-password', token);
-  const stream = await fetch('http://127.0.0.1:' + port + '/api/v1/admin/logs/stream?token=' + token);
+  const base = 'http://127.0.0.1:' + port;
+  const url = base + '/api/v1/admin/logs/stream?token=' + token;
+  const oldStream = await fetch(url);
+  const change = await fetch(base + '/api/v1/admin/change-password', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token },
+    body: JSON.stringify({ newPassword: 'second-password' }),
+  });
+  assert.equal(change.status, 200);
+  assert.match(await oldStream.text(), /data: /);
+  const stream = await fetch(url);
   assert.equal(stream.status, 200);
   await gw.stop();
   assert.match(await stream.text(), /data: /);

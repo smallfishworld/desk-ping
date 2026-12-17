@@ -48,6 +48,10 @@ export function loadConfig(configPath?: string): GatewayConfig {
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
   if (process.env.DESKPING_HOST) cfg.host = process.env.DESKPING_HOST;
   if (process.env.DESKPING_DATA_DIR) cfg.dataDir = process.env.DESKPING_DATA_DIR;
+  if (typeof cfg.host !== 'string' || !cfg.host.trim() || typeof cfg.adminKey !== 'string' ||
+      typeof cfg.suppressSuccess !== 'boolean' ||
+      [cfg.logRetentionDays, cfg.historyRetentionDays].some((n) => !Number.isSafeInteger(n) || n < 0))
+    throw new Error('请检查 host、adminKey、抑制开关及日志/历史保留天数');
   if (!Array.isArray(cfg.apps) || cfg.apps.some((app) => !app || typeof app.id !== 'string' || !app.id.trim() ||
       typeof app.key !== 'string' || !app.key.trim() || ['change-me', '请改成随机长密钥'].includes(app.key)) ||
       new Set(cfg.apps.map((app) => app.key)).size !== cfg.apps.length)

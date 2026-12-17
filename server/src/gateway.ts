@@ -200,6 +200,7 @@ export class Gateway {
       });
       this.streams.add(res);
       const sendEntry = (e: LogEntry): void => {
+        if (res.writableEnded || res.destroyed) return;
         if (!this.adminAuth.checkToken(token)) { res.end(); return; }
         res.write(`data: ${JSON.stringify(e)}\n\n`);
       };
@@ -207,6 +208,7 @@ export class Gateway {
       const onEntry = (e: LogEntry): void => sendEntry(e);
       this.logger.on('entry', onEntry);
       const keepAlive = setInterval(() => {
+        if (res.writableEnded || res.destroyed) return;
         if (this.adminAuth.checkToken(token)) res.write(': ping\n\n');
         else res.end();
       }, 25000);
