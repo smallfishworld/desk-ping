@@ -4,7 +4,7 @@
 
 ### Requirement: 推送接入与鉴权
 
-网关 SHALL 提供 HTTPS 批量推送接口，兼容 code-review-hub gateway 契约：请求体为 `{items:[{receiverUid,title,body,url}]}`。网关 MUST 校验发送方共享密钥，校验失败返回 401 且不入队。响应 SHALL 包含 `rejected` 数组，逐项报告被拒绝的条目及原因（如字段缺失、超长）；全部接受时 `rejected` 为空数组。
+网关 SHALL 提供 HTTPS 批量推送接口 `POST /api/v1/notify`，请求体兼容 code-review-hub gateway 契约：`{items:[{receiverUid,title,body,url}]}`。网关 MUST 校验发送方共享密钥，校验失败返回 401 且不入队。响应 SHALL 包含 `rejected` 数组，逐项报告被拒绝的条目及原因（如字段缺失、超长）；全部接受时 `rejected` 为空数组。
 
 #### Scenario: 合法批量推送
 
@@ -65,3 +65,12 @@
 
 - **WHEN** 另一个内网系统以其应用密钥推送通知
 - **THEN** 网关按相同契约入队投递，agent 弹窗可区分来源应用
+
+### Requirement: 跨平台架设
+
+网关 SHALL 可架设在 Linux 与 Windows 服务器上，功能与接口一致。Windows 上 MUST 支持以系统服务方式常驻运行（开机自启、崩溃自动重启），数据目录与证书路径可配置，不依赖 POSIX 特性。
+
+#### Scenario: 架设在 Windows 服务器
+
+- **WHEN** 管理员在 Windows Server 上安装网关并注册为系统服务
+- **THEN** 网关随开机自启，推送接口与 agent 连接行为与 Linux 部署一致

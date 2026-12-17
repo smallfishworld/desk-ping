@@ -2,7 +2,7 @@
 
 ## Context（背景）
 
-- 发送方 code-review-hub 运行在内网 Linux 服务器，已有 gateway 渠道契约：`POST {items:[{receiverUid,title,body,url}]}`，成功通知的 `receiverUid` 为上库人 author；内网域环境下 author 即域账号即 Windows 用户名。
+- 发送方 code-review-hub 运行在内网 Linux 服务器，已有 gateway 渠道契约：`POST {items:[{receiverUid,title,body,url}]}`（DeskPing 接口路径为 `/api/v1/notify`，请求体与契约一致），成功通知的 `receiverUid` 为上库人 author；内网域环境下 author 即域账号即 Windows 用户名。
 - 部署者无组策略权限，无法静默分发软件、无法统一改注册表或防火墙；开发机为 Windows 10/11 域成员。
 - 通知需实时弹窗、可点击打开报告链接、离线不丢；客户端必须零配置、免管理员。
 
@@ -28,7 +28,7 @@
 
 ### 决策 2：网关用 Node.js + TypeScript 单进程 + SQLite
 
-与 code-review-hub 同栈，维护无额外负担。单进程内含 HTTP 接入、WebSocket 分发、队列管理；SQLite 持久化离线队列与注册日志，备份即拷文件。连接规模为团队量级（百级），无需消息中间件；队列与连接管理抽象为独立模块，未来多网关时可替换为共享存储。
+与 code-review-hub 同栈，维护无额外负担。单进程内含 HTTP 接入、WebSocket 分发、队列管理；SQLite 持久化离线队列与注册日志，备份即拷文件。网关 MUST 可架设在 Windows 服务器上（内网常只有 Windows 服务器可用）：代码不依赖 POSIX 特性，路径与进程管理做跨平台处理，Windows 上以系统服务方式常驻（服务封装工具或计划任务），Linux 上以 systemd/Docker 常驻。连接规模为团队量级（百级），无需消息中间件；队列与连接管理抽象为独立模块，未来多网关时可替换为共享存储。
 
 ### 决策 3：agent 用 C# .NET Framework 4.8 单文件 exe
 
@@ -63,7 +63,7 @@ Win10/11 自带该运行时，exe 仅几百 KB、双击即跑、免管理员；.
 
 ## Migration Plan（部署与迁移）
 
-1. 网关与 hub 同机部署（systemd 或 Docker），配置共享密钥与证书。
+1. 网关与 hub 同机部署（Linux：systemd 或 Docker；Windows：系统服务常驻），配置共享密钥与证书。
 2. hub 的 gateway 渠道指向网关地址，发送测试验证契约。
 3. agent 分发包（exe + 预置配置）放内网共享或 hub 下载页，团队成员双击一次。
 4. 服务器迁移时：先更新 DNS，旧网关下发迁移指令后关停；agent 自动跟随。

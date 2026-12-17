@@ -1,13 +1,13 @@
 # DeskPing（局域网桌面通知网关）
 
-按 Windows 用户名把消息推送到开发人员个人电脑弹窗的局域网通知工具：Linux 网关排队分发，Windows 托盘 agent 零配置接收。
+按 Windows 用户名把消息推送到开发人员个人电脑弹窗的局域网通知工具：网关（Linux/Windows 均可架设）排队分发，Windows 托盘 agent 零配置接收。
 
 为 [code-review-hub](https://github.com/smallfishworld/code-review-hub) 的内网部署而生——评审完成后，按上库人的域账号把结果直接弹到他的电脑桌面，点击打开报告。协议与网关不绑定具体发送方，任何内网系统都可通过同一契约接入。
 
 ## 架构
 
 ```
-发送方（如 code-review-hub） ──HTTPS──▶ 网关 server（Linux, Node.js + TypeScript）
+发送方（如 code-review-hub） ──HTTPS──▶ 网关 server（Linux/Windows, Node.js + TypeScript）
                                           │  SQLite 离线队列
                                           ▼ WSS
                               agent（Windows 托盘程序, C# 单文件 exe）
