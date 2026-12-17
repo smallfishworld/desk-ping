@@ -15,6 +15,25 @@ internal static class Program
 
     private static int Main()
     {
+        var tracker = new DisplayTracker();
+        int acknowledgements = 0;
+        Check("排队不提前确认", tracker.Enqueue("pending", () => acknowledgements += 10) && acknowledgements == 0);
+        Check("断线重投替换待显示的确认", !tracker.Enqueue("pending", () => acknowledgements++) && acknowledgements == 0);
+        tracker.Displayed("pending");
+        Check("显示后仅确认最新连接", acknowledgements == 1);
+        Check("重复投递仅确认", !tracker.Enqueue("pending", () => acknowledgements++) && acknowledgements == 2);
+        for (int i = 0; i < 501; i++)
+        {
+            tracker.Enqueue(i.ToString(), null);
+            tracker.Displayed(i.ToString());
+        }
+        Check("历史滚动保留最近 ID", !tracker.Enqueue("500", null) && tracker.Enqueue("0", null));
+        Check("普通提醒自动消失，高优先级常驻", !NotificationRules.Sticky("info", "normal") &&
+            NotificationRules.Sticky("info", "high") && NotificationRules.Sticky("error", "normal"));
+        Check("仅允许网页链接", NotificationRules.ReportUrl("https://review.local/r/1") != null &&
+            NotificationRules.ReportUrl("relative") == null && NotificationRules.ReportUrl("file:///example") == null);
+        Check("迁移地址检查", NotificationRules.ValidAddress("example.local", 443) && !NotificationRules.ValidAddress("", 0));
+
         // 协议 notify 消息解析
         var obj = Json.ParseObject(
             "{\"type\":\"notify\",\"v\":1,\"id\":\"abc-123\",\"app\":\"code-review-hub\"," +
