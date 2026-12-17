@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
 	"log"
@@ -24,6 +25,22 @@ var (
 	gdi    = windows.NewLazySystemDLL("gdi32.dll")
 	active *tray
 )
+
+//go:embed licenses/*.txt
+var notices embed.FS
+
+func showLicenses(hwnd uintptr) {
+	entries, _ := notices.ReadDir("licenses")
+	var text strings.Builder
+	for _, entry := range entries {
+		data, err := notices.ReadFile("licenses/" + entry.Name())
+		if err != nil {
+			continue
+		}
+		text.WriteString(entry.Name() + "\n\n" + string(data) + "\n\n")
+	}
+	call(user32, "MessageBoxW", hwnd, ptr(utf16(text.String())), ptr(utf16("DeskPing 第三方许可")), 0x40)
+}
 
 type point struct{ X, Y int32 }
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -343,7 +360,7 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 }
 
 func (t *tray) drain() {
-	for {
+	for i := 0; i < 64; i++ {
 		select {
 		case e := <-t.events:
 			if e.status != nil {
@@ -358,6 +375,9 @@ func (t *tray) drain() {
 		default:
 			return
 		}
+	}
+	if len(t.events) > 0 {
+		call(user32, "PostMessageW", t.root, wmUser, 0, 0)
 	}
 }
 
@@ -572,6 +592,7 @@ func (t *tray) menu() {
 		}
 		call(user32, "AppendMenuW", menu, flags, 1, ptr(utf16("开机自启")))
 	}
+	call(user32, "AppendMenuW", menu, 0, 3, ptr(utf16("第三方许可")))
 	call(user32, "AppendMenuW", menu, 0, 2, ptr(utf16("退出")))
 	var pt point
 	call(user32, "GetCursorPos", ptr(&pt))
@@ -583,6 +604,8 @@ func (t *tray) menu() {
 		if err := t.setAutostart(!t.autostart()); err != nil {
 			t.setStatus("无法更新自启动")
 		}
+	case chosen == 3:
+		showLicenses(t.root)
 	case chosen == 2:
 		call(user32, "PostMessageW", t.root, wmClose, 0, 0)
 	case chosen >= 100 && chosen-100 < uintptr(len(snapshot)):

@@ -19,8 +19,18 @@ jobs:
         with:
           go-version: '1.27.5'
           cache-dependency-path: agent-native/go.sum
-      - name: Network, TLS and policy race tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Build the actual gateway for loopback tests
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Network, TLS, policy and live gateway race tests
         working-directory: agent-native
+        env:
+          DESKPING_GATEWAY_TEST_ENTRY: ${{ github.workspace }}/server/dist/src/index.js
         run: go test -race ./...
   windows:
     runs-on: windows-latest

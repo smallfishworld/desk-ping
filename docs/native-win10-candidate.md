@@ -1,6 +1,6 @@
 # DeskPing 原生客户端候选
 
-原生 Windows x86/x64 均为单 PE，不需要额外安装 .NET Framework、Node 或 VC++ 运行时。**这是用于验收的候选，不代表 Win10 1507–22H2 已完成验证。** 构建使用当前受维护的 Go，关闭 CGO，系统 DLL 直接用于托盘、卡片和默认浏览器。
+原生 Windows x86/x64 均为单 PE，不需要额外安装 .NET Framework、Node 或 VC++ 运行时。**这是用于验收的候选，不代表 Win10 1507–22H2 已完成验证。** 构建使用当前受维护的 Go，关闭 CGO，系统 DLL 直接用于托盘、卡片和默认浏览器。第三方许可内嵌，可在托盘菜单阅读。
 
 - 通用版：DeskPingNative.exe 与同目录 config.json。网关配置可以复制已有客户端 JSON；非回环必须 TLS。仅在测试环境使用无 TLS 回环地址，禁止浏览器或证书校验绕行。
 - 内部版：Windows 构建端运行 tools/build-native-agent.ps1，指定 x86 或 x64、网关地址、证书指纹，可启用受管通知。分发只需要最终 EXE；不可在 EXE 内写入服务口令、发送方密钥或私钥。不改变签名策略。
