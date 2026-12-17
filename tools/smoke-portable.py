@@ -11,8 +11,25 @@ import tempfile
 import time
 import urllib.request
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def disposable_dir():
+    temp = tempfile.TemporaryDirectory(prefix="deskping smoke ")
+    try:
+        yield Path(temp.name)
+    finally:
+        # Windows can hold executable/SQLite handles briefly after terminating the isolated test tree.
+        for attempt in range(50):
+            try:
+                temp.cleanup()
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 49:
+                    raise
+                time.sleep(0.1)
 
 
 def smoke(archive):
@@ -23,8 +40,7 @@ def smoke(archive):
     with archive.open("rb") as stream:
         assert hashlib.file_digest(stream, "sha256").hexdigest() == expected_sha
 
-    with tempfile.TemporaryDirectory(prefix="deskping smoke ") as tmp:
-        work = Path(tmp)
+    with disposable_dir() as work:
         if windows:
             with zipfile.ZipFile(archive) as package:
                 package.extractall(work)
@@ -80,8 +96,10 @@ def smoke(archive):
             finally:
                 if proc.poll() is None:
                     if windows:
-                        subprocess.run([system32 / "taskkill.exe", "/pid", str(proc.pid), "/t", "/f"],
-                                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        result = subprocess.run([system32 / "taskkill.exe", "/pid", str(proc.pid), "/t", "/f"],
+                                                capture_output=True, text=True)
+                        if result.returncode != 0 and proc.poll() is None:
+                            raise RuntimeError(result.stderr or result.stdout)
                     else:
                         proc.terminate()
                     proc.wait(timeout=10)
