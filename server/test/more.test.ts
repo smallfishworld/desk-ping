@@ -330,3 +330,12 @@ test('显式指定的配置不可缺失，不使用示例密钥启动', () => {
     assert.throws(() => loadConfig(config), /apps/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Windows PowerShell 生成的 UTF-8 BOM 配置可直接读取', () => {
+  const dir = tmpDir();
+  try {
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, '\uFEFF' + JSON.stringify({ apps: [{ id: 'local', key: 'test-token' }] }));
+    assert.equal(loadConfig(config).apps[0].id, 'local');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

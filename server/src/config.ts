@@ -42,7 +42,7 @@ export function loadConfig(configPath?: string): GatewayConfig {
   const file = configPath ?? process.env.DESKPING_CONFIG ?? path.join(process.cwd(), 'config.json');
   let fromFile: Partial<GatewayConfig> = {};
   if (configPath || process.env.DESKPING_CONFIG || fs.existsSync(file)) {
-    fromFile = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GatewayConfig>;
+    fromFile = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<GatewayConfig>;
   }
   const cfg: GatewayConfig = { ...DEFAULTS, ...fromFile };
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
