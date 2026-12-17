@@ -16,7 +16,7 @@ code-review-hub 在企业内网部署时，评审结果需要通知到上库人�
 新建 DeskPing，由两个部件组成：
 
 - **网关 server**（Node.js + TypeScript，支持架设在 Linux 与 Windows 服务器）：接收发送方的批量推送请求（`POST /api/v1/notify`，请求体兼容 code-review-hub gateway 契约），按收件人用户名排队，通过 WebSocket 分发给在线 agent；离线消息持久化排队，上线补推，送达确认后删除。
-- **托盘 agent**（Windows，C# .NET Framework 4.8 单文件 exe）：双击即跑，无需管理员权限；自动读取当前 Windows 用户名向网关注册，写 HKCU 自启；收到通知弹原生 toast，点击打开链接；断线自动重连。
+- **托盘 agent**（Windows，C# .NET Framework 4.8 单文件 exe）：双击即跑，无需管理员权限；自动读取当前 Windows 用户名向网关注册，写 HKCU 自启；收到通知弹出精美自绘卡片（状态色条、进度条、悬停暂停），点击打开链接；断线自动重连。
 
 配套机制：
 
