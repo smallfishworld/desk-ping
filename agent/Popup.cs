@@ -43,7 +43,7 @@ namespace DeskPing
         public PopupForm(Notification n, int durationSec)
         {
             _n = n;
-            _sticky = n.Level == "error" || n.Priority == "critical";
+            _sticky = NotificationRules.Sticky(n.Level, n.Priority);
             _durationMs = Math.Max(3, durationSec) * 1000;
 
             FormBorderStyle = FormBorderStyle.None;
@@ -137,8 +137,12 @@ namespace DeskPing
                 };
                 open.Click += (s, e) => { OpenUrl(); CloseCard(); };
                 Controls.Add(open);
-                title.Cursor = Cursors.Hand;
-                title.Click += (s, e) => { OpenUrl(); CloseCard(); };
+                Cursor = Cursors.Hand;
+                Click += (s, e) => { OpenUrl(); CloseCard(); };
+                foreach (Control part in Controls)
+                {
+                    if (part != open && part != close) part.Click += (s, e) => { OpenUrl(); CloseCard(); };
+                }
             }
 
             foreach (Control c in Controls)
@@ -208,8 +212,8 @@ namespace DeskPing
         {
             _timer.Stop();
             _animTimer.Stop();
-            OnClosed2?.Invoke(this);
             Close();
+            OnClosed2?.Invoke(this);
             Dispose();
         }
     }
@@ -223,19 +227,15 @@ namespace DeskPing
         private readonly AgentConfig _cfg;
         private readonly List<PopupForm> _visible = new List<PopupForm>();
         private readonly Queue<Notification> _queue = new Queue<Notification>();
-        private readonly HashSet<string> _seenIds = new HashSet<string>();
+        private readonly DisplayTracker _tracker = new DisplayTracker();
         public readonly List<Notification> History = new List<Notification>();
 
         public PopupManager(AgentConfig cfg) { _cfg = cfg; }
 
         public void Show(Notification n)
         {
-            if (!string.IsNullOrEmpty(n.Id))
-            {
-                if (_seenIds.Contains(n.Id)) return;
-                _seenIds.Add(n.Id);
-                if (_seenIds.Count > 500) _seenIds.Clear();
-            }
+            if (!_tracker.Enqueue(n.Id, n.Displayed)) return;
+            n.Displayed = null;
             History.Insert(0, n);
             if (History.Count > 20) History.RemoveAt(History.Count - 1);
             if (_cfg.Sound) SystemSounds.Asterisk.Play();
@@ -260,6 +260,7 @@ namespace DeskPing
             foreach (var f in _visible) y -= f.Height + Gap;
             y += Gap;
             form.ShowAt(x, y);
+            _tracker.Displayed(n.Id);
         }
 
         private void Relayout()

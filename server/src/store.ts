@@ -51,7 +51,43 @@ export class Store {
     `);
   }
 
-  enqueue(m: StoredMessage): void {
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** 历史与队列必须同步提交；被抑制的消息不占队列名额。 */
+  accept(m: StoredMessage, maxQueue: number, suppress: boolean): boolean {
+    return this.transaction(() => {
+      if (!suppress && this.countForUser(m.receiver, m.createdAt) >= maxQueue) return false;
+      this.recordHistory(m);
+      if (suppress) this.markSuppressed(m.id);
+      else this.enqueue(m);
+      return true;
+    });
+  }
+
+  acknowledge(receiver: string, id: string, now = Date.now()): boolean {
+    return this.transaction(() => {
+      const result = this.db.prepare(
+        'DELETE FROM messages WHERE id = ? AND receiver = ? AND expires_at > ?',
+      ).run(id, receiver, now);
+      if (!result.changes) return false;
+      this.db.prepare(
+        "UPDATE message_history SET status = 'delivered', delivered_at = ? WHERE id = ? AND receiver = ? AND status = 'queued'",
+      ).run(now, id, receiver);
+      return true;
+    });
+  }
+
+  private enqueue(m: StoredMessage): void {
     this.db
       .prepare(
         `INSERT INTO messages (id, app, receiver, title, body, url, level, priority, created_at, expires_at)
@@ -62,8 +98,8 @@ export class Store {
 
   listForUser(receiver: string): StoredMessage[] {
     const rows = this.db
-      .prepare(`SELECT * FROM messages WHERE receiver = ? ORDER BY created_at ASC`)
-      .all(receiver) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM messages WHERE receiver = ? AND expires_at > ? ORDER BY created_at ASC, rowid ASC`)
+      .all(receiver, Date.now()) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
       app: String(r.app),
@@ -78,26 +114,25 @@ export class Store {
     }));
   }
 
-  countForUser(receiver: string): number {
-    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE receiver = ?`).get(receiver) as {
+  private countForUser(receiver: string, now: number): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE receiver = ? AND expires_at > ?`).get(receiver, now) as {
       c: number;
     };
     return Number(row.c);
   }
 
-  deleteById(id: string): void {
-    this.db.prepare(`DELETE FROM messages WHERE id = ?`).run(id);
-  }
-
   purgeExpired(now: number): number {
-    const res = this.db.prepare(`DELETE FROM messages WHERE expires_at <= ?`).run(now);
-    return Number(res.changes);
+    return this.transaction(() => {
+      this.markExpiredBefore(now);
+      const res = this.db.prepare(`DELETE FROM messages WHERE expires_at <= ?`).run(now);
+      return Number(res.changes);
+    });
   }
 
   queueStats(): { receiver: string; count: number; oldest: number }[] {
     const rows = this.db
-      .prepare(`SELECT receiver, COUNT(*) AS c, MIN(created_at) AS oldest FROM messages GROUP BY receiver ORDER BY c DESC`)
-      .all() as Record<string, unknown>[];
+      .prepare(`SELECT receiver, COUNT(*) AS c, MIN(created_at) AS oldest FROM messages WHERE expires_at > ? GROUP BY receiver ORDER BY c DESC`)
+      .all(Date.now()) as Record<string, unknown>[];
     return rows.map((r) => ({ receiver: String(r.receiver), count: Number(r.c), oldest: Number(r.oldest) }));
   }
 
@@ -117,17 +152,11 @@ export class Store {
       .run(m.id, m.app, m.receiver, m.title, m.body, m.url, m.level, m.priority, m.createdAt);
   }
 
-  markSuppressed(id: string): void {
+  private markSuppressed(id: string): void {
     this.db.prepare(`UPDATE message_history SET status = 'suppressed' WHERE id = ?`).run(id);
   }
 
-  markDelivered(id: string): void {
-    this.db
-      .prepare(`UPDATE message_history SET status = 'delivered', delivered_at = ? WHERE id = ?`)
-      .run(Date.now(), id);
-  }
-
-  markExpiredBefore(now: number): void {
+  private markExpiredBefore(now: number): void {
     this.db
       .prepare(
         `UPDATE message_history SET status = 'expired' WHERE status = 'queued' AND id IN (SELECT id FROM messages WHERE expires_at <= ?)`,
@@ -143,7 +172,8 @@ export class Store {
     const sql = `SELECT id, app, receiver, title, body, url, level, priority, status, created_at AS createdAt, delivered_at AS deliveredAt
                  FROM message_history ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
                  ORDER BY created_at DESC LIMIT ?`;
-    params.push(Math.min(opts.limit ?? 100, 500));
+    const limit = opts.limit ?? 100;
+    params.push(Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 100);
     return this.db.prepare(sql).all(...(params as never[])) as Record<string, unknown>[];
   }
 

@@ -22,19 +22,6 @@ namespace DeskPing
             _cfg = AgentConfig.Load();
             _popups = new PopupManager(_cfg);
             _client = new GatewayClient(_cfg);
-            _client.OnNotify += n =>
-            {
-                if (_tray.ContextMenuStrip != null)
-                    _tray.ContextMenuStrip.BeginInvoke(new Action(() => _popups.Show(n)));
-                else
-                    _popups.Show(n);
-            };
-            _client.OnStateChanged += s =>
-            {
-                if (_tray.ContextMenuStrip != null)
-                    _tray.ContextMenuStrip.BeginInvoke(new Action(() => UpdateStatus(s)));
-            };
-
             _statusItem = new ToolStripMenuItem("状态：启动中") { Enabled = false };
             _historyItem = new ToolStripMenuItem("最近通知");
             _autostartItem = new ToolStripMenuItem("开机自启", null, (s, e) => ToggleAutostart())
@@ -58,6 +45,11 @@ namespace DeskPing
                 ContextMenuStrip = menu,
             };
 
+            // 菜单还没显示过时没有窗口句柄，必须在 UI 线程上先创建。
+            _ = menu.Handle;
+            _client.OnNotify += n => menu.BeginInvoke(new Action(() => _popups.Show(n)));
+            _client.OnStateChanged += s => menu.BeginInvoke(new Action(() => UpdateStatus(s)));
+
             EnsureAutostartOnce();
             _client.Start();
             UpdateStatus(_cfg.IsConfigured ? ConnState.Connecting : ConnState.NotConfigured);
@@ -75,7 +67,8 @@ namespace DeskPing
                 default: text = "未连接，重连中…"; break;
             }
             _statusItem.Text = "状态：" + text;
-            _tray.Text = "DeskPing - " + text;
+            string tooltip = "DeskPing - " + text;
+            _tray.Text = tooltip.Length <= 63 ? tooltip : tooltip.Substring(0, 62) + "…";
         }
 
         private void RefreshHistory()

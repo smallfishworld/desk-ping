@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -21,6 +21,7 @@ namespace DeskPing
         public string Url;
         public string Level = "info";
         public string Priority = "normal";
+        public Action Displayed;
         public DateTime ReceivedAt = DateTime.Now;
     }
 
@@ -33,6 +34,9 @@ namespace DeskPing
         private readonly string _username;
         private CancellationTokenSource _cts;
         private ClientWebSocket _ws;
+        private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
+        private bool _registered;
+        private int _heartbeatSec;
         private int _failCount;
         private bool _certError;
 
@@ -99,14 +103,21 @@ namespace DeskPing
                 {
                     SetState(ConnState.Connecting);
                     _certError = false;
-                    await ConnectAndServe(ct).ConfigureAwait(false);
-                    backoffSec = 1;
-                    _failCount = 0;
+                    _registered = false;
+                    _heartbeatSec = 30;
+                    using (_ws = new ClientWebSocket())
+                        await ConnectAndServe(ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) { break; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch
                 {
-                    _failCount++;
+                    if (ct.IsCancellationRequested) break;
+                    if (_registered)
+                    {
+                        _failCount = 0;
+                        backoffSec = 1;
+                    }
+                    else _failCount++;
                     SetState(_certError ? ConnState.CertError : ConnState.Disconnected);
                     // 连续失败 5 次后广播探测兜底（服务器换地址场景）
                     if (_failCount >= 5)
@@ -123,9 +134,8 @@ namespace DeskPing
 
         private async Task ConnectAndServe(CancellationToken ct)
         {
-            _ws = new ClientWebSocket();
             string scheme = _cfg.UseTls ? "wss" : "ws";
-            var uri = new Uri($"{scheme}://{_cfg.Host}:{_cfg.Port}/ws");
+            var uri = new UriBuilder(scheme, _cfg.Host, _cfg.Port, "/ws").Uri;
             using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 connectCts.CancelAfter(TimeSpan.FromSeconds(10));
@@ -139,20 +149,23 @@ namespace DeskPing
             await SendText(register, ct).ConfigureAwait(false);
 
             var buffer = new byte[65536];
-            var sb = new StringBuilder();
+            using (var payload = new MemoryStream())
             while (_ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
                 WebSocketReceiveResult result;
                 using (var recvCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    recvCts.CancelAfter(TimeSpan.FromSeconds(90)); // 心跳 30s，90s 无消息判定失效
+                    recvCts.CancelAfter(TimeSpan.FromSeconds(_registered ? _heartbeatSec * 2.5 : 15));
                     result = await _ws.ReceiveAsync(new ArraySegment<byte>(buffer), recvCts.Token).ConfigureAwait(false);
                 }
                 if (result.MessageType == WebSocketMessageType.Close) break;
-                sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                if (result.MessageType != WebSocketMessageType.Text || payload.Length + result.Count > 2 * 1024 * 1024)
+                    throw new InvalidDataException("Invalid gateway message");
+                // UTF-8 字符可能横跨两个接收片段，只在消息完整后解码。
+                payload.Write(buffer, 0, result.Count);
                 if (!result.EndOfMessage) continue;
-                string text = sb.ToString();
-                sb.Clear();
+                string text = Encoding.UTF8.GetString(payload.GetBuffer(), 0, (int)payload.Length);
+                payload.SetLength(0);
                 await HandleMessage(text, ct).ConfigureAwait(false);
             }
             throw new InvalidOperationException("connection closed");
@@ -162,9 +175,13 @@ namespace DeskPing
         {
             var obj = Json.ParseObject(text);
             string type = Json.GetString(obj, "type");
+            if (Json.GetNumber(obj, "v") != 1 || (!_registered && type != "registered"))
+                throw new InvalidDataException("Gateway registration or version mismatch");
             switch (type)
             {
                 case "registered":
+                    _registered = true;
+                    _heartbeatSec = Math.Max(1, Math.Min(86400, (int)Json.GetNumber(obj, "heartbeatSec", 30)));
                     SetState(ConnState.Connected);
                     break;
                 case "ping":
@@ -178,20 +195,20 @@ namespace DeskPing
                         App = Json.GetString(obj, "app"),
                         Title = Json.GetString(obj, "title", ""),
                         Body = Json.GetString(obj, "body", ""),
-                        Url = Json.GetString(obj, "url"),
+                        Url = NotificationRules.ReportUrl(Json.GetString(obj, "url")),
                         Level = Json.GetString(obj, "level", "info"),
                         Priority = Json.GetString(obj, "priority", "normal"),
                     };
+                    var socket = _ws;
+                    n.Displayed = () => Acknowledge(socket, n.Id, ct);
                     OnNotify?.Invoke(n);
-                    if (!string.IsNullOrEmpty(n.Id))
-                        await SendText($"{{\"type\":\"ack\",\"v\":1,\"id\":\"{Json.Escape(n.Id)}\"}}", ct).ConfigureAwait(false);
                     break;
                 }
                 case "migrate":
                 {
                     string host = Json.GetString(obj, "host");
                     int port = (int)Json.GetNumber(obj, "port", _cfg.Port);
-                    if (!string.IsNullOrWhiteSpace(host))
+                    if (_cfg.UseTls && NotificationRules.ValidAddress(host, port))
                     {
                         _cfg.Host = host;
                         _cfg.Port = port;
@@ -205,10 +222,31 @@ namespace DeskPing
             }
         }
 
-        private async Task SendText(string text, CancellationToken ct)
+        // ACK 和心跳共享一个发送通道；旧连接的回调不能写入新连接。
+        private async void Acknowledge(ClientWebSocket socket, string id, CancellationToken ct)
         {
+            if (string.IsNullOrEmpty(id)) return;
+            try
+            {
+                await SendText($"{{\"type\":\"ack\",\"v\":1,\"id\":\"{Json.Escape(id)}\"}}", ct, socket).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 让网关在重连后重投，UI 可凭消息 ID 确认已经显示过的卡片。
+                try { socket.Abort(); } catch { }
+            }
+        }
+
+        private async Task SendText(string text, CancellationToken ct, ClientWebSocket socket = null)
+        {
+            var target = socket ?? _ws;
             byte[] bytes = Encoding.UTF8.GetBytes(text);
-            await _ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await target.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            }
+            finally { _sendLock.Release(); }
         }
 
         /// <summary>局域网广播探测：找到网关后须指纹一致才采纳新地址。</summary>
@@ -216,6 +254,7 @@ namespace DeskPing
         {
             try
             {
+                if (!_cfg.UseTls || string.IsNullOrWhiteSpace(_cfg.Fingerprint) || _cfg.DiscoveryPort <= 0) return;
                 using (var udp = new UdpClient())
                 {
                     udp.EnableBroadcast = true;
@@ -226,15 +265,27 @@ namespace DeskPing
                     if (done != recvTask) return;
                     var result = await recvTask.ConfigureAwait(false);
                     var obj = Json.ParseObject(Encoding.UTF8.GetString(result.Buffer));
-                    if (Json.GetString(obj, "service") != "desk-ping") return;
+                    if (Json.GetString(obj, "service") != "desk-ping" || Json.GetNumber(obj, "v") != 1 ||
+                        !obj.TryGetValue("tls", out object tls) || !true.Equals(tls)) return;
                     string fp = Json.GetString(obj, "fingerprint", "");
                     if (!string.IsNullOrWhiteSpace(_cfg.Fingerprint) &&
                         !string.Equals(fp, _cfg.Fingerprint.Replace(":", "").Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
                     {
                         return; // 指纹不符，疑似冒充，拒绝采纳
                     }
-                    _cfg.Host = result.RemoteEndPoint.Address.ToString();
-                    _cfg.Port = (int)Json.GetNumber(obj, "port", _cfg.Port);
+                    string host = result.RemoteEndPoint.Address.ToString();
+                    int port = (int)Json.GetNumber(obj, "port");
+                    if (!NotificationRules.ValidAddress(host, port)) return;
+                    // 广播只提供候选地址。完成固定指纹的 WSS 握手后才保存。
+                    using (var probeSocket = new ClientWebSocket())
+                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    {
+                        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                        await probeSocket.ConnectAsync(new UriBuilder("wss", host, port, "/ws").Uri, timeout.Token)
+                            .ConfigureAwait(false);
+                    }
+                    _cfg.Host = host;
+                    _cfg.Port = port;
                     try { _cfg.Save(); } catch { }
                 }
             }

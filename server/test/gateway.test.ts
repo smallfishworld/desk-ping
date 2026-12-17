@@ -124,14 +124,15 @@ test('非法条目逐项拒绝，合法条目照常入队', async () => {
 });
 
 test('单用户队列上限', async () => {
-  // maxQueuePerUser = 3，wangwu 已有 1 条
+  await notify([{ receiverUid: 'capacity', title: 'first' }]);
   const r = await notify([
-    { receiverUid: 'wangwu', title: 'a' },
-    { receiverUid: 'wangwu', title: 'b' },
-    { receiverUid: 'wangwu', title: 'c' },
+    { receiverUid: 'capacity', title: 'a' },
+    { receiverUid: 'capacity', title: 'b' },
+    { receiverUid: 'capacity', title: 'c' },
   ]);
   assert.equal(r.body.rejected.length, 1);
   assert.equal(r.body.rejected[0].reason, 'queue full for receiver');
+  assert.equal(r.body.rejected[0].message, r.body.rejected[0].reason);
 });
 
 test('迁移指令广播', async () => {
@@ -207,12 +208,18 @@ test('管理员初始密码：随机生成存 txt，强制改密后删除', asyn
     const { token, mustChange } = await login.json();
     assert.equal(mustChange, true);
 
+    const restricted = await fetch(`${b}/api/v1/admin/overview`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(restricted.status, 403);
+    const otherSession = gw.adminAuth.login(password)!;
+
     const change = await fetch(`${b}/api/v1/admin/change-password`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ newPassword: 'my-new-password' }),
     });
     assert.equal(change.status, 200);
+    assert.equal(gw.adminAuth.checkToken(otherSession.token), false);
+    assert.equal(gw.adminAuth.checkToken(token), true);
     assert.ok(!fs.existsSync(txtPath), '改密后 txt 应自动删除');
 
     const relogin = await fetch(`${b}/api/v1/admin/login`, {
@@ -267,4 +274,36 @@ test('成功无缺陷通知默认抑制：不弹窗、历史记 suppressed', asy
   const { history } = await res.json();
   assert.ok(history.some((h: any) => h.title === '评审通过无缺陷' && h.status === 'suppressed'));
   agent.ws.close();
+});
+
+test('队列满时无须弹窗的消息只记历史；管理员测试也遵守容量', async () => {
+  const receiverUid = 'suppression-at-capacity';
+  await notify([1, 2, 3].map((n) => ({ receiverUid, title: String(n) })));
+  const result = await notify([{ receiverUid, title: 'no issues', level: 'success' }]);
+  assert.deepEqual(result.body.rejected, []);
+  const headers = { 'x-admin-key': 'test-admin' };
+  const history = await fetch(base + '/api/v1/admin/history?receiver=' + receiverUid, { headers });
+  assert.equal((await history.json()).history.filter((m: any) => m.status === 'suppressed').length, 1);
+  const extra = await fetch(base + '/api/v1/admin/test-notify', {
+    method: 'POST', headers, body: JSON.stringify({ receiverUid, title: 'extra' }),
+  });
+  assert.equal(extra.status, 409);
+});
+
+test('Hub v0.2.8 四字段契约：HTTP(S) 链接，缺省级别为 info，不从标题猜测结果', async () => {
+  const receiverUid = 'hub-user';
+  const agent = await connectAgent(receiverUid);
+  try {
+    await agent.waitFor('registered');
+    const result = await notify([
+      { receiverUid, title: '评审成功', body: '仍有缺陷', url: 'https://review.test/r/1' },
+      { receiverUid, title: 'invalid', url: 'relative' },
+    ]);
+    assert.deepEqual(result.body.rejected.map((m: any) => m.index), [1]);
+    const msg = await agent.waitFor('notify');
+    assert.equal(msg.level, 'info');
+    assert.equal(msg.url, 'https://review.test/r/1');
+  } finally {
+    agent.ws.close();
+  }
 });

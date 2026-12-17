@@ -17,6 +17,9 @@ export const ADMIN_HTML = `<!DOCTYPE html>
   .card .label { color: #888; font-size: 13px; margin-top: 2px; }
   section { background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
   section h2 { font-size: 15px; margin: 0 0 12px; }
+  main, section { min-width: 0; }
+  #agents, #history, #queue, #audit { max-height: 60vh; overflow: auto; }
+  td { overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th { text-align: left; color: #888; font-weight: 500; padding: 6px 8px; border-bottom: 1px solid #eee; }
   td { padding: 7px 8px; border-bottom: 1px solid #f3f3f3; }
@@ -137,7 +140,9 @@ async function api(path, opts) {
     headers: Object.assign({ 'content-type': 'application/json', 'authorization': 'Bearer ' + TOKEN }, (opts && opts.headers) || {})
   }));
   if (res.status === 401) throw new Error('unauthorized');
-  return res.json();
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || ('HTTP ' + res.status));
+  return result;
 }
 async function login() {
   const el = document.getElementById('loginMsg');
@@ -218,6 +223,7 @@ function toggleLogPause() {
 function startLogStream() {
   const view = document.getElementById('logView');
   const es = new EventSource('/api/v1/admin/logs/stream?token=' + encodeURIComponent(TOKEN));
+  es.onopen = () => { if (!logPaused) document.getElementById('logState').textContent = '● 实时'; };
   es.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
     const line = document.createElement('div');

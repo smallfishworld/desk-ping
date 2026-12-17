@@ -6,6 +6,7 @@
     <AssemblyName>DeskPingAgentTests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\agent\NotificationRules.cs" Link="NotificationRules.cs" />
     <Compile Include="..\agent\Json.cs" Link="Json.cs" />
     <Compile Include="..\agent\Config.cs" Link="Config.cs" />
   </ItemGroup>
