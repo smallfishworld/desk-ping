@@ -37,9 +37,9 @@ export class AdminAuth {
       fs.writeFileSync(
         this.txtPath,
         `DeskPing 网关管理员初始密码：${password}\n\n` +
-          `请打开管理界面 http://<网关主机名>:<端口>/admin 登录，系统会强制要求修改密码，\n` +
+          `请打开网关管理界面 /admin 登录，系统会强制要求修改密码，\n` +
           `修改成功后本文件会自动删除。\n`,
-        'utf8',
+        { encoding: 'utf8', mode: 0o600 },
       );
       this.generatedInitialPassword = true;
     }
@@ -54,7 +54,7 @@ export class AdminAuth {
   }
 
   private save(): void {
-    fs.writeFileSync(this.file, JSON.stringify(this.record, null, 2), 'utf8');
+    fs.writeFileSync(this.file, JSON.stringify(this.record, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   verify(password: string): boolean {
@@ -81,9 +81,12 @@ export class AdminAuth {
     return true;
   }
 
-  changePassword(newPassword: string): void {
+  changePassword(newPassword: string, activeToken?: string): void {
     this.record = { ...hashPassword(newPassword), mustChange: false };
     this.save();
+    for (const token of this.sessions.keys()) {
+      if (token !== activeToken) this.sessions.delete(token);
+    }
     try {
       if (fs.existsSync(this.txtPath)) fs.unlinkSync(this.txtPath);
     } catch {

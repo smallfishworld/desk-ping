@@ -2,15 +2,18 @@
 
 ## 网关部署
 
-要求 Node.js >= 22.5（推荐 24 LTS），Linux / Windows 均可。网关零原生依赖（SQLite 用 Node 内置 `node:sqlite`），拷目录即可运行。
+要求 Node.js >= 22.13.0（推荐 24 LTS），Linux / Windows 均可。网关零原生依赖（SQLite 用 Node 内置 `node:sqlite`），拷目录即可运行。
 
 ```bash
 cd server
-npm install --omit=dev
+npm ci --include=dev
 npm run build
+npm prune --omit=dev  # 可选：构建完成后再精简运行时依赖
 cp config.example.json config.json   # 修改密钥、端口、证书路径
 npm start
 ```
+
+未提供配置文件时，仅监听回环地址，关闭 UDP 发现，不接受应用推送。显式指定的 DESKPING_CONFIG 文件必须存在。复制示例后，为每个应用设置独立的随机密钥；使用默认或示例应用密钥会阻止启动。adminKey 仅供独立的管理脚本使用，不需要时置空。请保护 config.json 与 data 目录，只允许服务账号与授权管理员访问。
 
 ### 证书准备（生产必备）
 
@@ -18,10 +21,12 @@ npm start
 - **无内网 CA**：自签证书，agent 用指纹固定校验：
 
 ```bash
-openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 3650 -nodes -subj "/CN=deskping.公司域名"
+openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 3650 -nodes -subj "/CN=deskping.example.internal" -addext "subjectAltName=DNS:deskping.example.internal"
 ```
 
-网关启动时会打印证书指纹，把它填进分发给团队的 agent `config.json` 的 `fingerprint` 字段。
+请把示例 DNS 名替换为实际访问主机名。网关启动时会打印叶证书的 SHA-256 指纹，把它填进分发给团队的 agent `config.json` 的 `fingerprint` 字段。
+
+自签证书的指纹仅供 agent 固定信任，不能替代浏览器和 Hub 发送端的证书信任。请配置这些客户端信任签发 CA；下文 curl 示例使用 --cacert 指定受信任的 CA（自签时使用经核验的证书），不要关闭校验。
 
 ### Linux 常驻（systemd）
 
@@ -78,12 +83,16 @@ hub 的 gateway 渠道配置指向完整接口地址，密钥与网关 `config.j
 - 请求头：`X-Api-Key: <app key>`
 - 请求体：`{items:[{receiverUid, title, body, url}]}`，可选扩展字段 `level`（info/success/warning/error，决定弹窗色条）与 `priority`（normal/high/critical）
 
+将渠道标题、正文上限分别设为 200、2000，收件人应匹配 Windows 当前账号名。Hub v0.2.8 的 gateway 渠道只发送 receiverUid、title、body、url；缺省 level 按 info 投递。**是否有缺陷不能从“评审成功”推断**：只有发送方显式传 level=success 且优先级为 normal，才会触发成功抑制；管理页的测试通知始终用于验证显示。不要从标题猜测缺陷数。Hub v0.2.8 会在解析响应之前截断为 300 字符，大批量推送请核对网关实际记录。
+
+**信任边界**：钥匙校验的是发送系统，证书校验的是网关，用户名只是路由键，并非已验证的域身份。请只让受控终端接入，不要对不可信终端开放；敏感报告应使用需登录鉴权的链接或先接入独立的客户端身份校验。不要向未核实的用户发送可直接打开的报告分享链接。
+
 验证：
 
 ```bash
-curl -k -X POST https://<网关主机名>:8443/api/v1/notify \
+curl --cacert ./ca.pem -X POST https://<网关主机名>:8443/api/v1/notify \
   -H "Content-Type: application/json" -H "X-Api-Key: <app key>" \
-  -d '{"items":[{"receiverUid":"你的域用户名","title":"DeskPing 测试","body":"看到弹窗即成功","level":"success"}]}'
+  -d '{"items":[{"receiverUid":"你的域用户名","title":"DeskPing 测试","body":"看到弹窗即成功","level":"warning"}]}'
 ```
 
 ### 服务器迁移（换 IP/端口）
@@ -92,12 +101,12 @@ curl -k -X POST https://<网关主机名>:8443/api/v1/notify \
 2. 换主机名/端口时，先在新地址起好网关，再对旧网关调用迁移接口，在线 agent 自动更新配置重连：
 
 ```bash
-curl -k -X POST https://<旧网关>:8443/api/v1/admin/migrate \
+curl --cacert ./ca.pem -X POST https://<旧网关>:8443/api/v1/admin/migrate \
   -H "Content-Type: application/json" -H "X-Admin-Key: <adminKey>" \
   -d '{"host":"新主机名","port":8443}'
 ```
 
-3. 离线 agent 上线后仍连旧地址：旧网关保留一段时间转发迁移，或靠广播探测兜底（同网段）。
+3. 离线 agent 上线后仍连旧地址：旧网关保留一段时间转发迁移，或靠广播探测兜底（同网段、WSS 且已固定指纹时可用）。未固定指纹请通过 DNS 迁移。明文开发连接不接受 agent 地址迁移。
 
 ## Web 管理界面
 

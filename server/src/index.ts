@@ -11,8 +11,8 @@ async function main(): Promise<void> {
   if (gateway.certFingerprint) {
     gateway.logger.info(`证书指纹（写入 agent 配置 fingerprint）: ${gateway.certFingerprint}`);
   }
-  if (cfg.apps.some((a) => a.key === 'change-me')) {
-    gateway.logger.warn('仍在使用默认 app 密钥，请在 config.json 中修改 apps[].key');
+  if (!cfg.apps.length) {
+    gateway.logger.warn('未配置发送方，推送接口已禁用；请在 config.json 中设置 apps');
   }
   const shutdown = async (): Promise<void> => {
     gateway.logger.info('网关关闭');

@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import type { GatewayConfig } from '../src/config';
+import { loadConfig, type GatewayConfig } from '../src/config';
 import { fingerprintOfPem, Gateway } from '../src/gateway';
 import { Logger } from '../src/logger';
 import { Store } from '../src/store';
@@ -268,4 +268,65 @@ test('并发压力：50 个 agent 在线，200 条通知全部送达', async () 
     await gw.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('队列与历史同步：过期不占容量；收件人、首次确认时间不可变', () => {
+  const dir = tmpDir();
+  const store = new Store(dir);
+  try {
+    const now = Date.now();
+    const message = {
+      id: 'current', app: 'app', receiver: 'alice', title: 'test', body: '', url: null,
+      level: 'info', priority: 'normal', createdAt: now, expiresAt: now + 60000,
+    } as const;
+    assert.ok(store.accept({ ...message, id: 'old', createdAt: now - 2, expiresAt: now - 1 }, 1, false));
+    assert.ok(store.accept(message, 1, false));
+    assert.equal(store.acknowledge('bob', 'current', now), false);
+    assert.equal(store.acknowledge('alice', 'old', now), false);
+    assert.deepEqual(store.listForUser('alice').map((m) => m.id), ['current']);
+    assert.equal(store.acknowledge('alice', 'current', now + 1), true);
+    assert.equal(store.acknowledge('alice', 'current', now + 2), false);
+    assert.equal(store.listHistory({ status: 'delivered' })[0].deliveredAt, now + 1);
+    assert.equal(store.purgeExpired(now), 1);
+    assert.equal(store.listHistory({ status: 'expired' })[0].id, 'old');
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('关闭网关不会被管理员实时日志长连接阻塞', { timeout: 5000 }, async () => {
+  const dir = tmpDir();
+  const gw = new Gateway(baseCfg(dir));
+  const port = await gw.start();
+  const initial = fs.readFileSync(gw.adminAuth.initialPasswordPath, 'utf8').match(/初始密码：(\S+)/)![1];
+  const token = gw.adminAuth.login(initial)!.token;
+  gw.adminAuth.changePassword('changed-password', token);
+  const stream = await fetch('http://127.0.0.1:' + port + '/api/v1/admin/logs/stream?token=' + token);
+  assert.equal(stream.status, 200);
+  await gw.stop();
+  assert.match(await stream.text(), /data: /);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('TLS 配对与证书链：配置不完整不降级，指纹只取叶证书', () => {
+  const dir = tmpDir();
+  try {
+    const cert = path.join(__dirname, '..', '..', 'test', 'fixtures-cert.pem');
+    assert.throws(() => new Gateway(baseCfg(dir, { tls: { cert, key: '' } })), /TLS/);
+    const pem = fs.readFileSync(cert, 'utf8');
+    assert.equal(fingerprintOfPem(pem + '\n' + pem), fingerprintOfPem(pem));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('显式指定的配置不可缺失，不使用示例密钥启动', () => {
+  const dir = tmpDir();
+  try {
+    const config = path.join(dir, 'config.json');
+    assert.throws(() => loadConfig(config), /ENOENT/);
+    fs.writeFileSync(config, JSON.stringify({ apps: [{ id: 'app', key: 'change-me' }] }));
+    assert.throws(() => loadConfig(config), /apps/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

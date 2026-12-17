@@ -19,7 +19,7 @@
 - **中心化**：通知源头是服务器，网关与发送方同机部署，零额外运维；不做 P2P 去中心化（跨网段发现、防火墙弹窗、身份冒充、离线丢失均与内网约束冲突）。
 - **零配置客户端**：agent 双击即跑，无需管理员权限，自动以当前 Windows 用户名注册；分发包预置网关主机名配置。
 - **可靠投递**：离线排队、上线补推、送达确认、超期丢弃。
-- **防冒充**：HTTPS/WSS + 证书指纹固定（pinning），发送方共享密钥校验。
+- **信任边界**：HTTPS/WSS + 指纹校验网关，共享密钥校验发送方。Windows 用户名仅用于路由，不等于已验证的域身份。
 - **地址迁移**：主机名寻址 + 网关下发迁移指令 + 连不上时局域网广播探测兜底，服务器换 IP/端口不失联。
 
 ## 文档
@@ -32,7 +32,7 @@
 - 能力规格：[gateway](openspec/changes/initial-lan-notification/specs/gateway/spec.md) · [agent](openspec/changes/initial-lan-notification/specs/agent/spec.md) · [protocol](openspec/changes/initial-lan-notification/specs/protocol/spec.md)
 - 进度：[PROGRESS.md](PROGRESS.md)
 
-## 仓库结构（规划）
+## 仓库结构
 
 ```
 server/    Node.js + TypeScript 网关（HTTP 接入 + WebSocket 分发 + SQLite 队列）
@@ -43,7 +43,7 @@ openspec/  需求 / 设计 / 任务 / 规格
 
 ## 状态
 
-立项阶段：需求、设计、任务文档已建立，代码待实现。见 [PROGRESS.md](PROGRESS.md)。
+网关与 Windows agent 已实现。请先阅读[部署说明与信任边界](docs/deploy.md)和[发布验收清单](docs/release-checklist.md)，再用测试账号联调。
 
 ## License
 

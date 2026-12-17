@@ -19,7 +19,7 @@ jobs:
       - name: Install & test gateway
         working-directory: server
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm test
 
   agent-build:
@@ -31,6 +31,8 @@ jobs:
           dotnet-version: 8.0.x
       - name: Build agent (net48)
         run: dotnet build agent/DeskPingAgent.csproj -c Release
+      - name: Run agent logic tests (net48)
+        run: dotnet run --project agent-tests/DeskPingAgentTests.csproj -c Release
       - name: Upload agent exe
         uses: actions/upload-artifact@v4
         with:

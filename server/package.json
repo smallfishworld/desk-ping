@@ -9,7 +9,7 @@
     "typescript": "^5.7.0"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.13.0"
   },
   "main": "dist/src/index.js",
   "name": "desk-ping-server",

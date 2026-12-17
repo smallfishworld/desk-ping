@@ -47,10 +47,13 @@ export class Gateway {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private purgeTimer: NodeJS.Timeout | null = null;
   private udp: dgram.Socket | null = null;
+  private readonly streams = new Set<http.ServerResponse>();
+  private stopping = false;
   readonly tlsEnabled: boolean;
   readonly certFingerprint: string | null;
 
   constructor(cfg: GatewayConfig) {
+    if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
     this.logger = new Logger(cfg.dataDir);
@@ -72,12 +75,18 @@ export class Gateway {
       this.certFingerprint = null;
       this.server = http.createServer((req, res) => this.handleHttp(req, res));
     }
-    this.wss = new WebSocketServer({ server: this.server, path: '/ws' });
+    this.wss = new WebSocketServer({ server: this.server, path: '/ws', maxPayload: 64 * 1024 });
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
   }
 
   async start(): Promise<number> {
-    await new Promise<void>((resolve) => this.server.listen(this.cfg.port, this.cfg.host, resolve));
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(this.cfg.port, this.cfg.host, () => {
+        this.server.off('error', reject);
+        resolve();
+      });
+    });
     const addr = this.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : this.cfg.port;
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
@@ -86,11 +95,13 @@ export class Gateway {
     if (this.adminAuth.generatedInitialPassword) {
       this.logger.warn(`首次启动：管理员初始密码已生成并保存到 ${this.adminAuth.initialPasswordPath}，登录管理界面后须立即修改`);
     }
-    await this.startDiscovery();
+    await this.startDiscovery(port);
     return port;
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    for (const res of this.streams) res.end();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.purgeTimer) clearInterval(this.purgeTimer);
     if (this.udp) this.udp.close();
@@ -102,7 +113,6 @@ export class Gateway {
   }
 
   private retentionTick(): void {
-    this.store.markExpiredBefore(Date.now());
     const purged = this.store.purgeExpired(Date.now());
     const histRemoved = this.store.cleanupHistory(this.cfg.historyRetentionDays);
     const logRemoved = this.logger.cleanup(this.cfg.logRetentionDays);
@@ -119,7 +129,13 @@ export class Gateway {
 
   // ---------- HTTP ----------
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (this.stopping) return json(res, 503, { error: 'shutting down' });
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      return json(res, 400, { error: 'invalid URL' });
+    }
     if (req.method === 'GET' && url.pathname === '/healthz') {
       return json(res, 200, { ok: true, online: this.onlineCount() });
     }
@@ -143,6 +159,7 @@ export class Gateway {
         } catch {
           return json(res, 400, { error: 'bad json' });
         }
+        if (typeof password !== 'string') return json(res, 400, { error: 'invalid password' });
         const result = this.adminAuth.login(password);
         if (!result) {
           this.logger.warn(`管理员登录失败 ip=${req.socket.remoteAddress ?? ''}`);
@@ -154,7 +171,7 @@ export class Gateway {
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/change-password') {
-      if (!this.checkAdmin(req, res)) return;
+      if (!this.checkAdmin(req, res, true)) return;
       return readBody(req, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let newPassword = '';
@@ -163,8 +180,11 @@ export class Gateway {
         } catch {
           return json(res, 400, { error: 'bad json' });
         }
-        if (newPassword.length < 8) return json(res, 400, { error: '新密码至少 8 位' });
-        this.adminAuth.changePassword(newPassword);
+        if (!this.checkAdmin(req, res, true)) return;
+        if (typeof newPassword !== 'string' || newPassword.length < 8) return json(res, 400, { error: '新密码至少 8 位' });
+        if (this.adminAuth.verify(newPassword)) return json(res, 400, { error: '新密码须不同于原密码' });
+        this.adminAuth.changePassword(newPassword, req.headers.authorization?.slice(7));
+        for (const stream of this.streams) stream.end();
         this.logger.info('管理员密码已修改，初始密码文件已删除');
         this.store.audit('admin_password_changed', '');
         json(res, 200, { ok: true });
@@ -172,20 +192,26 @@ export class Gateway {
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/logs/stream') {
       const token = url.searchParams.get('token') ?? '';
-      if (!this.adminAuth.checkToken(token)) return json(res, 401, { error: 'unauthorized' });
+      if (this.adminAuth.mustChange || !this.adminAuth.checkToken(token)) return json(res, 401, { error: 'unauthorized' });
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
       });
+      this.streams.add(res);
       const sendEntry = (e: LogEntry): void => {
+        if (!this.adminAuth.checkToken(token)) { res.end(); return; }
         res.write(`data: ${JSON.stringify(e)}\n\n`);
       };
       for (const e of this.logger.recent(200)) sendEntry(e);
       const onEntry = (e: LogEntry): void => sendEntry(e);
       this.logger.on('entry', onEntry);
-      const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000);
-      req.on('close', () => {
+      const keepAlive = setInterval(() => {
+        if (this.adminAuth.checkToken(token)) res.write(': ping\n\n');
+        else res.end();
+      }, 25000);
+      res.on('close', () => {
+        this.streams.delete(res);
         this.logger.off('entry', onEntry);
         clearInterval(keepAlive);
       });
@@ -219,6 +245,12 @@ export class Gateway {
           input = JSON.parse(body) as typeof input;
         } catch {
           return json(res, 400, { error: 'bad json' });
+        }
+        if (!input || typeof input !== 'object' || Array.isArray(input) ||
+            [input.logRetentionDays, input.historyRetentionDays].some(
+              (d) => d !== undefined && (!Number.isSafeInteger(d) || d < 0)) ||
+            (input.suppressSuccess !== undefined && typeof input.suppressSuccess !== 'boolean')) {
+          return json(res, 400, { error: 'invalid settings' });
         }
         if (input.logRetentionDays !== undefined) {
           this.cfg.logRetentionDays = Math.max(0, Math.floor(input.logRetentionDays));
@@ -288,8 +320,8 @@ export class Gateway {
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
-        this.store.enqueue(msg);
-        this.store.recordHistory(msg);
+        if (!this.store.accept(msg, this.cfg.maxQueuePerUser, false))
+          return json(res, 409, { error: 'queue full for receiver' });
         this.deliver(msg);
         this.store.audit('test_notify', `${receiver}: ${item.title}`);
         this.logger.info(`管理界面测试通知 receiver=${receiver} title=${item.title}`);
@@ -301,7 +333,7 @@ export class Gateway {
 
   private appForKey(req: http.IncomingMessage): string | null {
     const key = req.headers['x-api-key'];
-    if (typeof key !== 'string') return null;
+    if (typeof key !== 'string' || !key.trim() || key === 'change-me' || key === '请改成随机长密钥') return null;
     const app = this.cfg.apps.find((a) => timingSafeEqual(a.key, key));
     return app ? app.id : null;
   }
@@ -331,10 +363,6 @@ export class Gateway {
           return;
         }
         const receiver = item.receiverUid.trim().toLowerCase();
-        if (this.store.countForUser(receiver) >= this.cfg.maxQueuePerUser) {
-          rejected.push({ index, reason: 'queue full for receiver' });
-          return;
-        }
         const msg: StoredMessage = {
           id: crypto.randomUUID(),
           app,
@@ -347,24 +375,30 @@ export class Gateway {
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
-        this.store.recordHistory(msg);
-        if (this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal') {
-          // 评审成功无缺陷不弹窗：只记历史，不入队不推送
-          this.store.markSuppressed(msg.id);
+        const suppress = this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal';
+        if (!this.store.accept(msg, this.cfg.maxQueuePerUser, suppress)) {
+          rejected.push({ index, reason: 'queue full for receiver' });
+          return;
+        }
+        if (suppress) {
           this.logger.info(`成功通知已抑制 app=${app} receiver=${receiver} title=${item.title}`);
           return;
         }
-        this.store.enqueue(msg);
         this.deliver(msg);
         this.logger.info(`推送入队 app=${app} receiver=${receiver} title=${item.title}`);
       });
-      json(res, 200, { rejected });
+      // Hub v0.2.8 读取 message；保留 reason 兼容已有调用方。
+      json(res, 200, { rejected: rejected.map((entry) => ({ ...entry, message: entry.reason })) });
     });
   }
 
-  private checkAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  private checkAdmin(req: http.IncomingMessage, res: http.ServerResponse, changingPassword = false): boolean {
     const auth = req.headers['authorization'];
     if (typeof auth === 'string' && auth.startsWith('Bearer ') && this.adminAuth.checkToken(auth.slice(7))) {
+      if (this.adminAuth.mustChange && !changingPassword) {
+        json(res, 403, { error: '请先修改初始密码' });
+        return false;
+      }
       return true;
     }
     // 兼容脚本调用：config.json 中显式配置的 adminKey（非默认值时有效）
@@ -372,7 +406,7 @@ export class Gateway {
     if (
       typeof key === 'string' &&
       this.cfg.adminKey &&
-      this.cfg.adminKey !== 'change-me-admin' &&
+      this.cfg.adminKey !== 'change-me-admin' && this.cfg.adminKey !== '请改成另一个随机长密钥' &&
       timingSafeEqual(this.cfg.adminKey, key)
     ) {
       return true;
@@ -391,7 +425,9 @@ export class Gateway {
       } catch {
         return json(res, 400, { error: 'bad json' });
       }
-      if (!target.host || !target.port) return json(res, 400, { error: 'host and port required' });
+      if (!target || typeof target.host !== 'string' || !/^[\p{L}\p{N}._:-]+$/u.test(target.host) ||
+          typeof target.port !== 'number' || !Number.isInteger(target.port) || target.port < 1 || target.port > 65535)
+        return json(res, 400, { error: 'invalid host or port' });
       const msg: GatewayMessage = { type: 'migrate', v: PROTOCOL_VERSION, host: target.host, port: target.port };
       let sent = 0;
       for (const set of this.agents.values()) {
@@ -412,6 +448,7 @@ export class Gateway {
       if (!conn) ws.close(4001, 'register timeout');
     }, 10_000);
 
+    ws.on('error', () => ws.terminate());
     ws.on('message', (data) => {
       let msg: AgentMessage;
       try {
@@ -419,8 +456,13 @@ export class Gateway {
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object' || msg.v !== PROTOCOL_VERSION || typeof msg.type !== 'string') {
+        ws.close(4002, 'invalid protocol message');
+        return;
+      }
       if (!conn) {
-        if (msg.type !== 'register' || !msg.username) {
+        if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
+            [msg.machine, msg.platform, msg.agentVersion].some((v) => v !== undefined && typeof v !== 'string')) {
           ws.close(4002, 'first message must be register');
           return;
         }
@@ -456,9 +498,8 @@ export class Gateway {
         return;
       }
       conn.lastSeen = Date.now();
-      if (msg.type === 'ack' && msg.id) {
-        this.store.deleteById(msg.id);
-        this.store.markDelivered(msg.id);
+      if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
+        this.store.acknowledge(conn.username, msg.id);
       }
       // pong: lastSeen already updated
     });
@@ -493,7 +534,7 @@ export class Gateway {
   }
 
   // ---------- UDP discovery (fallback only) ----------
-  private startDiscovery(): Promise<void> {
+  private startDiscovery(port: number): Promise<void> {
     if (!this.cfg.discoveryPort) return Promise.resolve();
     this.udp = dgram.createSocket('udp4');
     this.udp.on('message', (data, rinfo) => {
@@ -501,7 +542,7 @@ export class Gateway {
       const reply = JSON.stringify({
         service: 'desk-ping',
         v: PROTOCOL_VERSION,
-        port: this.cfg.port,
+        port,
         tls: this.tlsEnabled,
         fingerprint: this.certFingerprint,
       });
@@ -511,8 +552,18 @@ export class Gateway {
       /* discovery is best-effort */
     });
     return new Promise((resolve) => {
-      this.udp!.bind(this.cfg.discoveryPort, () => resolve());
-      setTimeout(resolve, 1000);
+      const socket = this.udp!;
+      const failed = (): void => {
+        this.logger.warn('UDP 探测端口不可用，网关将继续运行');
+        this.udp = null;
+        socket.close();
+        resolve();
+      };
+      socket.once('error', failed);
+      socket.bind(this.cfg.discoveryPort, () => {
+        socket.off('error', failed);
+        resolve();
+      });
     });
   }
 }
@@ -523,7 +574,11 @@ function validateItem(item: NotifyItem): string | null {
   if (item.title.length > MAX_TITLE) return 'title too long';
   if (item.body !== undefined && (typeof item.body !== 'string' || item.body.length > MAX_BODY))
     return 'body too long';
-  if (item.url !== undefined && typeof item.url !== 'string') return 'url must be string';
+  if (item.url !== undefined && item.url !== '') {
+    const url = typeof item.url === 'string' && URL.parse(item.url);
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+      return 'url must be an HTTP(S) link';
+  }
   if (item.level !== undefined && !LEVELS.includes(item.level)) return 'invalid level';
   if (item.priority !== undefined && !PRIORITIES.includes(item.priority)) return 'invalid priority';
   return null;
@@ -540,19 +595,25 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
 }
 
 function readBody(req: http.IncomingMessage, cb: (err: Error | null, body: string) => void): void {
+  let finished = false;
+  const finish = (err: Error | null, body = ''): void => {
+    if (finished) return;
+    finished = true;
+    cb(err, body);
+  };
   const chunks: Buffer[] = [];
   let size = 0;
   req.on('data', (c: Buffer) => {
+    if (finished) return;
     size += c.length;
     if (size > 1_000_000) {
-      cb(new Error('body too large'), '');
-      req.destroy();
+      finish(new Error('body too large'));
       return;
     }
     chunks.push(c);
   });
-  req.on('end', () => cb(null, Buffer.concat(chunks).toString('utf8')));
-  req.on('error', (e) => cb(e, ''));
+  req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+  req.on('error', (e) => finish(e));
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -562,6 +623,5 @@ function timingSafeEqual(a: string, b: string): boolean {
 }
 
 export function fingerprintOfPem(pem: string): string {
-  const der = Buffer.from(pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, ''), 'base64');
-  return crypto.createHash('sha256').update(der).digest('hex').toUpperCase();
+  return new crypto.X509Certificate(pem).fingerprint256.replaceAll(':', '');
 }
