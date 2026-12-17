@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+config.json
+cert.pem
+key.pem
+bin/
+obj/
+.autostart-initialized

@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { after, before, test } from 'node:test';
+import { WebSocket } from 'ws';
+import type { GatewayConfig } from '../src/config';
+import { Gateway } from '../src/gateway';
+
+let gateway: Gateway;
+let base: string;
+let dataDir: string;
+
+before(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-test-'));
+  const cfg: GatewayConfig = {
+    host: '127.0.0.1',
+    port: 0,
+    dataDir,
+    apps: [{ id: 'code-review-hub', key: 'test-key' }],
+    adminKey: 'test-admin',
+    queueTtlDays: 7,
+    maxQueuePerUser: 3,
+    heartbeatSec: 30,
+    discoveryPort: 0,
+  };
+  gateway = new Gateway(cfg);
+  const port = await gateway.start();
+  base = `http://127.0.0.1:${port}`;
+});
+
+after(async () => {
+  await gateway.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+async function notify(items: unknown[], key = 'test-key'): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${base}/api/v1/notify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key },
+    body: JSON.stringify({ items }),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+function connectAgent(username: string): Promise<{ ws: WebSocket; messages: any[]; waitFor: (t: string) => Promise<any> }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/ws`);
+    const messages: any[] = [];
+    const waiters: { type: string; resolve: (m: any) => void }[] = [];
+    ws.on('message', (data) => {
+      const m = JSON.parse(data.toString());
+      messages.push(m);
+      const i = waiters.findIndex((w) => w.type === m.type);
+      if (i >= 0) waiters.splice(i, 1)[0].resolve(m);
+      if (m.type === 'ping') ws.send(JSON.stringify({ type: 'pong', v: 1 }));
+    });
+    ws.on('error', reject);
+    ws.on('open', () => {
+      ws.send(JSON.stringify({ type: 'register', v: 1, username, machine: 'PC-01', platform: 'windows', agentVersion: '0.1.0' }));
+      resolve({
+        ws,
+        messages,
+        waitFor: (type: string) =>
+          new Promise((r) => {
+            const found = messages.find((m) => m.type === type);
+            if (found) r(found);
+            else waiters.push({ type, resolve: r });
+          }),
+      });
+    });
+  });
+}
+
+test('鉴权失败返回 401', async () => {
+  const r = await notify([{ receiverUid: 'zhangsan', title: 'hi' }], 'wrong-key');
+  assert.equal(r.status, 401);
+});
+
+test('在线投递 + ack 后不再补推', async () => {
+  const agent = await connectAgent('ZhangSan');
+  await agent.waitFor('registered');
+  const r = await notify([{ receiverUid: 'zhangsan', title: '评审完成', body: 'r123 通过', url: 'http://hub/r/1', level: 'success' }]);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.rejected, []);
+  const msg = await agent.waitFor('notify');
+  assert.equal(msg.title, '评审完成');
+  assert.equal(msg.level, 'success');
+  assert.equal(msg.app, 'code-review-hub');
+  agent.ws.send(JSON.stringify({ type: 'ack', v: 1, id: msg.id }));
+  await new Promise((r2) => setTimeout(r2, 100));
+  agent.ws.close();
+
+  const agent2 = await connectAgent('zhangsan');
+  await agent2.waitFor('registered');
+  await new Promise((r2) => setTimeout(r2, 200));
+  assert.equal(agent2.messages.filter((m) => m.type === 'notify').length, 0);
+  agent2.ws.close();
+});
+
+test('离线排队，上线补推', async () => {
+  await notify([{ receiverUid: 'lisi', title: '第一条' }, { receiverUid: 'lisi', title: '第二条' }]);
+  const agent = await connectAgent('lisi');
+  await agent.waitFor('registered');
+  await new Promise((r) => setTimeout(r, 200));
+  const titles = agent.messages.filter((m) => m.type === 'notify').map((m) => m.title);
+  assert.deepEqual(titles, ['第一条', '第二条']);
+  agent.ws.close();
+});
+
+test('非法条目逐项拒绝，合法条目照常入队', async () => {
+  const r = await notify([
+    { receiverUid: '', title: 'x' },
+    { receiverUid: 'wangwu', title: '' },
+    { receiverUid: 'wangwu', title: 'ok', level: 'bogus' },
+    { receiverUid: 'wangwu', title: '正常' },
+  ]);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.rejected.length, 3);
+  assert.deepEqual(r.body.rejected.map((x: any) => x.index), [0, 1, 2]);
+});
+
+test('单用户队列上限', async () => {
+  // maxQueuePerUser = 3，wangwu 已有 1 条
+  const r = await notify([
+    { receiverUid: 'wangwu', title: 'a' },
+    { receiverUid: 'wangwu', title: 'b' },
+    { receiverUid: 'wangwu', title: 'c' },
+  ]);
+  assert.equal(r.body.rejected.length, 1);
+  assert.equal(r.body.rejected[0].reason, 'queue full for receiver');
+});
+
+test('迁移指令广播', async () => {
+  const agent = await connectAgent('zhaoliu');
+  await agent.waitFor('registered');
+  const res = await fetch(`${base}/api/v1/admin/migrate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-key': 'test-admin' },
+    body: JSON.stringify({ host: 'newhost.local', port: 9443 }),
+  });
+  assert.equal(res.status, 200);
+  const msg = await agent.waitFor('migrate');
+  assert.equal(msg.host, 'newhost.local');
+  assert.equal(msg.port, 9443);
+  agent.ws.close();
+});
