@@ -23,6 +23,8 @@ before(async () => {
     maxQueuePerUser: 3,
     heartbeatSec: 30,
     discoveryPort: 0,
+    logRetentionDays: 30,
+    historyRetentionDays: 90,
   };
   gateway = new Gateway(cfg);
   const port = await gateway.start();
@@ -171,5 +173,78 @@ test('管理界面与 overview 鉴权', async () => {
   assert.equal((await testRes.json()).online, true);
   const msg = await agent.waitFor('notify');
   assert.equal(msg.title, '管理界面测试');
+  agent.ws.close();
+});
+
+test('管理员初始密码：随机生成存 txt，强制改密后删除', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-auth-'));
+  const cfg: GatewayConfig = {
+    host: '127.0.0.1', port: 0, dataDir: dir,
+    apps: [{ id: 'app', key: 'k' }], adminKey: '',
+    queueTtlDays: 7, maxQueuePerUser: 10, heartbeatSec: 30, discoveryPort: 0,
+    logRetentionDays: 30, historyRetentionDays: 90,
+  };
+  const gw = new Gateway(cfg);
+  const port = await gw.start();
+  const b = `http://127.0.0.1:${port}`;
+  try {
+    const txtPath = path.join(dir, '管理员初始密码.txt');
+    assert.ok(fs.existsSync(txtPath), '初始密码 txt 应存在');
+    const password = fs.readFileSync(txtPath, 'utf8').match(/初始密码：(\S+)/)![1];
+
+    const bad = await fetch(`${b}/api/v1/admin/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong' }),
+    });
+    assert.equal(bad.status, 401);
+
+    const login = await fetch(`${b}/api/v1/admin/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    assert.equal(login.status, 200);
+    const { token, mustChange } = await login.json();
+    assert.equal(mustChange, true);
+
+    const change = await fetch(`${b}/api/v1/admin/change-password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ newPassword: 'my-new-password' }),
+    });
+    assert.equal(change.status, 200);
+    assert.ok(!fs.existsSync(txtPath), '改密后 txt 应自动删除');
+
+    const relogin = await fetch(`${b}/api/v1/admin/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'my-new-password' }),
+    });
+    assert.equal(relogin.status, 200);
+    assert.equal((await relogin.json()).mustChange, false);
+
+    // 日志文件已落盘
+    const logFiles = fs.readdirSync(path.join(dir, 'logs'));
+    assert.ok(logFiles.some((f) => f.startsWith('gateway-')), '应有日志文件');
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('推送记录入历史，ack 后状态 delivered', async () => {
+  const agent = await connectAgent('historyuser');
+  await agent.waitFor('registered');
+  await notify([{ receiverUid: 'historyuser', title: '历史记录测试' }]);
+  const msg = await agent.waitFor('notify');
+  agent.ws.send(JSON.stringify({ type: 'ack', v: 1, id: msg.id }));
+  await new Promise((r) => setTimeout(r, 150));
+  const res = await fetch(`${base}/api/v1/admin/history?receiver=historyuser`, {
+    headers: { 'x-admin-key': 'test-admin' },
+  });
+  assert.equal(res.status, 200);
+  const { history } = await res.json();
+  assert.equal(history.length, 1);
+  assert.equal(history[0].title, '历史记录测试');
+  assert.equal(history[0].status, 'delivered');
+  assert.ok(history[0].deliveredAt > 0);
   agent.ws.close();
 });

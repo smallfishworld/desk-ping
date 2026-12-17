@@ -17,6 +17,8 @@ export interface GatewayConfig {
   maxQueuePerUser: number;
   heartbeatSec: number;
   discoveryPort: number;
+  logRetentionDays: number;
+  historyRetentionDays: number;
 }
 
 const DEFAULTS: GatewayConfig = {
@@ -29,6 +31,8 @@ const DEFAULTS: GatewayConfig = {
   maxQueuePerUser: 200,
   heartbeatSec: 30,
   discoveryPort: 49321,
+  logRetentionDays: 30,
+  historyRetentionDays: 90,
 };
 
 export function loadConfig(configPath?: string): GatewayConfig {

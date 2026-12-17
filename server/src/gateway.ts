@@ -17,6 +17,8 @@ import {
 } from './protocol';
 import { Store } from './store';
 import { ADMIN_HTML } from './admin';
+import { AdminAuth } from './admin-auth';
+import { Logger, type LogEntry } from './logger';
 
 const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
 const PRIORITIES: Priority[] = ['normal', 'high', 'critical'];
@@ -37,6 +39,8 @@ interface AgentConn {
 export class Gateway {
   private cfg: GatewayConfig;
   private store: Store;
+  readonly logger: Logger;
+  readonly adminAuth: AdminAuth;
   private server: http.Server | https.Server;
   private wss: WebSocketServer;
   private agents = new Map<string, Set<AgentConn>>();
@@ -49,6 +53,13 @@ export class Gateway {
   constructor(cfg: GatewayConfig) {
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
+    this.logger = new Logger(cfg.dataDir);
+    this.adminAuth = new AdminAuth(cfg.dataDir);
+    // 管理界面保存的保留天数覆盖配置文件默认值
+    const logDays = this.store.getSetting('logRetentionDays');
+    if (logDays) cfg.logRetentionDays = Number(logDays);
+    const histDays = this.store.getSetting('historyRetentionDays');
+    if (histDays) cfg.historyRetentionDays = Number(histDays);
     this.tlsEnabled = Boolean(cfg.tls?.cert && cfg.tls?.key);
     if (this.tlsEnabled) {
       const certPem = fs.readFileSync(cfg.tls!.cert, 'utf8');
@@ -68,8 +79,11 @@ export class Gateway {
     const addr = this.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : this.cfg.port;
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
-    this.purgeTimer = setInterval(() => this.store.purgeExpired(Date.now()), 3600_000);
-    this.store.purgeExpired(Date.now());
+    this.purgeTimer = setInterval(() => this.retentionTick(), 3600_000);
+    this.retentionTick();
+    if (this.adminAuth.generatedInitialPassword) {
+      this.logger.warn(`首次启动：管理员初始密码已生成并保存到 ${this.adminAuth.initialPasswordPath}，登录管理界面后须立即修改`);
+    }
     this.startDiscovery();
     return port;
   }
@@ -82,6 +96,16 @@ export class Gateway {
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
     this.store.close();
+  }
+
+  private retentionTick(): void {
+    this.store.markExpiredBefore(Date.now());
+    const purged = this.store.purgeExpired(Date.now());
+    const histRemoved = this.store.cleanupHistory(this.cfg.historyRetentionDays);
+    const logRemoved = this.logger.cleanup(this.cfg.logRetentionDays);
+    if (purged || histRemoved || logRemoved) {
+      this.logger.info(`自动清理：过期队列 ${purged} 条，推送记录 ${histRemoved} 条，日志文件 ${logRemoved} 个`);
+    }
   }
 
   onlineCount(): number {
@@ -106,6 +130,109 @@ export class Gateway {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(ADMIN_HTML);
       return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/login') {
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        let password = '';
+        try {
+          password = (JSON.parse(body) as { password?: string }).password ?? '';
+        } catch {
+          return json(res, 400, { error: 'bad json' });
+        }
+        const result = this.adminAuth.login(password);
+        if (!result) {
+          this.logger.warn(`管理员登录失败 ip=${req.socket.remoteAddress ?? ''}`);
+          this.store.audit('admin_login_failed', req.socket.remoteAddress ?? '');
+          return setTimeout(() => json(res, 401, { error: '密码不正确' }), 500);
+        }
+        this.logger.info('管理员登录成功');
+        json(res, 200, result);
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/change-password') {
+      if (!this.checkAdmin(req, res)) return;
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        let newPassword = '';
+        try {
+          newPassword = (JSON.parse(body) as { newPassword?: string }).newPassword ?? '';
+        } catch {
+          return json(res, 400, { error: 'bad json' });
+        }
+        if (newPassword.length < 8) return json(res, 400, { error: '新密码至少 8 位' });
+        this.adminAuth.changePassword(newPassword);
+        this.logger.info('管理员密码已修改，初始密码文件已删除');
+        this.store.audit('admin_password_changed', '');
+        json(res, 200, { ok: true });
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/logs/stream') {
+      const token = url.searchParams.get('token') ?? '';
+      if (!this.adminAuth.checkToken(token)) return json(res, 401, { error: 'unauthorized' });
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      const sendEntry = (e: LogEntry): void => {
+        res.write(`data: ${JSON.stringify(e)}\n\n`);
+      };
+      for (const e of this.logger.recent(200)) sendEntry(e);
+      const onEntry = (e: LogEntry): void => sendEntry(e);
+      this.logger.on('entry', onEntry);
+      const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000);
+      req.on('close', () => {
+        this.logger.off('entry', onEntry);
+        clearInterval(keepAlive);
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/history') {
+      if (!this.checkAdmin(req, res)) return;
+      return json(res, 200, {
+        history: this.store.listHistory({
+          receiver: url.searchParams.get('receiver') ?? undefined,
+          status: url.searchParams.get('status') ?? undefined,
+          limit: Number(url.searchParams.get('limit') ?? 100),
+        }),
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/settings') {
+      if (!this.checkAdmin(req, res)) return;
+      return json(res, 200, {
+        logRetentionDays: this.cfg.logRetentionDays,
+        historyRetentionDays: this.cfg.historyRetentionDays,
+        queueTtlDays: this.cfg.queueTtlDays,
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/settings') {
+      if (!this.checkAdmin(req, res)) return;
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        let input: { logRetentionDays?: number; historyRetentionDays?: number };
+        try {
+          input = JSON.parse(body) as typeof input;
+        } catch {
+          return json(res, 400, { error: 'bad json' });
+        }
+        if (input.logRetentionDays !== undefined) {
+          this.cfg.logRetentionDays = Math.max(0, Math.floor(input.logRetentionDays));
+          this.store.setSetting('logRetentionDays', String(this.cfg.logRetentionDays));
+        }
+        if (input.historyRetentionDays !== undefined) {
+          this.cfg.historyRetentionDays = Math.max(0, Math.floor(input.historyRetentionDays));
+          this.store.setSetting('historyRetentionDays', String(this.cfg.historyRetentionDays));
+        }
+        this.logger.info(
+          `保留策略更新：日志 ${this.cfg.logRetentionDays} 天，推送记录 ${this.cfg.historyRetentionDays} 天`,
+        );
+        this.retentionTick();
+        json(res, 200, {
+          logRetentionDays: this.cfg.logRetentionDays,
+          historyRetentionDays: this.cfg.historyRetentionDays,
+        });
+      });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
       if (!this.checkAdmin(req, res)) return;
@@ -153,8 +280,10 @@ export class Gateway {
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
         this.store.enqueue(msg);
+        this.store.recordHistory(msg);
         this.deliver(msg);
         this.store.audit('test_notify', `${receiver}: ${item.title}`);
+        this.logger.info(`管理界面测试通知 receiver=${receiver} title=${item.title}`);
         json(res, 200, { online: (this.agents.get(receiver)?.size ?? 0) > 0 });
       });
     }
@@ -210,19 +339,31 @@ export class Gateway {
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
         this.store.enqueue(msg);
+        this.store.recordHistory(msg);
         this.deliver(msg);
+        this.logger.info(`推送入队 app=${app} receiver=${receiver} title=${item.title}`);
       });
       json(res, 200, { rejected });
     });
   }
 
   private checkAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
-    const key = req.headers['x-admin-key'];
-    if (typeof key !== 'string' || !timingSafeEqual(this.cfg.adminKey, key)) {
-      json(res, 401, { error: 'invalid admin key' });
-      return false;
+    const auth = req.headers['authorization'];
+    if (typeof auth === 'string' && auth.startsWith('Bearer ') && this.adminAuth.checkToken(auth.slice(7))) {
+      return true;
     }
-    return true;
+    // 兼容脚本调用：config.json 中显式配置的 adminKey（非默认值时有效）
+    const key = req.headers['x-admin-key'];
+    if (
+      typeof key === 'string' &&
+      this.cfg.adminKey &&
+      this.cfg.adminKey !== 'change-me-admin' &&
+      timingSafeEqual(this.cfg.adminKey, key)
+    ) {
+      return true;
+    }
+    json(res, 401, { error: 'unauthorized' });
+    return false;
   }
 
   private handleMigrate(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -282,6 +423,7 @@ export class Gateway {
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
+        this.logger.info(`agent 注册 ${username}@${conn.machine} ip=${conn.ip}`);
         this.store.audit(
           'register',
           `${username}@${conn.machine} platform=${msg.platform ?? ''} agent=${msg.agentVersion ?? ''} ip=${req.socket.remoteAddress ?? ''}`,
@@ -301,6 +443,7 @@ export class Gateway {
       conn.lastSeen = Date.now();
       if (msg.type === 'ack' && msg.id) {
         this.store.deleteById(msg.id);
+        this.store.markDelivered(msg.id);
       }
       // pong: lastSeen already updated
     });

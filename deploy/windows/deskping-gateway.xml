@@ -1,0 +1,13 @@
+<service>
+  <id>DeskPingGateway</id>
+  <name>DeskPing Gateway</name>
+  <description>DeskPing 局域网桌面通知网关</description>
+  <executable>C:\Program Files\nodejs\node.exe</executable>
+  <arguments>dist\src\index.js</arguments>
+  <workingdirectory>C:\desk-ping\server</workingdirectory>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+  <onfailure action="restart" delay="3 sec" />
+</service>

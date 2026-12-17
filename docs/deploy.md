@@ -25,30 +25,50 @@ openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 3650 -nod
 
 ### Linux 常驻（systemd）
 
-```ini
-[Unit]
-Description=DeskPing Gateway
-After=network.target
+系统级服务（需 root）：把 `deploy/systemd/deskping.service` 中的路径改成实际部署路径后：
 
-[Service]
-WorkingDirectory=/opt/desk-ping/server
-ExecStart=/usr/bin/node dist/src/index.js
-Restart=always
-User=deskping
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo cp deploy/systemd/deskping.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now deskping
+systemctl status deskping
+journalctl -u deskping -f
 ```
+
+用户级服务（`--user` 模式，无需 root，适合只有普通账号的服务器）：
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/deskping.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now deskping
+systemctl --user status deskping
+journalctl --user -u deskping -f
+```
+
+注意：`--user` 服务默认随用户登录启动、退出登录后停止。让它开机自启且不依赖登录，执行一次 `loginctl enable-linger $USER`（可能需要管理员批准）。
 
 ### Windows 常驻（系统服务）
 
-用 [NSSM](https://nssm.cc/) 把网关注册为服务（开机自启、崩溃重启）：
+Windows 对应 systemd 的是「Windows 服务」，用 `sc.exe` 管理（`sc query/start/stop`），但 node 程序本身不是服务程序，需要一个服务包装器，两个常用选择：
+
+**WinSW**（推荐，单文件 exe + XML 配置）：下载 [WinSW](https://github.com/winsw/winsw/releases) 改名为 `deskping-gateway.exe`，与仓库 `deploy/windows/deskping-gateway.xml` 放同一目录（改好路径），然后：
+
+```bat
+deskping-gateway.exe install
+deskping-gateway.exe start
+sc query DeskPingGateway
+```
+
+**NSSM**：
 
 ```bat
 nssm install DeskPingGateway "C:\Program Files\nodejs\node.exe" "C:\desk-ping\server\dist\src\index.js"
 nssm set DeskPingGateway AppDirectory "C:\desk-ping\server"
 nssm start DeskPingGateway
 ```
+
+两者都是开机自启、崩溃自动重启，与 systemd 行为一致。
 
 ### code-review-hub 对接
 
@@ -78,6 +98,12 @@ curl -k -X POST https://<旧网关>:8443/api/v1/admin/migrate \
 ```
 
 3. 离线 agent 上线后仍连旧地址：旧网关保留一段时间转发迁移，或靠广播探测兜底（同网段）。
+
+## Web 管理界面
+
+浏览器打开 `https://<网关主机名>:8443/admin` 登录。**首次启动**网关会随机生成管理员密码并保存到 `data/管理员初始密码.txt`，用它登录后系统强制修改密码，修改成功后 txt 自动删除。
+
+管理界面功能：在线 agent 列表、离线队列、推送记录（可按用户名/状态查询）、**实时日志窗口**（日志按天保存在 `data/logs/`）、发送测试通知、地址迁移、审计日志，以及**自动清理设置**——日志与推送记录的保留天数可在此修改（默认日志 30 天、记录 90 天，0 表示不清理），保存后立即清理一次，之后每小时自动检查。
 
 ## Agent 分发
 

@@ -39,9 +39,18 @@ export const ADMIN_HTML = `<!DOCTYPE html>
 
 <div id="login" class="card">
   <h2 style="margin-top:0">管理员登录</h2>
-  <label>adminKey<input id="key" type="password" placeholder="config.json 中的 adminKey"></label>
+  <label>密码<input id="key" type="password" placeholder="首次启动见 data/管理员初始密码.txt"></label>
   <div style="margin-top:14px"><button onclick="login()">登录</button></div>
   <div id="loginMsg" class="msg err"></div>
+</div>
+
+<div id="changePw" class="card hidden" style="max-width:380px;margin:80px auto">
+  <h2 style="margin-top:0">修改管理员密码</h2>
+  <p style="color:#888;font-size:13px">首次登录必须修改初始密码，修改后初始密码文件自动删除。</p>
+  <label>新密码（至少 8 位）<input id="newPw" type="password"></label>
+  <label style="margin-top:10px">再次输入<input id="newPw2" type="password"></label>
+  <div style="margin-top:14px"><button onclick="changePassword()">确认修改</button></div>
+  <div id="changeMsg" class="msg err"></div>
 </div>
 
 <main id="app" class="hidden">
@@ -85,38 +94,82 @@ export const ADMIN_HTML = `<!DOCTYPE html>
   </section>
 
   <section>
+    <h2>推送记录</h2>
+    <div class="row" style="margin-bottom:12px">
+      <label>用户名过滤<input id="hUser" placeholder="留空查全部"></label>
+      <label>状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option></select></label>
+      <button onclick="loadHistory()">查询</button>
+    </div>
+    <div id="history"></div>
+  </section>
+
+  <section>
+    <h2>实时日志 <span id="logState" style="color:#2e9e5b;font-size:12px">● 实时</span></h2>
+    <div class="row" style="margin-bottom:10px">
+      <button id="logPauseBtn" onclick="toggleLogPause()">暂停滚动</button>
+      <span style="color:#888;font-size:13px">日志按天保存在服务器 data/logs/ 目录</span>
+    </div>
+    <pre id="logView" style="background:#141a24;color:#c9d4e3;border-radius:8px;padding:12px;height:300px;overflow:auto;font-size:12.5px;line-height:1.55;margin:0;white-space:pre-wrap"></pre>
+  </section>
+
+  <section>
+    <h2>自动清理设置</h2>
+    <div class="row">
+      <label>日志保留天数<input id="logDays" type="number" min="0"></label>
+      <label>推送记录保留天数<input id="histDays" type="number" min="0"></label>
+      <button onclick="saveSettings()">保存并立即清理</button>
+    </div>
+    <div id="setMsg" class="msg"></div>
+    <p style="color:#888;font-size:13px;margin:8px 0 0">0 表示不自动清理。保存后立即执行一次清理，之后每小时自动检查。</p>
+  </section>
+
+  <section>
     <h2>审计日志（最近 50 条）</h2>
     <div id="audit"></div>
   </section>
 </main>
 
 <script>
-let KEY = sessionStorage.getItem('deskpingAdminKey') || '';
+let TOKEN = sessionStorage.getItem('deskpingToken') || '';
 async function api(path, opts) {
   const res = await fetch(path, Object.assign({}, opts, {
-    headers: Object.assign({ 'content-type': 'application/json', 'x-admin-key': KEY }, (opts && opts.headers) || {})
+    headers: Object.assign({ 'content-type': 'application/json', 'authorization': 'Bearer ' + TOKEN }, (opts && opts.headers) || {})
   }));
   if (res.status === 401) throw new Error('unauthorized');
   return res.json();
 }
 async function login() {
-  KEY = document.getElementById('key').value.trim();
+  const el = document.getElementById('loginMsg');
   try {
-    await api('/api/v1/admin/overview');
-    sessionStorage.setItem('deskpingAdminKey', KEY);
+    const res = await fetch('/api/v1/admin/login', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: document.getElementById('key').value }) });
+    if (!res.ok) throw new Error('密码不正确');
+    const r = await res.json();
+    TOKEN = r.token;
+    sessionStorage.setItem('deskpingToken', TOKEN);
+    document.getElementById('login').classList.add('hidden');
+    if (r.mustChange) document.getElementById('changePw').classList.remove('hidden');
+    else showApp();
+  } catch (e) { el.textContent = e.message; }
+}
+async function changePassword() {
+  const el = document.getElementById('changeMsg');
+  const pw = document.getElementById('newPw').value;
+  if (pw.length < 8) { el.textContent = '新密码至少 8 位'; return; }
+  if (pw !== document.getElementById('newPw2').value) { el.textContent = '两次输入不一致'; return; }
+  try {
+    await api('/api/v1/admin/change-password', { method: 'POST', body: JSON.stringify({ newPassword: pw }) });
+    document.getElementById('changePw').classList.add('hidden');
     showApp();
-  } catch (e) {
-    document.getElementById('loginMsg').textContent = 'adminKey 不正确';
-  }
+  } catch (e) { el.textContent = '修改失败：' + e.message; }
 }
 function showApp() {
-  document.getElementById('login').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
-  refresh();
+  refresh(); loadHistory(); loadSettings(); startLogStream();
   setInterval(refresh, 5000);
 }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-function fmtTime(ts) { const d = new Date(ts); return d.toLocaleString('zh-CN', { hour12: false }); }
+function fmtTime(ts) { return new Date(ts).toLocaleString('zh-CN', { hour12: false }); }
 async function refresh() {
   try {
     const o = await api('/api/v1/admin/overview');
@@ -136,7 +189,64 @@ async function refresh() {
       ? '<table><tr><th>时间</th><th>事件</th><th>详情</th></tr>' +
         o.audit.map(a => '<tr><td>' + fmtTime(a.ts) + '</td><td><code>' + esc(a.event) + '</code></td><td>' + esc(a.detail) + '</td></tr>').join('') + '</table>'
       : '<div class="empty">暂无日志</div>';
-  } catch (e) { /* 保持页面，下个周期重试 */ }
+  } catch (e) { /* 下个周期重试 */ }
+}
+async function loadHistory() {
+  try {
+    const q = new URLSearchParams();
+    const u = document.getElementById('hUser').value.trim();
+    const st = document.getElementById('hStatus').value;
+    if (u) q.set('receiver', u);
+    if (st) q.set('status', st);
+    q.set('limit', '100');
+    const r = await api('/api/v1/admin/history?' + q.toString());
+    const statusText = { delivered: '<span style="color:#2e9e5b">已送达</span>', queued: '<span style="color:#e8a13a">排队中</span>', expired: '<span style="color:#d64545">已过期</span>' };
+    document.getElementById('history').innerHTML = r.history.length
+      ? '<table><tr><th>时间</th><th>收件人</th><th>来源</th><th>标题</th><th>级别</th><th>状态</th><th>送达时间</th></tr>' +
+        r.history.map(h => '<tr><td>' + fmtTime(h.createdAt) + '</td><td>' + esc(h.receiver) + '</td><td>' + esc(h.app) + '</td><td>' + esc(h.title) + '</td><td>' + esc(h.level) + '</td><td>' + (statusText[h.status] || esc(h.status)) + '</td><td>' + (h.deliveredAt ? fmtTime(h.deliveredAt) : '-') + '</td></tr>').join('') + '</table>'
+      : '<div class="empty">暂无推送记录</div>';
+  } catch (e) { /* ignore */ }
+}
+let logPaused = false;
+function toggleLogPause() {
+  logPaused = !logPaused;
+  document.getElementById('logPauseBtn').textContent = logPaused ? '恢复滚动' : '暂停滚动';
+  document.getElementById('logState').textContent = logPaused ? '● 已暂停' : '● 实时';
+  document.getElementById('logState').style.color = logPaused ? '#e8a13a' : '#2e9e5b';
+}
+function startLogStream() {
+  const view = document.getElementById('logView');
+  const es = new EventSource('/api/v1/admin/logs/stream?token=' + encodeURIComponent(TOKEN));
+  es.onmessage = (ev) => {
+    const e = JSON.parse(ev.data);
+    const line = document.createElement('div');
+    line.textContent = fmtTime(e.ts) + ' [' + e.level.toUpperCase() + '] ' + e.text;
+    if (e.level === 'warn') line.style.color = '#e8c37a';
+    if (e.level === 'error') line.style.color = '#f08a8a';
+    view.appendChild(line);
+    while (view.childNodes.length > 500) view.removeChild(view.firstChild);
+    if (!logPaused) view.scrollTop = view.scrollHeight;
+  };
+  es.onerror = () => { document.getElementById('logState').textContent = '● 重连中'; };
+}
+async function loadSettings() {
+  try {
+    const s = await api('/api/v1/admin/settings');
+    document.getElementById('logDays').value = s.logRetentionDays;
+    document.getElementById('histDays').value = s.historyRetentionDays;
+  } catch (e) { /* ignore */ }
+}
+async function saveSettings() {
+  const el = document.getElementById('setMsg');
+  try {
+    const r = await api('/api/v1/admin/settings', { method: 'POST', body: JSON.stringify({
+      logRetentionDays: Number(document.getElementById('logDays').value),
+      historyRetentionDays: Number(document.getElementById('histDays').value)
+    })});
+    el.className = 'msg ok';
+    el.textContent = '已保存：日志保留 ' + r.logRetentionDays + ' 天，推送记录保留 ' + r.historyRetentionDays + ' 天，清理已执行';
+    loadHistory();
+  } catch (e) { el.className = 'msg err'; el.textContent = '保存失败：' + e.message; }
 }
 async function sendTest() {
   const el = document.getElementById('testMsg');
@@ -148,7 +258,7 @@ async function sendTest() {
       level: document.getElementById('tLevel').value
     })});
     el.className = 'msg ok'; el.textContent = r.online ? '已发送，对方在线应立即弹窗' : '已入队，对方上线后补推';
-    refresh();
+    refresh(); loadHistory();
   } catch (e) { el.className = 'msg err'; el.textContent = '发送失败：' + e.message; }
 }
 async function migrate() {
@@ -162,7 +272,12 @@ async function migrate() {
     el.className = 'msg ok'; el.textContent = '已下发给 ' + r.sent + ' 个在线 agent';
   } catch (e) { el.className = 'msg err'; el.textContent = '下发失败：' + e.message; }
 }
-if (KEY) { api('/api/v1/admin/overview').then(showApp).catch(() => {}); }
+if (TOKEN) {
+  api('/api/v1/admin/overview').then(() => {
+    document.getElementById('login').classList.add('hidden');
+    showApp();
+  }).catch(() => { sessionStorage.removeItem('deskpingToken'); TOKEN = ''; });
+}
 </script>
 </body>
 </html>`;

@@ -11,6 +11,11 @@
 - [x] 1.7 迁移指令：管理接口触发 `migrate` 下发
 - [x] 1.8 广播探测响应：UDP 监听探测请求并回复网关地址（供 agent 兜底）
 - [x] 1.9 单元测试：队列、鉴权、补推、去重、超期；与 hub 契约的对接测试
+- [x] 1.10 Web 管理界面：`/admin` 页面（在线 agent/队列/审计、测试通知、迁移下发）
+- [x] 1.11 管理员密码：首次启动随机生成存 txt、强制改密后自动删除、scrypt 哈希存储
+- [x] 1.12 日志系统：按天落盘 data/logs/、管理界面 SSE 实时窗口、保留天数可设置自动清理
+- [x] 1.13 推送记录：message_history 入库（状态 queued/delivered/expired）、管理界面可查、保留天数可设置自动清理
+- [x] 1.14 服务化部署：systemd 系统级与 --user 模式单元文件、Windows WinSW/NSSM 服务配置
 
 ## 2. Agent（C# .NET Framework 4.8）
 
