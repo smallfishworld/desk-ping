@@ -16,6 +16,7 @@ import {
   type StoredMessage,
 } from './protocol';
 import { Store } from './store';
+import { ADMIN_HTML } from './admin';
 
 const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
 const PRIORITIES: Priority[] = ['normal', 'high', 'critical'];
@@ -26,6 +27,10 @@ interface AgentConn {
   ws: WebSocket;
   username: string;
   machine: string;
+  platform: string;
+  agentVersion: string;
+  ip: string;
+  connectedAt: number;
   lastSeen: number;
 }
 
@@ -97,6 +102,62 @@ export class Gateway {
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/migrate') {
       return this.handleMigrate(req, res);
     }
+    if (req.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(ADMIN_HTML);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
+      if (!this.checkAdmin(req, res)) return;
+      const agents = [...this.agents.values()].flatMap((set) =>
+        [...set].map((a) => ({
+          username: a.username,
+          machine: a.machine,
+          platform: a.platform,
+          agentVersion: a.agentVersion,
+          ip: a.ip,
+          connectedAt: a.connectedAt,
+        })),
+      );
+      return json(res, 200, {
+        tls: this.tlsEnabled,
+        agents,
+        queue: this.store.queueStats(),
+        audit: this.store.recentAudit(50),
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/test-notify') {
+      if (!this.checkAdmin(req, res)) return;
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        let item: NotifyItem;
+        try {
+          item = JSON.parse(body) as NotifyItem;
+        } catch {
+          return json(res, 400, { error: 'bad json' });
+        }
+        const reason = validateItem(item);
+        if (reason) return json(res, 400, { error: reason });
+        const receiver = item.receiverUid.trim().toLowerCase();
+        const now = Date.now();
+        const msg: StoredMessage = {
+          id: crypto.randomUUID(),
+          app: 'admin',
+          receiver,
+          title: item.title,
+          body: item.body ?? '',
+          url: item.url ?? null,
+          level: item.level ?? 'info',
+          priority: item.priority ?? 'normal',
+          createdAt: now,
+          expiresAt: now + this.cfg.queueTtlDays * 86400_000,
+        };
+        this.store.enqueue(msg);
+        this.deliver(msg);
+        this.store.audit('test_notify', `${receiver}: ${item.title}`);
+        json(res, 200, { online: (this.agents.get(receiver)?.size ?? 0) > 0 });
+      });
+    }
     json(res, 404, { error: 'not found' });
   }
 
@@ -155,11 +216,17 @@ export class Gateway {
     });
   }
 
-  private handleMigrate(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private checkAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
     const key = req.headers['x-admin-key'];
     if (typeof key !== 'string' || !timingSafeEqual(this.cfg.adminKey, key)) {
-      return json(res, 401, { error: 'invalid admin key' });
+      json(res, 401, { error: 'invalid admin key' });
+      return false;
     }
+    return true;
+  }
+
+  private handleMigrate(req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (!this.checkAdmin(req, res)) return;
     readBody(req, (err, body) => {
       if (err) return json(res, 400, { error: err.message });
       let target: { host?: string; port?: number };
@@ -203,7 +270,16 @@ export class Gateway {
         }
         clearTimeout(registerTimeout);
         const username = msg.username.trim().toLowerCase();
-        conn = { ws, username, machine: msg.machine ?? '', lastSeen: Date.now() };
+        conn = {
+          ws,
+          username,
+          machine: msg.machine ?? '',
+          platform: msg.platform ?? '',
+          agentVersion: msg.agentVersion ?? '',
+          ip: req.socket.remoteAddress ?? '',
+          connectedAt: Date.now(),
+          lastSeen: Date.now(),
+        };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
         this.store.audit(

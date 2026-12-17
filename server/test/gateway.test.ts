@@ -145,3 +145,31 @@ test('迁移指令广播', async () => {
   assert.equal(msg.port, 9443);
   agent.ws.close();
 });
+
+test('管理界面与 overview 鉴权', async () => {
+  const page = await fetch(`${base}/admin`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /DeskPing 网关管理/);
+
+  const noKey = await fetch(`${base}/api/v1/admin/overview`);
+  assert.equal(noKey.status, 401);
+
+  const agent = await connectAgent('admincheck');
+  await agent.waitFor('registered');
+  const res = await fetch(`${base}/api/v1/admin/overview`, { headers: { 'x-admin-key': 'test-admin' } });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(body.agents.some((a: any) => a.username === 'admincheck' && a.machine === 'PC-01'));
+  assert.ok(Array.isArray(body.queue) && Array.isArray(body.audit));
+
+  const testRes = await fetch(`${base}/api/v1/admin/test-notify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-key': 'test-admin' },
+    body: JSON.stringify({ receiverUid: 'admincheck', title: '管理界面测试', level: 'success' }),
+  });
+  assert.equal(testRes.status, 200);
+  assert.equal((await testRes.json()).online, true);
+  const msg = await agent.waitFor('notify');
+  assert.equal(msg.title, '管理界面测试');
+  agent.ws.close();
+});

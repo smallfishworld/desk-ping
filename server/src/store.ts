@@ -76,6 +76,20 @@ export class Store {
     return Number(res.changes);
   }
 
+  queueStats(): { receiver: string; count: number; oldest: number }[] {
+    const rows = this.db
+      .prepare(`SELECT receiver, COUNT(*) AS c, MIN(created_at) AS oldest FROM messages GROUP BY receiver ORDER BY c DESC`)
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({ receiver: String(r.receiver), count: Number(r.c), oldest: Number(r.oldest) }));
+  }
+
+  recentAudit(limit = 50): { ts: number; event: string; detail: string }[] {
+    const rows = this.db
+      .prepare(`SELECT ts, event, detail FROM audit_log ORDER BY id DESC LIMIT ?`)
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({ ts: Number(r.ts), event: String(r.event), detail: String(r.detail) }));
+  }
+
   audit(event: string, detail: string): void {
     this.db.prepare(`INSERT INTO audit_log (ts, event, detail) VALUES (?, ?, ?)`).run(Date.now(), event, detail);
   }
