@@ -8,17 +8,19 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 <style>
 :root{
   color-scheme:dark;color-scheme:only dark;
-  --backdrop:#0b1019;--surface:#121a28;--field:#0f1724;--raised:#192338;
-  --line:#2c394d;--control:#67768c;--text:#e9eef7;--muted:#aab7ca;
-  --accent:#87b4ff;--action:#2856bc;--action-hover:#22479f;
-  --danger:#ffb3bf;--danger-bg:#30202a;--success:#99e0c0;--waiting:#efca86;
+  --backdrop:#0b141f;--surface:#142132;--field:#101b29;--raised:#1b2b40;
+  --line:#304258;--control:#718198;--text:#e9eef7;--muted:#adbbce;
+  --accent:#78a7f0;--action:#294d85;--action-hover:#365c93;
+  --danger:#ffb3bf;--danger-bg:#30202a;--success:#99e0c0;--waiting:#c5d0e0;
   font:15px/1.55 "Microsoft YaHei UI",system-ui,sans-serif;
   color:var(--text);background:var(--backdrop);accent-color:var(--accent)
 }
 *,*::before,*::after{box-sizing:border-box}
 body,h1,h2,p,dl,dd{margin:0}
+body{min-height:100vh;background:linear-gradient(158deg,#111e2e 0,#0e1826 360px,var(--backdrop) 780px)}
 [hidden]{display:none!important}
 button,input,select{font:inherit}
+summary{color:var(--text);cursor:pointer}
 button,input:not([type=checkbox]),select{
   min-height:42px;border:1px solid var(--control);border-radius:8px;
 }
@@ -28,7 +30,7 @@ input:not([type=checkbox]),select{
 input::placeholder{color:var(--muted);opacity:1}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 button{
-  background:var(--action);color:#fff;padding:8px 14px;border-color:#7799eb;
+  background:var(--action);color:#fff;padding:8px 14px;border-color:#7190c1;
   font-weight:650;cursor:pointer
 }
 button:hover:not(:disabled){background:var(--action-hover)}
@@ -65,14 +67,31 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .msg.err{color:var(--danger);background:var(--danger-bg);padding:7px 9px;border-radius:6px}
 .msg.err:empty{padding:0}
 .msg.ok{color:var(--success)}.msg.info{color:var(--muted)}
-.console{max-width:1200px;margin-inline:auto;padding:22px clamp(12px,3vw,28px) 44px}
-.console-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:9px 20px;margin-bottom:15px}
-.console-heading h1{font-size:clamp(1.38rem,3vw,1.8rem);line-height:1.25}
-.metrics{display:flex;flex-wrap:wrap;gap:5px 19px;font-variant-numeric:tabular-nums}
-.metrics div{display:flex;align-items:baseline;gap:6px}
-.metrics dt{color:var(--muted);font-size:.82rem}
-.metrics dd{font-size:1rem;font-weight:750}
-.console-status:not(:empty){margin-bottom:12px}
+.console{max-width:1200px;margin-inline:auto;padding:14px clamp(12px,3vw,28px) 44px}
+.console-heading{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:9px 13px;margin-bottom:11px}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px 12px;font-variant-numeric:tabular-nums}
+.metrics div{display:flex;align-items:baseline;gap:7px}
+.metrics div+div{border-left:1px solid var(--line);padding-left:12px}
+.metrics dt{color:var(--muted);font-size:.82rem;line-height:1.2}
+.metrics dd{font-size:1.12rem;font-weight:720;line-height:1.2}
+.console-status:not(:empty){margin-bottom:10px}
+.monitor{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:11px;margin-bottom:11px}
+.monitor>.panel{grid-column:auto;align-self:stretch}
+.monitor .table-scroll{max-height:min(43vh,295px)}
+#agents table{min-width:510px}
+#history table{min-width:640px}
+#history{overflow-anchor:none}
+.card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:3px 10px}
+.panel .card-head h2{margin:0}
+.refresh-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}
+.refresh-tools button{min-height:30px;padding:3px 8px;font-size:.79rem}
+.freshness{font-size:.75rem;color:var(--muted)}
+.history-filter{margin-top:4px;font-size:.83rem}
+.history-filter summary{width:fit-content;min-height:24px;padding:2px 0}
+.history-filter .row{padding-top:6px}
+.fold{margin-top:8px;border-top:1px solid var(--line);padding-top:7px}
+.fold summary{font-size:.89rem;font-weight:620}
+.fold>.muted{font-size:.82rem;margin:5px 0 8px}
 .cards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:start}
 .panel{grid-column:span 3;padding:14px}
 .panel.full{grid-column:1/-1}.panel.span-4{grid-column:span 4}.panel.span-2{grid-column:span 2}
@@ -93,7 +112,6 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 }
 .table-scroll{max-height:min(52vh,390px)}
 table{width:100%;min-width:300px;border-collapse:separate;border-spacing:0;text-align:left;font-size:.84rem}
-.wide-table table{min-width:630px}
 th,td{padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 thead{position:sticky;top:0;z-index:1}
 th{background:var(--raised);color:var(--text);white-space:nowrap;font-weight:620}
@@ -105,11 +123,15 @@ tbody tr:last-child td{border-bottom:0}
 .log{padding:9px 11px;height:224px;max-height:48vh;color:#dce7f8;font:12px/1.55 ui-monospace,"SFMono-Regular",Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .log .warn{color:var(--waiting)}.log .error{color:var(--danger)}
 @media(max-width:850px){
-  .cards{grid-template-columns:minmax(0,1fr)}
+  .monitor,.cards{grid-template-columns:minmax(0,1fr)}
   .panel,.panel.span-4,.panel.span-2{grid-column:1}
 }
 @media(max-width:440px){
-  .console{padding-top:15px}
+  .console{padding-top:10px}
+  .metrics div{flex-direction:column;gap:3px}
+  .metrics div+div{padding-left:8px}
+  .metrics dt{font-size:.74rem}
+  .protocol{font-size:.72rem}
   .panel{padding:11px}
   .row button{width:100%}
   .auth-form button{width:100%}
@@ -158,25 +180,41 @@ tbody tr:last-child td{border-bottom:0}
   </div></div>
 
   <div id="app" class="console" hidden>
-    <div class="console-heading">
-      <h1 id="appTitle" tabindex="-1">网关控制台</h1>
+    <div class="console-heading" id="appTitle" tabindex="-1" role="group" aria-label="网关状态摘要">
       <dl class="metrics">
         <div><dt>在线客户端</dt><dd id="onlineNum">—</dd></div>
-        <div><dt>待投递</dt><dd id="queueNum">—</dd></div>
+        <div><dt>待投递（条）</dt><dd id="queueNum">—</dd></div>
         <div><dt>待收件账号</dt><dd id="userNum">—</dd></div>
       </dl>
     </div>
     <p id="overviewMsg" class="msg console-status" role="status"></p>
+    <div class="monitor">
+      <section class="panel" id="agentsCard">
+        <div class="card-head"><h2 id="agentsTitle">在线客户端</h2></div>
+        <div id="agents" class="table-scroll" tabindex="0" role="region" aria-labelledby="agentsTitle"></div>
+      </section>
+      <section class="panel" id="historyCard">
+        <div class="card-head">
+          <h2 id="historyTitle">最近投递</h2>
+          <div class="refresh-tools">
+            <small id="historyFreshness" class="freshness">尚未更新</small>
+            <button id="historyRefresh" class="secondary" type="button" aria-label="刷新投递记录">刷新</button>
+          </div>
+        </div>
+        <details id="historyFilters" class="history-filter">
+          <summary>筛选记录</summary>
+          <form id="historyForm" class="row">
+          <label for="hUser">收件账号<input id="hUser" placeholder="留空查全部"></label>
+          <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
+          <button class="secondary" type="submit">查询</button>
+        </form>
+        </details>
+        <p id="historyMsg" class="msg" role="status"></p>
+        <div id="history" class="table-scroll" tabindex="0" role="region" aria-labelledby="historyTitle"></div>
+      </section>
+    </div>
     <div class="cards">
       <section class="panel span-4">
-        <h2 id="agentsTitle">在线客户端</h2>
-        <div id="agents" class="table-scroll wide-table" tabindex="0" role="region" aria-labelledby="agentsTitle"></div>
-      </section>
-      <section class="panel span-2">
-        <h2 id="queueTitle">离线队列</h2>
-        <div id="queue" class="table-scroll" tabindex="0" role="region" aria-labelledby="queueTitle"></div>
-      </section>
-      <section class="panel full">
         <h2>发送测试通知</h2>
         <form id="testForm" class="row">
           <label for="tUser">收件账号<input id="tUser" placeholder="Windows 用户名" required></label>
@@ -187,22 +225,16 @@ tbody tr:last-child td{border-bottom:0}
         </form>
         <p id="testMsg" class="msg" role="status"></p>
       </section>
-      <section class="panel full">
-        <h2 id="historyTitle">推送记录</h2>
-        <form id="historyForm" class="row">
-          <label for="hUser">收件账号<input id="hUser" placeholder="留空查全部"></label>
-          <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
-          <button class="secondary" type="submit">查询</button>
-        </form>
-        <p id="historyMsg" class="msg" role="status"></p>
-        <div id="history" class="table-scroll wide-table" tabindex="0" role="region" aria-labelledby="historyTitle"></div>
+      <section class="panel span-2">
+        <h2 id="queueTitle">离线队列</h2>
+        <div id="queue" class="table-scroll" tabindex="0" role="region" aria-labelledby="queueTitle"></div>
       </section>
       <section class="panel">
         <h2>客户端通知设置</h2>
-        <p class="muted">作用于启用了受管通知且验证了证书指纹的客户端。取消发布后恢复客户端本地默认。</p>
+        <p class="muted">作用于启用了受管通知且验证了证书指纹的客户端。取消发布后，各客户端恢复本机通知设置。</p>
         <form id="policyForm" class="row">
           <label class="check" for="policyEnabled"><input id="policyEnabled" type="checkbox">发布更新</label>
-          <label for="policyDuration">普通弹窗秒数<input id="policyDuration" type="number" min="3" max="60" step="1" value="8" required></label>
+          <label for="policyDuration">普通弹窗时长（秒）<input id="policyDuration" type="number" min="3" max="60" step="1" value="8" required></label>
           <label class="check" for="policySound"><input id="policySound" type="checkbox">提示音</label>
           <button id="policySave" type="submit" disabled>保存并推送</button>
         </form>
@@ -218,9 +250,8 @@ tbody tr:last-child td{border-bottom:0}
           <button id="settingsSave" type="submit" disabled>保存并立即清理</button>
         </form>
         <p id="setMsg" class="msg" role="status"></p>
-      </section>
-      <section class="panel full">
-        <h2>地址迁移</h2>
+        <details id="migrationDetails" class="fold">
+          <summary>地址迁移</summary>
         <p class="muted">先在新地址启动网关，再通知在线客户端切换。</p>
         <form id="migrateForm" class="row">
           <label class="grow" for="mHost">新主机名<input id="mHost" placeholder="deskping.example.internal" required></label>
@@ -228,8 +259,9 @@ tbody tr:last-child td{border-bottom:0}
           <button class="danger" type="submit">下发迁移指令</button>
         </form>
         <p id="migMsg" class="msg" role="status"></p>
+        </details>
       </section>
-      <section class="panel">
+      <section class="panel full">
         <div class="section-bar">
           <h2 id="logTitle">实时运行日志</h2>
           <div class="section-actions">
@@ -237,10 +269,10 @@ tbody tr:last-child td{border-bottom:0}
           </div>
         </div>
         <pre id="logView" class="log" tabindex="0" role="region" aria-labelledby="logTitle"></pre>
-      </section>
-      <section class="panel">
-        <h2 id="auditTitle">审计日志（最近 50 条）</h2>
-        <div id="audit" class="table-scroll" tabindex="0" role="region" aria-labelledby="auditTitle"></div>
+        <details id="auditDetails" class="fold">
+          <summary id="auditTitle">审计日志（最近 50 条）</summary>
+          <div id="audit" class="table-scroll" tabindex="0" role="region" aria-labelledby="auditTitle"></div>
+        </details>
       </section>
     </div>
   </div>
