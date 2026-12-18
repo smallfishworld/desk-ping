@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"deskping/nativeagent/internal/provision"
 	"github.com/coder/websocket"
 )
 
@@ -190,5 +191,36 @@ func TestPolicyPersistenceAndReset(t *testing.T) {
 	}
 	if reportURL("file:///example") != "" || reportURL("https://name:pass@example.test") != "" {
 		t.Fatal("invalid URL allowed")
+	}
+}
+
+func TestOfflineSlotAndSecureOverride(t *testing.T) {
+	slot := offlineSlot
+	t.Cleanup(func() { offlineSlot = slot })
+	path := filepath.Join(t.TempDir(), "no sidecar.json")
+	p := provision.Parameters{Host: "127.0.0.1", Port: 18443, Fingerprint: strings.Repeat("A", 64), Duration: 11, Managed: true}
+	var err error
+	offlineSlot, err = provision.Encode(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := loadConfigFile(path); err != nil || c.Host != p.Host || c.Port != p.Port || !c.TLS || !c.canManage() || c.Duration != 11 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if err := os.WriteFile(path, []byte("{\"durationSec\":9,\"allowManagedNotifications\":false}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := loadConfigFile(path); err != nil || c.canManage() || !c.TLS || c.Duration != 9 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if err := os.WriteFile(path, []byte("{\"host\":\"other.test\",\"useTls\":false}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfigFile(path); err == nil {
+		t.Fatal("allowed weaker local overrides")
+	}
+	offlineSlot = "bad"
+	if _, err := loadConfigFile(path); err == nil {
+		t.Fatal("corrupt slot was accepted")
 	}
 }

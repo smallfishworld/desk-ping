@@ -20,10 +20,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"deskping/nativeagent/internal/provision"
 )
 
 // bundleDefaults is set at build time to base64-encoded public GUI defaults.
 var bundleDefaults string
+
+// Only the matching offline configurator can initialize this reserved region.
+var offlineSlot = provision.DefaultSlot
 
 type config struct {
 	Host                      string `json:"host"`
@@ -105,6 +110,18 @@ func loadConfigFile(path string) (config, error) {
 		if !base.valid() || !base.TLS || !validPin(base.Fingerprint) {
 			return config{}, errors.New("invalid embedded secured gateway")
 		}
+	}
+	embedded, present, err := provision.Decode(offlineSlot)
+	if err != nil {
+		return config{}, err
+	}
+	if present {
+		if bundled {
+			return config{}, errors.New("conflicting embedded gateway configurations")
+		}
+		base.Host, base.Port, base.TLS, base.Fingerprint = embedded.Host, embedded.Port, true, embedded.Fingerprint
+		base.Duration, base.Sound, base.AllowManagedNotifications = embedded.Duration, embedded.Sound, embedded.Managed
+		bundled = true
 	}
 	raw, err := readLimited(path)
 	if errors.Is(err, os.ErrNotExist) {
