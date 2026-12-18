@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { BlockList, isIP } from 'node:net';
+import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 
 export interface AppConfig {
@@ -14,7 +14,6 @@ export interface GatewayConfig {
   dataDir: string;
   apps: AppConfig[];
   adminKey: string;
-  allowHttpLan?: false | 'trusted';
   routing?: { advertiseHost: string; discoveryPort: number };
   queueTtlDays: number;
   maxQueuePerUser: number;
@@ -25,7 +24,7 @@ export interface GatewayConfig {
 }
 
 const DEFAULTS: GatewayConfig = {
-  host: '127.0.0.1',
+  host: '0.0.0.0',
   port: 8443,
   dataDir: './data',
   apps: [],
@@ -46,7 +45,6 @@ export function loadConfig(configPath?: string): GatewayConfig {
     fromFile = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<GatewayConfig>;
     if (!fromFile || typeof fromFile !== 'object' || Array.isArray(fromFile))
       throw new Error('配置文件必须是 JSON 对象');
-    rejectRetiredConfig(fromFile);
   }
   const cfg: GatewayConfig = { ...DEFAULTS, ...fromFile };
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
@@ -70,50 +68,27 @@ export function loadConfig(configPath?: string): GatewayConfig {
   return cfg;
 }
 
-export function isLoopback(address: string): boolean {
-  const name = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (name === 'localhost' || name === '::1' || name === '0:0:0:0:0:0:0:1') return true;
-  const ipv4 = name.startsWith('::ffff:') ? name.slice(7) : name;
-  return isIP(ipv4) === 4 && ipv4.startsWith('127.');
+export function isLoopback(address: string | undefined): boolean {
+  const ip = routingSocketIPv4(address);
+  return isIP(ip) === 4 && ip.startsWith('127.');
 }
 
-const privateLan = new BlockList();
-privateLan.addSubnet('127.0.0.0', 8, 'ipv4');
-privateLan.addSubnet('10.0.0.0', 8, 'ipv4');
-privateLan.addSubnet('172.16.0.0', 12, 'ipv4');
-privateLan.addSubnet('192.168.0.0', 16, 'ipv4');
-privateLan.addSubnet('169.254.0.0', 16, 'ipv4');
-privateLan.addSubnet('fc00::', 7, 'ipv6');
-privateLan.addSubnet('fe80::', 10, 'ipv6');
-
-// For actual socket IPs only. Do not classify an arbitrary hostname as LAN.
+// Only socket addresses can authorize a request. IPv4-mapped addresses are
+// normalized, but native IPv6, link-local, and public IPv4 are not allowed.
 export function isPrivateLanAddress(address: string | undefined): boolean {
-  const ip = (address ?? '').toLowerCase().split('%', 1)[0];
-  const family = isIP(ip);
-  if (!family) return false;
-  return isLoopback(ip) || privateLan.check(ip, family === 4 ? 'ipv4' : 'ipv6');
-}
-
-function rejectRetiredConfig(config: object): void {
-  const old = config as Record<string, unknown>;
-  if (Object.hasOwn(old, 'tls') || (Object.hasOwn(old, 'transport') && old.transport !== 'http'))
-    throw new Error('旧 TLS 或传输配置不会自动降级。请备份配置和数据目录，参照 config.example.json 明确改为 HTTP，再更换管理和发送地址。');
-  if (old.allowHttpLan === true)
-    throw new Error('旧版 allowHttpLan: true 不会自动扩大权限。需要跨设备使用时，请确认网络可信，并显式改为 allowHttpLan: "trusted"。');
-  if (Object.hasOwn(old, 'discoveryPort') && old.discoveryPort !== 0)
-    throw new Error('旧版无签名 UDP 自动发现已停用，请移除顶层 discoveryPort；如需签名发现，请参照 routing 配置。');
+  return isLoopback(address) || isRoutingIPv4(routingSocketIPv4(address));
 }
 
 export function validateLanBinding(cfg: GatewayConfig): void {
-  rejectRetiredConfig(cfg);
-  if (cfg.allowHttpLan !== undefined && cfg.allowHttpLan !== false && cfg.allowHttpLan !== 'trusted')
-    throw new Error('allowHttpLan 必须是 false 或 "trusted"');
-  if (isLoopback(cfg.host)) return;
-  if (cfg.allowHttpLan !== 'trusted')
-    throw new Error('HTTP 默认只监听本机；要在可信局域网使用，请设置 allowHttpLan: "trusted"');
-  const binding = cfg.host.split('%', 1)[0];
-  if (!['0.0.0.0', '::'].includes(binding) && !isPrivateLanAddress(binding))
-    throw new Error('HTTP 网关只能监听私网 IP 或受来源限制的通配地址 0.0.0.0 / ::');
+  const obsolete = { allowhttplan: 'allowHttpLan', transport: 'transport', tls: 'tls', discoveryport: 'discoveryPort' } as const;
+  for (const key of Object.keys(cfg)) {
+    const lower = key.toLowerCase() as keyof typeof obsolete;
+    if (Object.hasOwn(obsolete, lower))
+      throw new Error(`配置项 ${obsolete[lower]} 已移除，请删除并参照 config.example.json；不会自动迁移旧配置。`);
+  }
+  if (cfg.host === '0.0.0.0' || cfg.host === '127.0.0.1') return;
+  if (!isRoutingIPv4(cfg.host) || !routingInterface(cfg.host))
+    throw new Error('host 只允许 0.0.0.0、127.0.0.1 或分配给本机的 RFC1918 私网 IPv4 地址');
 }
 
 export function isRoutingIPv4(address: unknown): address is string {
@@ -135,9 +110,8 @@ export function validateRoutingBinding(cfg: GatewayConfig): void {
       routing.discoveryPort < 0 || routing.discoveryPort > 65535) {
     throw new Error('routing 需要本机私网 IPv4 advertiseHost 和 0–65535 的 discoveryPort；0 关闭 UDP 发现');
   }
-  if (cfg.allowHttpLan !== 'trusted' ||
-      !['0.0.0.0', '::', routing.advertiseHost].includes(cfg.host)) {
-    throw new Error('签名路由需要 allowHttpLan: "trusted"，并监听 advertiseHost 或通配地址');
+  if (cfg.host !== '0.0.0.0' && cfg.host !== routing.advertiseHost) {
+    throw new Error('签名路由需要默认监听全部 IPv4 或监听 routing.advertiseHost');
   }
   const nic = routingInterface(routing.advertiseHost);
   if (!nic) throw new Error('routing.advertiseHost 必须是本机非回环网卡的 IPv4 地址');

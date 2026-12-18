@@ -97,7 +97,7 @@ func (c *client) run(ctx context.Context) {
 func dial(ctx context.Context, cfg config) (*websocket.Conn, error) {
 	timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(timeout, cfg.wsURL(), &websocket.DialOptions{HTTPClient: httpClient(cfg)})
+	conn, _, err := websocket.Dial(timeout, cfg.wsURL(), &websocket.DialOptions{HTTPClient: httpClient()})
 	if err == nil {
 		conn.SetReadLimit(64 << 10)
 	}

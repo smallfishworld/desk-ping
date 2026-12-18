@@ -28,7 +28,6 @@ type config struct {
 	Port      int    `json:"port"`
 	Duration  int    `json:"durationSec"`
 	Sound     bool   `json:"sound"`
-	AllowHTTP bool   `json:"allowHttpLan,omitempty"`
 	TrustCode string `json:"-"`
 }
 
@@ -39,11 +38,8 @@ type settings struct {
 
 func (c config) valid() bool {
 	p := provision.Parameters{Host: c.Host, Port: c.Port, Duration: c.Duration, Sound: c.Sound, TrustCode: c.TrustCode}
-	if _, err := p.Validate(); err != nil {
-		return false
-	}
-	return c.AllowHTTP || strings.EqualFold(strings.TrimSuffix(c.Host, "."), "localhost") ||
-		net.ParseIP(c.Host).IsLoopback()
+	_, err := p.Validate()
+	return err == nil
 }
 
 func (c config) wsURL() string {
@@ -51,7 +47,7 @@ func (c config) wsURL() string {
 }
 
 func configFromProvision(p provision.Parameters) config {
-	return config{Host: p.Host, Port: p.Port, Duration: p.Duration, Sound: p.Sound, AllowHTTP: true, TrustCode: p.TrustCode}
+	return config{Host: p.Host, Port: p.Port, Duration: p.Duration, Sound: p.Sound, TrustCode: p.TrustCode}
 }
 
 func strictJSON(raw []byte, to any) error {
@@ -69,8 +65,7 @@ func strictJSON(raw []byte, to any) error {
 
 func loadConfigFile(path string) (config, error) {
 	base := config{Port: 8443, Duration: 8}
-	bundled := bundleDefaults != ""
-	if bundled {
+	if bundleDefaults != "" {
 		raw, err := base64.StdEncoding.DecodeString(bundleDefaults)
 		var defaults provision.Parameters
 		if err != nil || strictJSON(raw, &defaults) != nil {
@@ -87,11 +82,10 @@ func loadConfigFile(path string) (config, error) {
 		return config{}, err
 	}
 	if present {
-		if bundled {
+		if bundleDefaults != "" {
 			return config{}, errors.New("发现多个内嵌配置，请使用匹配的新模板")
 		}
 		base = configFromProvision(embedded)
-		bundled = true
 	}
 	raw, err := readLimited(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -111,7 +105,9 @@ func loadConfigFile(path string) (config, error) {
 		switch key {
 		case "usetls", "fingerprint", "tls", "transport", "discoveryport", "allowmanagednotifications":
 			return base, errors.New("检测到旧版 TLS 或远程设置；没有自动改用明文。请按部署说明更新 config.json，或用新版同批工具重新生成 EXE")
-		case "host", "port", "durationsec", "sound", "allowhttplan":
+		case "allowhttplan":
+			return base, errors.New("检测到旧版 allowHttpLan；请从 config.json 删除该字段。客户端只连接本机或可信的 IPv4 私网")
+		case "host", "port", "durationsec", "sound":
 			if bytes.Equal(value, []byte("null")) || seen[key] {
 				return base, errors.New("配置字段不能重复或为 null")
 			}
@@ -120,36 +116,39 @@ func loadConfigFile(path string) (config, error) {
 		}
 		seen[key] = true
 	}
-	if bundled && (seen["host"] || seen["port"] || seen["allowhttplan"]) &&
-		!(seen["host"] && seen["port"] && seen["allowhttplan"]) {
-		return base, errors.New("覆盖网关时请同时提供 host、port 和 allowHttpLan")
+	if (seen["host"] || seen["port"]) && !(seen["host"] && seen["port"]) {
+		return base, errors.New("设置或覆盖网关时请同时提供 host 和 port")
 	}
 	local := base
 	if err := strictJSON(raw, &local); err != nil {
 		return base, errors.New("本地配置的字段类型不正确")
 	}
 	local.Host = strings.TrimSpace(local.Host)
+	if seen["host"] && local.Host == "" {
+		return base, errors.New("设置或覆盖网关时 host 不能为空")
+	}
 	if !local.valid() {
-		return base, errors.New("网关配置无效；非本机地址须是可信内网，并显式设置 allowHttpLan: true")
+		return base, errors.New("网关配置无效；只支持本机或可信的 IPv4 私网地址")
 	}
 	return local, nil
 }
 
-func httpClient(c config) *http.Client {
+func httpClient() *http.Client {
+	// Deliberately omit Proxy; environment proxies could forward plaintext.
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, err
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 			if err != nil {
 				return nil, err
 			}
 			dialer := &net.Dialer{}
 			for _, addr := range ips {
-				if (c.AllowHTTP && provision.PrivateIP(addr.IP)) || addr.IP.IsLoopback() {
-					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+				if provision.PrivateIPv4(addr) {
+					conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(addr.String(), port))
 					if err == nil {
 						return conn, nil
 					}

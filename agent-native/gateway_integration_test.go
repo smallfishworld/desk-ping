@@ -25,7 +25,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0, "allowHttpLan": "trusted",
+	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0,
 		"apps": []map[string]string{{"id": "fixture", "key": "fixture-send-test-key"}}, "adminKey": "fixture-admin-test-key"}
 	raw, _ := json.Marshal(jsonConfig)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -65,7 +65,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		t.Fatal("gateway start timeout")
 	}
 	cfg := config{Host: "127.0.0.1", Port: port, Duration: 8}
-	httpc := httpClient(cfg)
+	httpc := httpClient()
 	base := "http://" + net.JoinHostPort(cfg.Host, strconv.Itoa(port))
 	report := "http://example.test/r/1"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/notify",

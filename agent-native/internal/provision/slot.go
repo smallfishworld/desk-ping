@@ -39,8 +39,9 @@ type Parameters struct {
 }
 
 // Plaintext is restricted to trusted private networks. DNS names are checked again at dial time.
-func PrivateIP(ip net.IP) bool {
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+func PrivateIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && (v4.IsLoopback() || v4.IsPrivate())
 }
 
 // ParseTrustCode accepts only the canonical public routing enrollment string.
@@ -91,8 +92,8 @@ func (p Parameters) Validate() (Parameters, error) {
 	if p.Port < 1 || p.Port > 65535 {
 		return p, errors.New("端口必须是 1–65535 的整数")
 	}
-	if ip := net.ParseIP(p.Host); ip != nil && !PrivateIP(ip) {
-		return p, errors.New("只允许本机或可信内网的网关地址")
+	if ip := net.ParseIP(p.Host); ip != nil && (strings.Contains(p.Host, ":") || !PrivateIPv4(ip)) {
+		return p, errors.New("只允许本机或可信内网的 IPv4 网关地址")
 	}
 	if p.Duration < 3 || p.Duration > 60 {
 		return p, errors.New("普通卡片时长必须是 3–60 秒")

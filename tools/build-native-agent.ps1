@@ -22,17 +22,15 @@ if ([Uri]::CheckHostName($GatewayHost) -eq [UriHostNameType]::Dns) {
 if (-not $AllowPlaintext) { throw 'This builds an unencrypted WS client. Use -AllowPlaintext on trusted LAN only.' }
 $ip = $null
 if ([Net.IPAddress]::TryParse($GatewayHost, [ref]$ip)) {
-    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
     $bytes = $ip.GetAddressBytes()
-    $privateAddress = [Net.IPAddress]::IsLoopback($ip)
-    if ($bytes.Length -eq 4) {
-        $privateAddress = $privateAddress -or $bytes[0] -eq 10 -or
-            ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
-            ($bytes[0] -eq 192 -and $bytes[1] -eq 168) -or ($bytes[0] -eq 169 -and $bytes[1] -eq 254)
-    } else {
-        $privateAddress = $privateAddress -or ($bytes[0] -band 254) -eq 252 -or $ip.IsIPv6LinkLocal
+    $privateAddress = $bytes.Length -eq 4 -and (
+        $bytes[0] -eq 127 -or $bytes[0] -eq 10 -or
+        ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+        ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
+    )
+    if (-not $privateAddress -or $GatewayHost -cne $ip.ToString()) {
+        throw 'GatewayHost must use canonical dotted-decimal IPv4 on the trusted local network.'
     }
-    if (-not $privateAddress) { throw 'GatewayHost must belong to the trusted local network.' }
 }
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $output = Join-Path $destination 'DeskPingNative.exe'

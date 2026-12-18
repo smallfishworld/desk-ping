@@ -1,27 +1,22 @@
 import { networkInterfaces } from 'node:os';
-import { isPrivateLanAddress, loadConfig } from './config';
+import { isRoutingIPv4, loadConfig } from './config';
 import { Gateway } from './gateway';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
-  const host = cfg.host.includes(':') ? '[' + cfg.host + ']' : cfg.host;
-  const wildcard = cfg.host === '0.0.0.0' || cfg.host === '::';
-  const addresses = wildcard && cfg.allowHttpLan === 'trusted'
+  const host = cfg.host;
+  const addresses = host === '0.0.0.0'
     ? [...new Set(Object.values(networkInterfaces()).flatMap(group => (group ?? [])
-      .filter(i => !i.internal && isPrivateLanAddress(i.address) &&
-        (i.family === 'IPv4' || (cfg.host === '::' && !i.address.toLowerCase().startsWith('fe80:'))))
-      .map(i => i.family === 'IPv6' ? '[' + i.address + ']' : i.address)))]
-    : [];
-  const displayHosts = addresses.length ? addresses : [wildcard
-    ? (cfg.allowHttpLan === 'trusted' ? '<网关实际局域网 IP>' : '127.0.0.1')
-    : host];
-  const managementUrls = displayHosts.map(h => `http://${h}:${port}/admin`).join('、');
+      .filter(i => !i.internal && isRoutingIPv4(i.address)).map(i => i.address)))]
+    : [host];
+  if (host === '0.0.0.0') addresses.unshift('127.0.0.1');
+  const managementUrls = addresses.map(h => `http://${h}:${port}/admin`).join('、');
   gateway.logger.info(`网关启动 ${host}:${port} (HTTP/WS)，管理界面 ${managementUrls}`);
-  gateway.logger.warn(cfg.allowHttpLan === 'trusted'
-      ? 'HTTP/WS 未加密：管理与发送仅允许直接可信局域网。不要对公网或不可信网络开放。'
-      : 'HTTP/WS 联调：管理和发送限网关本机；完整的内网 HTTP 功能请设置 allowHttpLan: "trusted"。');
+  gateway.logger.warn(host === '127.0.0.1'
+    ? 'HTTP/WS 未加密，当前仅本机监听。'
+    : 'HTTP/WS 未加密，只接受本机或可信私网 IPv4 直连。请限制防火墙范围，不要对公网或不可信网络开放。');
   if (gateway.routingTrustCode) {
     console.info('签名路由公开信任码（请通过可信渠道核对）: ' + gateway.routingTrustCode);
   }

@@ -89,8 +89,14 @@ export class Gateway {
     const suppress = this.store.getSetting('suppressSuccess');
     if (suppress !== null) cfg.suppressSuccess = suppress === '1';
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
-    this.wsServer = new WebSocketServer({ server: this.server, path: '/ws', maxPayload: 64 * 1024 });
-    this.wsServer.on('connection', (ws, req) => this.handleConnection(ws, req));
+    this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: 64 * 1024 });
+    this.server.on('upgrade', (req, socket, head) => {
+      if (this.stopping || req.headers.origin !== undefined || !isDirectPrivateRequest(req)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      this.wsServer.handleUpgrade(req, socket, head, ws => this.handleConnection(ws, req));
+    });
   }
 
   async start(): Promise<number> {
@@ -238,17 +244,17 @@ export class Gateway {
     } catch {
       return json(res, 400, { error: 'invalid URL' });
     }
-    const allowedHttpSource = isLocalAdminRequest(req) ||
-      (this.cfg.allowHttpLan === 'trusted' && isDirectPrivateRequest(req) && sameHttpOrigin(req));
+    const allowedHttpSource = isDirectPrivateRequest(req) && sameHttpOrigin(req) &&
+      (!isLoopback(req.socket.localAddress) || hasLoopbackHost(req));
     if (!allowedHttpSource) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
         res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 访问限制</title>' +
           '<main><h1>当前不允许这个来源访问 HTTP 管理</h1><p>在网关本机使用 http://127.0.0.1:&lt;端口&gt;/admin。' +
-          '需要从另一台电脑使用时，请在可信局域网配置 allowHttpLan: "trusted"。</p></main></html>');
+          '从另一台电脑使用时，请在可信局域网打开网关实际的私网 IPv4 和端口。</p></main></html>');
         return;
       }
-      return json(res, 403, { error: 'HTTP 访问未启用或来源不在允许范围；可信局域网请设置 allowHttpLan: "trusted"' });
+      return json(res, 403, { error: '仅允许本机或私网 IPv4 直接访问；拒绝跨域和转发请求' });
     }
     if (req.method === 'GET' && url.pathname === '/healthz') {
       return json(res, 200, { ok: true, online: this.onlineCount() });
@@ -369,10 +375,6 @@ export class Gateway {
           limit: Number(url.searchParams.get('limit') ?? 100),
         }),
       });
-    }
-    if (url.pathname === '/api/v1/admin/notification-policy' && (req.method === 'GET' || req.method === 'POST')) {
-      if (!this.checkAdmin(req, res)) return;
-      return json(res, 403, { error: '远程通知设置已停用，请在客户端本地配置声音和时长。' });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/settings') {
       if (!this.checkAdmin(req, res)) return;
@@ -563,12 +565,6 @@ export class Gateway {
 
   // ---------- WebSocket ----------
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
-    if (req.headers.origin !== undefined || hasForwardingHeaders(req) ||
-      !(this.cfg.allowHttpLan === 'trusted' ? isDirectPrivateRequest(req) :
-        isLoopback(req.socket.remoteAddress ?? '') && isLoopback(req.socket.localAddress ?? ''))) {
-      ws.close(1008, 'unencrypted recipient connections must come directly from the permitted LAN');
-      return;
-    }
     let conn: AgentConn | null = null;
     let routingVerified = false;
     const registerTimeout = setTimeout(() => {
@@ -730,7 +726,8 @@ function hasForwardingHeaders(req: http.IncomingMessage): boolean {
 
 function isDirectPrivateRequest(req: http.IncomingMessage): boolean {
   return !hasForwardingHeaders(req) &&
-    isPrivateLanAddress(req.socket.remoteAddress) && isPrivateLanAddress(req.socket.localAddress);
+    isPrivateLanAddress(req.socket.remoteAddress) && isPrivateLanAddress(req.socket.localAddress) &&
+    (!isLoopback(req.socket.localAddress) || isLoopback(req.socket.remoteAddress));
 }
 
 function sameHttpOrigin(req: http.IncomingMessage): boolean {
@@ -742,11 +739,10 @@ function sameHttpOrigin(req: http.IncomingMessage): boolean {
   }
 }
 
-function isLocalAdminRequest(req: http.IncomingMessage): boolean {
-  if (!isLoopback(req.socket.remoteAddress ?? '') || !isLoopback(req.socket.localAddress ?? '') ||
-      hasForwardingHeaders(req) || !sameHttpOrigin(req)) return false;
+function hasLoopbackHost(req: http.IncomingMessage): boolean {
   try {
-    return isLoopback(new URL('http://' + (req.headers.host ?? '')).hostname);
+    const hostname = new URL('http://' + (req.headers.host ?? '')).hostname;
+    return hostname === 'localhost' || isLoopback(hostname);
   } catch {
     return false;
   }

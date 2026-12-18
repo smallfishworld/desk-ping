@@ -72,19 +72,13 @@ func chooseLocalEndpoints(snapshot localSnapshot) []endpointChoice {
 		ip := address.ip.Unmap()
 		// Plain address configuration has no interface-zone field. Exclude all
 		// local-only or non-unicast addresses even when the OS reports them.
-		if ip.Zone() != "" || !ip.IsGlobalUnicast() || !ip.IsPrivate() {
+		if !ip.Is4() || !ip.IsPrivate() {
 			continue
 		}
-		host, family := ip.String(), "IPv4"
-		if ip.Is6() {
-			family = "IPv6"
-		}
+		host := ip.String()
 		rank := 0
-		if ip.Is6() {
-			rank = 3
-		}
-		// Favor physical-looking LAN interfaces within each address family,
-		// without implying that any candidate is reachable from a peer.
+		// Favor physical-looking LAN interfaces without implying that a
+		// candidate is reachable from a peer.
 		switch address.kind {
 		case adapterEthernet, adapterWiFi:
 		case adapterOther:
@@ -92,7 +86,7 @@ func chooseLocalEndpoints(snapshot localSnapshot) []endpointChoice {
 		default:
 			rank += 2
 		}
-		label := fmt.Sprintf("%s   ·   内网 %s   ·   %s", host, family, address.kind.label())
+		label := fmt.Sprintf("%s   ·   内网 IPv4   ·   %s", host, address.kind.label())
 		if name := strings.Join(strings.Fields(address.name), " "); name != "" {
 			label += " / " + name
 		}

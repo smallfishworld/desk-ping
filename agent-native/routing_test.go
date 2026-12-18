@@ -249,7 +249,7 @@ func TestClientSignedMigrationKeepsWorkingRouteAndRestart(t *testing.T) {
 	target := startRouteFixture(t, ctx, host, priv, "target")
 	foreign := startRouteFixture(t, ctx, host, untrusted, "different")
 	statePath := filepath.Join(t.TempDir(), "state.json")
-	c := client{cfg: config{Host: host, Port: primary.Port, Duration: 8, AllowHTTP: true,
+	c := client{cfg: config{Host: host, Port: primary.Port, Duration: 8,
 		TrustCode: "DP1." + base64.RawURLEncoding.EncodeToString(key) + ".0"}, user: "fixture", machine: "station", routeStatePath: statePath}
 	popups := make(chan notice, 16)
 	c.ui = hooks{status: func(string) {}, notify: func(n notice) { popups <- n }}
