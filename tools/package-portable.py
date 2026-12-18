@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NODE = "22.24.0"
-BETA = "0.1.0-beta.1"
+VERSION = (ROOT / ".github" / "preview-version").read_text(encoding="utf-8").strip().removeprefix("v")
 NODE_SHA = {
     "x64": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
     "x86": "84d57b85e8e4feb8331359194863713979278f5d27e1c50a2cd9a83aacfb532d",
@@ -85,7 +85,7 @@ def package(args):
     platform, arch = args.platform.split("-")
     component = "gateway"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    basename = f"DeskPing-v{BETA}-candidate-{component}-{args.platform}"
+    basename = f"DeskPing-v{VERSION}-{component}-{args.platform}"
     with tempfile.TemporaryDirectory(prefix="deskping-package-") as temp:
         work = Path(temp)
         dest = work / basename
@@ -93,7 +93,7 @@ def package(args):
         copy_gateway(dest, platform, arch, work, args.node_cache)
         shutil.copy2(ROOT / "docs" / "portable-beta.md", dest / "README-portable-beta.md")
         manifest = {
-            "version": BETA, "candidate": True, "sourceCommit": commit,
+            "version": VERSION, "candidate": True, "sourceCommit": commit,
             "component": component, "os": platform, "arch": arch,
             "runtime": f"Node.js {NODE} (bundled)" if platform == "windows" else "Node.js 22.13+ (system)",
             "files": {f.relative_to(dest).as_posix(): digest(f)
