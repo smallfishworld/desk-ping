@@ -212,7 +212,7 @@ func httpClient(c config) *http.Client {
 					}
 				}
 			}
-			return nil, errors.New("HTTP 测试只允许可连接的内网或回环地址")
+			return nil, errors.New("HTTP 只允许可连接的内网或回环地址；请核对网关地址和端口")
 		}
 	}
 	return &http.Client{

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopback, validateTransport, type GatewayConfig } from './config';
+import { isLoopback, isPrivateLanAddress, validateTransport, type GatewayConfig } from './config';
 import {
   PROTOCOL_VERSION,
   toNotifyMessage,
@@ -141,18 +141,22 @@ export class Gateway {
     } catch {
       return json(res, 400, { error: 'invalid URL' });
     }
-    if (req.method === 'GET' && url.pathname === '/healthz') {
-      return json(res, 200, { ok: true, online: this.onlineCount() });
-    }
-    if (!this.tlsEnabled && !isLocalAdminRequest(req)) {
+    const allowedHttpSource = isLocalAdminRequest(req) ||
+      (this.cfg.allowHttpLan === 'trusted' && isDirectPrivateRequest(req) && sameHttpOrigin(req));
+    if (!this.tlsEnabled && !allowedHttpSource && !(
+      req.method === 'GET' && url.pathname === '/healthz' && this.cfg.allowHttpLan === true && isDirectPrivateRequest(req)
+    )) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
         res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 测试模式</title>' +
-          '<main><h1>HTTP 管理仅限网关本机</h1><p>请在网关电脑浏览器访问 http://127.0.0.1:&lt;端口&gt;/admin。' +
-          '远程登录和发送接口请使用 HTTPS，避免明文传输密码和密钥。</p></main></html>');
+        res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 访问限制</title>' +
+          '<main><h1>当前不允许这个来源访问 HTTP 管理</h1><p>在网关本机使用 http://127.0.0.1:&lt;端口&gt;/admin。' +
+          '需要从另一台电脑使用时，请在可信局域网配置 allowHttpLan: "trusted"，或使用 HTTPS。</p></main></html>');
         return;
       }
-      return json(res, 403, { error: 'HTTP 管理和发送仅限网关本机；从其他设备访问请用 HTTPS' });
+      return json(res, 403, { error: 'HTTP 访问未启用或来源不在允许范围；可信局域网请设置 allowHttpLan: "trusted"' });
+    }
+    if (req.method === 'GET' && url.pathname === '/healthz') {
+      return json(res, 200, { ok: true, online: this.onlineCount() });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
@@ -375,7 +379,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: this.tlsEnabled ? item.url ?? null : null,
+          url: this.canDeliverLinks() ? item.url || null : null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -430,7 +434,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: this.tlsEnabled ? item.url ?? null : null,
+          url: this.canDeliverLinks() ? item.url || null : null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -537,8 +541,9 @@ export class Gateway {
 
   // ---------- WebSocket ----------
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
-    if (!this.tlsEnabled && !this.cfg.allowHttpLan && !isLoopback(req.socket.remoteAddress ?? '')) {
-      ws.close(1008, 'plain transport limited to local clients');
+    if (!this.tlsEnabled && (req.headers.origin !== undefined || hasForwardingHeaders(req) ||
+      !(this.cfg.allowHttpLan ? isDirectPrivateRequest(req) : isLoopback(req.socket.remoteAddress ?? '')))) {
+      ws.close(1008, 'unencrypted recipient connections must come directly from the permitted LAN');
       return;
     }
     let conn: AgentConn | null = null;
@@ -622,8 +627,12 @@ export class Gateway {
     for (const a of set) send(a.ws, this.clientNotification(msg));
   }
 
+  private canDeliverLinks(): boolean {
+    return this.tlsEnabled || this.cfg.allowHttpLan === 'trusted';
+  }
+
   private clientNotification(message: StoredMessage): GatewayMessage {
-    return toNotifyMessage(this.tlsEnabled ? message : { ...message, url: null });
+    return toNotifyMessage(this.canDeliverLinks() ? message : { ...message, url: null });
   }
 
   private heartbeatTick(): void {
@@ -695,8 +704,26 @@ function send(ws: WebSocket, msg: GatewayMessage): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
+function hasForwardingHeaders(req: http.IncomingMessage): boolean {
+  return Object.keys(req.headers).some(name => name === 'forwarded' || name.startsWith('x-forwarded-'));
+}
+
+function isDirectPrivateRequest(req: http.IncomingMessage): boolean {
+  return !hasForwardingHeaders(req) &&
+    isPrivateLanAddress(req.socket.remoteAddress) && isPrivateLanAddress(req.socket.localAddress);
+}
+
+function sameHttpOrigin(req: http.IncomingMessage): boolean {
+  if (req.headers.origin === undefined) return true; // native clients and service processes
+  try {
+    return req.headers.origin === new URL('http://' + (req.headers.host ?? '')).origin;
+  } catch {
+    return false;
+  }
+}
+
 function isLocalAdminRequest(req: http.IncomingMessage): boolean {
-  if (!isLoopback(req.socket.remoteAddress ?? '') || req.headers.forwarded || req.headers['x-forwarded-for']) return false;
+  if (!isLoopback(req.socket.remoteAddress ?? '') || hasForwardingHeaders(req) || !sameHttpOrigin(req)) return false;
   try {
     return isLoopback(new URL('http://' + (req.headers.host ?? '')).hostname);
   } catch {

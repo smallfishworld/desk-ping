@@ -1,5 +1,6 @@
 """Developer/CI build for the two independent offline configurator pairs."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -73,7 +74,7 @@ def build(destination):
             if denied.returncode == 0 or same_before != sha(new_file):
                 raise ValueError("Configurator overwrote an existing output")
             lab_file = work / f"plain lab {name}.exe"
-            lab_args = ["--input", str(input_file), "--output", str(lab_file), "--host", "127.0.0.1",
+            lab_args = ["--input", str(input_file), "--output", str(lab_file), "--host", "192.168.44.10",
                         "--port", "18443", "--transport", "http"]
             denied = subprocess.run(tool + lab_args, cwd=SRC, capture_output=True, timeout=60)
             if denied.returncode == 0 or lab_file.exists():
@@ -82,7 +83,13 @@ def build(destination):
             lab = lab_file.read_bytes()
             if first[:marker] != lab[:marker] or first[stop:] != lab[stop:] or lab == second:
                 raise ValueError("Invalid HTTP configuration")
-            print(f"{name}: fixed-region HTTPS and opt-in HTTP, refuses overwrite and insecure mode without consent", flush=True)
+            record = lab[marker + len(label):stop]
+            count = int(record[:8], 16)
+            packed = record[72:72+count]
+            configured = json.loads(base64.b64decode(packed + b"=" * (-len(packed) % 4)))
+            if (configured["transport"], configured["host"], configured["fingerprint"]) != ("http", "192.168.44.10", ""):
+                raise ValueError("HTTP LAN output did not embed the private gateway without fingerprint")
+            print(f"{name}: fixed-region HTTPS and opt-in HTTP LAN, refuses overwrite and insecure mode without consent", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

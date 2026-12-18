@@ -5,9 +5,16 @@ async function main(): Promise<void> {
   const cfg = loadConfig();
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
-  gateway.logger.info(
-    `网关启动 ${cfg.host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS - 仅限合成测试；管理员及发送仅网关本机'})，管理界面 /admin`,
-  );
+  const scheme = gateway.tlsEnabled ? 'https' : 'http';
+  const host = cfg.host.includes(':') ? '[' + cfg.host + ']' : cfg.host;
+  const displayHost = cfg.host === '0.0.0.0' || cfg.host === '::'
+    ? (cfg.allowHttpLan === 'trusted' || gateway.tlsEnabled ? '<网关实际局域网 IP>' : '127.0.0.1')
+    : host;
+  gateway.logger.info(`网关启动 ${host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS'})，管理界面 ${scheme}://${displayHost}:${port}/admin`);
+  if (!gateway.tlsEnabled)
+    gateway.logger.warn(cfg.allowHttpLan === 'trusted'
+      ? 'HTTP/WS 未加密：管理与发送仅允许直接可信局域网。不要对公网或不可信网络开放。'
+      : 'HTTP/WS 联调：管理和发送限网关本机；完整的内网 HTTP 功能请设置 allowHttpLan: "trusted"。');
   if (gateway.certFingerprint) {
     gateway.logger.info(`证书指纹（写入 agent 配置 fingerprint）: ${gateway.certFingerprint}`);
   }

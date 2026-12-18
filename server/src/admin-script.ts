@@ -4,6 +4,7 @@ export const ADMIN_JS = String.raw`
   const byId = id => document.getElementById(id);
   const REQUEST_TIMEOUT = 12000;
   const STORE_KEY = 'deskpingToken';
+  const plainHttp = window.location?.protocol === 'http:';
   let token = '';
   let timer = null;
   let events = null;
@@ -287,7 +288,7 @@ export const ADMIN_JS = String.raw`
       byId('onlineNum').textContent = overview.agents.length;
       byId('queueNum').textContent = overview.queue.reduce((sum, row) => sum + row.count, 0);
       byId('userNum').textContent = overview.queue.length;
-      byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP · 明文测试';
+      byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP / WS · 未加密';
       byId('ver').hidden = false;
       table('agents', ['账号','设备','连接时间','IP','平台','版本','通知设置'], overview.agents.map(a => [
         a.username,a.machine,datetime(a.connectedAt),a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'}
@@ -451,6 +452,12 @@ export const ADMIN_JS = String.raw`
     status('loginMsg', '这个浏览器不支持网关登录，请使用当前版 Chrome、Edge 或 Firefox。','err');
     return;
   }
+  if (plainHttp) {
+    byId('plainHttpNotice').hidden = false;
+    byId('plainHttpSettings').hidden = false;
+    byId('policyPanel').hidden = true;
+    byId('migrationDetails').hidden = true;
+  }
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
   byId('logout').addEventListener('click', signOut);
@@ -464,7 +471,7 @@ export const ADMIN_JS = String.raw`
   });
   bindForm('testForm', 'testMsg', '正在发送测试通知…', async () => {
     const result = await api('test-notify', {method:'POST',body:{
-      receiverUid:byId('tUser').value.trim(),title:byId('tTitle').value,body:byId('tBody').value,level:byId('tLevel').value
+      receiverUid:byId('tUser').value.trim(),title:byId('tTitle').value,body:byId('tBody').value,url:byId('tUrl').value.trim() || undefined,level:byId('tLevel').value
     }});
     refresh(); history();
     return result.online ? '通知已提交，等待客户端确认。' : '已入队，收件人上线后补发。';

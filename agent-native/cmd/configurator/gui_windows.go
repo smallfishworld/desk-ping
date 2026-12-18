@@ -159,7 +159,7 @@ func (f *form) makeControls() {
 	f.label("连接模式", 20, 131, 100, 24)
 	f.mode = f.control("ComboBox", "", 135, 126, 515, 100, 0x00010003, selectTransport)
 	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTPS / WSS · 固定证书指纹（推荐）"))
-	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTP / WS · 仅用于局域网明文测试"))
+	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTP / WS · 可信局域网（不需要证书）"))
 	win(user, "SendMessageW", f.mode, 0x014e, 0, 0)
 	f.label("网关主机 / IP", 20, 166, 100, 24)
 	f.host = f.edit("", 135, 161, 279)
@@ -231,7 +231,7 @@ func (f *form) updateTransport() {
 	if f.httpMode() {
 		win(user, "EnableWindow", f.pin, 0)
 		win(user, "EnableWindow", f.manage, 0)
-		set(f.hint, "明文仅限合成测试：无加密、无报告链接、不接收远程设置。")
+		set(f.hint, "可信内网 HTTP 不需要证书或指纹，支持通知和报告；不接收远程设置。")
 	} else {
 		win(user, "EnableWindow", f.pin, 1)
 		win(user, "EnableWindow", f.manage, 1)
@@ -317,7 +317,7 @@ func (f *form) run() {
 	params := provision.Parameters{Host: get(f.host), Port: port, Fingerprint: get(f.pin), Duration: duration,
 		Sound: checked(f.sound), Managed: checked(f.manage), Transport: "https"}
 	if f.httpMode() {
-		if win(user, "MessageBoxW", f.root, text("HTTP 明文通知可以被监听或篡改，只能用于合成测试。确定继续？"),
+		if win(user, "MessageBoxW", f.root, text("HTTP 不加密，通知、地址或报告链接可能被看到或修改。只应在你信任的局域网使用。确定继续？"),
 			text("确认 HTTP 明文模式"), 0x134) != 6 {
 			return
 		}

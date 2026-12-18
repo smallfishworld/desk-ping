@@ -141,7 +141,7 @@ func (c *client) session(ctx context.Context) error {
 	c.ui.prefs(effectivePolicy(c.cfg, c.state))
 	suffix := ""
 	if !c.cfg.TLS {
-		suffix = "（HTTP 明文测试）"
+		suffix = "（HTTP 未加密）"
 	}
 	c.ui.status("已连接 " + c.cfg.Host + suffix)
 
@@ -203,11 +203,7 @@ func (c *client) session(ctx context.Context) error {
 				if n.ID == "" || n.Title == "" || n.expired() {
 					continue
 				}
-				if c.cfg.TLS {
-					n.URL = reportURL(n.URL)
-				} else {
-					n.URL = ""
-				}
+				n.URL = reportURL(n.URL)
 				n.Received = time.Now()
 				n.Displayed = func() {
 					select {

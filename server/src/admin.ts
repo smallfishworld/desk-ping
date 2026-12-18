@@ -153,6 +153,7 @@ tbody tr:last-child td{border-bottom:0}
 
 <main>
   <div id="entry" class="auth-wrap"><div class="auth-panel">
+    <p id="plainHttpNotice" class="muted" hidden>HTTP 未加密，登录密码和通知可能被监听。请确认当前网络可信。</p>
     <section id="login">
       <h1>登录网关</h1>
       <p class="muted">输入当前网关的管理员密码。</p>
@@ -220,6 +221,7 @@ tbody tr:last-child td{border-bottom:0}
           <label for="tUser">收件账号<input id="tUser" placeholder="Windows 用户名" required></label>
           <label for="tTitle">标题<input id="tTitle" value="DeskPing 测试通知" required maxlength="200"></label>
           <label class="grow" for="tBody">正文<input id="tBody" value="看到弹窗说明链路正常" maxlength="2000"></label>
+          <label class="grow" for="tUrl">报告链接（可选）<input id="tUrl" type="url" placeholder="http(s)://…"></label>
           <label for="tLevel">级别<select id="tLevel"><option value="info">信息</option><option value="success" selected>成功</option><option value="warning">提醒</option><option value="error">错误</option></select></label>
           <button type="submit">发送测试</button>
         </form>
@@ -229,7 +231,7 @@ tbody tr:last-child td{border-bottom:0}
         <h2 id="queueTitle">离线队列</h2>
         <div id="queue" class="table-scroll" tabindex="0" role="region" aria-labelledby="queueTitle"></div>
       </section>
-      <section class="panel">
+      <section class="panel" id="policyPanel">
         <h2>客户端通知设置</h2>
         <p class="muted">作用于启用了受管通知且验证了证书指纹的客户端。取消发布后，各客户端恢复本机通知设置。</p>
         <form id="policyForm" class="row">
@@ -242,6 +244,7 @@ tbody tr:last-child td{border-bottom:0}
       </section>
       <section class="panel">
         <h2>自动清理</h2>
+        <p id="plainHttpSettings" class="muted" hidden>HTTP 下客户端通知时长和声音在本地配置，不会远程更改客户端设置或网关地址。</p>
         <p class="muted">0 表示不自动清理。保存后会立即清理过期记录。</p>
         <form id="settingsForm" class="row">
           <label for="logDays">日志保留天数<input id="logDays" type="number" min="0" required></label>

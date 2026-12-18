@@ -2,8 +2,8 @@
   "transport": "http",
   "host": "0.0.0.0",
   "port": 8443,
-  "allowHttpLan": true,
+  "allowHttpLan": "trusted",
   "discoveryPort": 0,
-  "dataDir": "./data-http-test",
+  "dataDir": "./data-http",
   "apps": []
 }

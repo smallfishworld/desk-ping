@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { loadConfig, type GatewayConfig } from '../src/config';
+import { isPrivateLanAddress, loadConfig, type GatewayConfig } from '../src/config';
 import { fingerprintOfPem, Gateway } from '../src/gateway';
 import { Logger } from '../src/logger';
 import { Store } from '../src/store';
@@ -378,7 +378,7 @@ test('HTTP 局域网不接收密码或发送密钥；同机路径正常', async 
   try {
     const view = await fetch(url + '/admin');
     assert.equal(view.status,403);
-    assert.match(await view.text(), /HTTP 管理仅限网关本机/);
+    assert.match(await view.text(), /当前不允许这个来源访问 HTTP 管理/);
     const request = (route: string) => fetch(url + route,{
       method:'POST',headers:{'content-type':'application/json','x-api-key':'k'},
       body: JSON.stringify({items:[{receiverUid:'demo',title:'synthetic'}]}),
@@ -392,6 +392,85 @@ test('HTTP 局域网不接收密码或发送密钥；同机路径正常', async 
     server.closeIdleConnections();
     const local=await fetch(url + '/admin',{headers:{connection:'close'}});
     assert.equal(local.status,200);
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('trusted HTTP LAN scopes actual sockets and preserves management, sender keys, links and ACK', async () => {
+  for (const source of ['127.0.0.1', '10.1.2.3', '172.16.5.8', '192.168.9.2', '::ffff:192.168.9.2', 'fd12::1', 'fe80::1%en0'])
+    assert.equal(isPrivateLanAddress(source), true, source);
+  for (const source of ['example.test', '0.0.0.0', '192.0.2.20', '::ffff:192.0.2.20', '2001:db8::1', '172.32.0.1'])
+    assert.equal(isPrivateLanAddress(source), false, source);
+  const dir = tmpDir();
+  const gw = new Gateway(baseCfg(dir, { transport:'http', allowHttpLan:'trusted' }));
+  const server = (gw as unknown as { server: import('node:http').Server }).server;
+  let peer = '192.168.1.5';
+  const address = (req: import('node:http').IncomingMessage) =>
+    Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
+  server.prependListener('request', address);
+  server.prependListener('upgrade', address);
+  const port = await gw.start();
+  const base = 'http://127.0.0.1:' + port;
+  const get = (route: string, headers?: Record<string,string>) =>
+    fetch(base + route, { headers: { connection:'close', ...headers } });
+  const post = (route: string, data: unknown, headers?: Record<string,string>) =>
+    fetch(base + route, { method:'POST', body: JSON.stringify(data), headers: {
+      'content-type':'application/json', connection:'close', ...headers,
+    } });
+  const until = async <T>(condition: () => Promise<T | undefined> | T | undefined): Promise<T> => {
+    for (let attempt=0; attempt<50; attempt++) {
+      const value = await condition();
+      if (value !== undefined) return value;
+      await sleep(20);
+    }
+    throw new Error('fixture did not reach requested state');
+  };
+  try {
+    assert.equal((await get('/admin')).status, 200);
+    assert.equal((await get('/admin/app.js')).status, 200);
+    assert.equal((await get('/api/v1/admin/overview')).status, 401);
+    assert.equal((await post('/api/v1/notify', { items:[] }, { 'x-api-key':'wrong-fixture' })).status, 401);
+    const initial = fs.readFileSync(gw.adminAuth.initialPasswordPath, 'utf8').match(/初始密码：(\S+)/)![1];
+    const first = await post('/api/v1/admin/login', { password:initial }, { origin:base });
+    assert.equal(first.status,200);
+    const { token, mustChange } = await first.json();
+    assert.equal(mustChange,true);
+    const auth = { authorization:'Bearer ' + token };
+    assert.equal((await get('/api/v1/admin/overview', auth)).status,403);
+    assert.equal((await post('/api/v1/admin/change-password', {newPassword:'fixture-private-admin-pass'}, auth)).status,200);
+    assert.deepEqual(await (await get('/api/v1/admin/session', auth)).json(), {mustChange:false});
+    assert.equal((await get('/api/v1/admin/overview', auth)).status,200);
+    assert.equal((await get('/api/v1/admin/notification-policy', auth)).status,403);
+    assert.equal((await post('/api/v1/admin/migrate', { host:'other', port:8443 }, auth)).status,403);
+
+    const report = 'http://192.168.1.42:3000/reports/fixture';
+    const send = await post('/api/v1/notify', { items: [
+      { receiverUid:'fixture-lan', title:'已排队的报告', url:report },
+      { receiverUid:'fixture-lan', title:'非法 URL 格式', url:'file:///fixture-report.txt' },
+    ] }, { 'x-api-key':'k' });
+    assert.equal(send.status,200);
+    assert.equal((await send.json()).rejected.length,1);
+    const agent = await connectAgent(base,'fixture-lan');
+    const pending = await until(() => agent.messages.find(m => m.type === 'notify'));
+    assert.equal(pending.url, report);
+    agent.ws.send(JSON.stringify({ type:'ack', v:1, id:pending.id }));
+    await until(async () => {
+      const body = await (await get('/api/v1/admin/history?receiver=fixture-lan', auth)).json();
+      return body.history.some((m: any) => m.id === pending.id && m.status === 'delivered') ? true : undefined;
+    });
+    const otherReport = 'https://reports.example.test/fixture';
+    const manual = await post('/api/v1/admin/test-notify', { receiverUid:'fixture-lan', title:'管理测试', url:otherReport }, auth);
+    assert.equal(manual.status,200);
+    assert.equal((await until(() => agent.messages.find(m => m.type === 'notify' && m.app === 'admin'))).url, otherReport);
+    agent.ws.close();
+
+    assert.equal((await get('/admin', { 'x-forwarded-for':'192.168.1.6' })).status,403);
+    peer = '192.0.2.20';
+    assert.equal((await get('/admin')).status,403);
+    assert.equal((await get('/healthz')).status,403);
+    assert.equal((await post('/api/v1/notify', {items:[]}, {'x-api-key':'k'})).status,403);
   } finally {
     await gw.stop();
     fs.rmSync(dir,{recursive:true,force:true});

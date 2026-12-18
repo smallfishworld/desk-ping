@@ -8,7 +8,7 @@
 | Linux x64 网关 | 执行 ./start.sh，使用系统 Node.js 22.13+；不带 Node 或 npm | 需含 node:sqlite 的受维护 Node，运行包使用内置 JS 依赖，不再 npm install |
 | Windows Agent x86 / x64 | 当前候选 ZIP 带通用 DeskPing.exe；另可用 tools/build-agent.ps1 -Architecture x86（或 x64）编译内部预配置单 EXE | 必须具备系统 .NET Framework 4.8；Win10 1507/1511、1607 LTSB、1809 LTSC 的原始镜像不满足条件，不承诺免运行时 |
 
-网关默认回环监听并禁用应用推送。参照 deploy.md 复制 config.example.json，写入真实站点配置和唯一应用密钥，配置信任的 HTTPS；包不附证书、初始密码或测试密钥。不要把有真实配置的目录作为分发包。
+网关默认回环监听并禁用应用推送。参照 deploy.md 选择可信内网的 config.http.example.json（不需证书）或 config.example.json（需有效 TLS），复制为 config.json 并填独立应用密钥；包不附证书、初始密码或测试密钥。不要把有真实配置的目录作为分发包。
 
 每个包旁有 SHA-256 文件；内部 manifest.json 记录来源提交、组件、架构、运行时和每项载荷摘要。Windows 网关 ZIP 包含 Node 的许可，网关均包含 ws 许可。包名的 candidate 标识不代表已签名或可以跳过组织签名审查。
 
