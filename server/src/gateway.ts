@@ -1,15 +1,20 @@
 import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopback, isPrivateLanAddress, validateLanBinding, type GatewayConfig } from './config';
+import {
+  isLoopback, isPrivateLanAddress, isRoutingIPv4, routingSocketIPv4,
+  validateLanBinding, validateRoutingBinding, type GatewayConfig,
+} from './config';
 import {
   PROTOCOL_VERSION,
+  ROUTING_STATUSES,
   toNotifyMessage,
   type AgentMessage,
   type GatewayMessage,
   type Level,
   type NotifyItem,
   type Priority,
+  type RoutingMigration,
   type StoredMessage,
 } from './protocol';
 import { Store } from './store';
@@ -17,6 +22,10 @@ import { ADMIN_HTML } from './admin';
 import { ADMIN_JS } from './admin-script';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
+import {
+  isRecord, isRoutingNonce, isRoutingPort, matchesRoutingPlan, normalizeRoutingLabel,
+  preflightRouting, publicRoutingPlan, RoutingIdentity, startRoutingDiscovery,
+} from './signed-routing';
 
 const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
 const PRIORITIES: Priority[] = ['normal', 'high', 'critical'];
@@ -32,6 +41,7 @@ interface AgentConn {
   ip: string;
   connectedAt: number;
   lastSeen: number;
+  routingSent: Set<number> | null;
 }
 
 export class Gateway {
@@ -46,11 +56,29 @@ export class Gateway {
   private purgeTimer: NodeJS.Timeout | null = null;
   private readonly streams = new Set<http.ServerResponse>();
   private stopping = false;
+  private readonly routing: RoutingIdentity | null = null;
+  private routingPort = 0;
+  private stopDiscovery?: () => void;
+  private readonly routingAbort = new AbortController();
+  private routingPending = false;
+
+  get routingTrustCode(): string | null { return this.routing?.trustCode ?? null; }
 
   constructor(cfg: GatewayConfig) {
     validateLanBinding(cfg);
+    validateRoutingBinding(cfg);
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
+    if (cfg.routing) {
+      try {
+        const fingerprint = this.store.getSetting('routingIdentity');
+        this.routing = new RoutingIdentity(cfg.dataDir, cfg.routing.discoveryPort, fingerprint);
+        if (!fingerprint) this.store.setSetting('routingIdentity', this.routing.fingerprint);
+      } catch (err) {
+        this.store.close();
+        throw err;
+      }
+    }
     this.logger = new Logger(cfg.dataDir);
     this.adminAuth = new AdminAuth(cfg.dataDir);
     // 管理界面保存的保留天数覆盖配置文件默认值
@@ -75,6 +103,15 @@ export class Gateway {
     });
     const addr = this.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : this.cfg.port;
+    this.routingPort = port;
+    if (this.routing && this.cfg.routing?.discoveryPort) {
+      try {
+        this.stopDiscovery = await startRoutingDiscovery(this.cfg.routing, port, this.routing, (msg) => this.logger.warn(msg));
+      } catch (err) {
+        await this.stop();
+        throw err;
+      }
+    }
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
     this.purgeTimer = setInterval(() => this.retentionTick(), 3600_000);
     this.retentionTick();
@@ -86,6 +123,8 @@ export class Gateway {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.routingAbort.abort();
+    this.stopDiscovery?.();
     for (const res of this.streams) res.end();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.purgeTimer) clearInterval(this.purgeTimer);
@@ -109,6 +148,85 @@ export class Gateway {
     let n = 0;
     for (const set of this.agents.values()) n += set.size;
     return n;
+  }
+
+  private routingStatus(): unknown {
+    const plans = this.routing ? this.store.activeRoutingPlans().map(publicRoutingPlan) : [];
+    return {
+      enabled: this.routing !== null, trustCode: this.routingTrustCode,
+      advertiseHost: this.cfg.routing?.advertiseHost ?? null,
+      port: this.routingPort, discoveryPort: this.cfg.routing?.discoveryPort ?? 0,
+      eligible: this.routing ? [...this.agents.values()].flatMap(set => [...set])
+        .filter(agent => agent.routingSent && normalizeRoutingLabel(agent.username) && normalizeRoutingLabel(agent.machine) !== null).length : 0,
+      latest: plans[0] ?? null, plans, reports: this.routing ? this.store.recentRoutingReports() : [],
+    };
+  }
+
+  private handleRoutingAdmin(req: http.IncomingMessage, res: http.ServerResponse, publish: boolean): void {
+    const identity = this.routing;
+    const routing = this.cfg.routing;
+    if (!identity || !routing) return json(res, 403, {
+      error: '未启用签名路由；请配置 routing，或使用配置工具重新生成客户端。',
+    });
+    res.setHeader('cache-control', 'no-store');
+    readBody(req, (err, body) => {
+      if (err || body.length > 1024) return json(res, 400, { error: '请求过大或无效' });
+      if (!this.checkAdmin(req, res)) return;
+      let input: unknown;
+      try { input = JSON.parse(body); } catch { return json(res, 400, { error: '请求不是有效的 JSON' }); }
+      if (!isRecord(input) || !isRoutingIPv4(input.host) || !isRoutingPort(input.port) ||
+          Object.keys(input).some(k => !(publish
+            ? ['host', 'port', 'targetUid', 'targetMachine', 'confirmAll']
+            : ['host', 'port']).includes(k))) {
+        return json(res, 400, { error: '目标必须是一个私网 IPv4 地址和有效端口' });
+      }
+      const { host, port } = input;
+      if (host === routing.advertiseHost && port === this.routingPort)
+        return json(res, 400, { error: '目标已经是当前网关地址，无需迁移' });
+      const targetUid = normalizeRoutingLabel(input.targetUid === undefined ? '' : input.targetUid);
+      const targetMachine = normalizeRoutingLabel(input.targetMachine === undefined ? '' : input.targetMachine);
+      if (publish && (targetUid === null || targetMachine === null ||
+          (input.confirmAll !== undefined && typeof input.confirmAll !== 'boolean') ||
+          (!targetUid && !targetMachine && input.confirmAll !== true) ||
+          ((targetUid || targetMachine) && input.confirmAll === true))) {
+        return json(res, 400, { error: '填写要灰度的用户名或机器名，或显式确认全量；请勿同时使用两种范围' });
+      }
+      if (this.routingPending) return json(res, 409, { error: '正在验证另一个目标，请稍后重试' });
+      this.routingPending = true;
+      void (async () => {
+        const verified = await preflightRouting(identity, host, port, this.routingAbort.signal);
+        if (this.stopping || res.destroyed) return;
+        if (!this.checkAdmin(req, res)) return;
+        if (!verified) {
+          this.store.audit('routing_preflight_failed', host + ':' + port);
+          return json(res, 409, { error: '目标无法连接、未启用签名路由，或签名身份不同' });
+        }
+        if (!publish) return json(res, 200, { ok: true, host, port });
+        const now = Date.now();
+        const plan = this.store.publishRoutingPlan(
+          sequence => identity.migration(host, port, sequence, targetUid!, targetMachine!, now), now);
+        if (!plan) return json(res, 409, { error: '在途灰度范围过多；请等待旧计划过期或更新同一范围' });
+        let eligible = 0;
+        for (const set of this.agents.values()) {
+          for (const agent of set) if (this.sendRoutingPlan(agent, plan)) eligible++;
+        }
+        const audience = targetUid || targetMachine ? JSON.stringify({ targetUid, targetMachine }) : 'all';
+        this.store.audit('routing_migration', '#' + plan.sequence + ' ' + host + ':' + port + ' target=' + audience + ' eligible=' + eligible);
+        json(res, 200, { sequence: plan.sequence, eligible, latest: publicRoutingPlan(plan) });
+      })().catch(() => {
+        if (!this.stopping && !res.destroyed && !res.headersSent) json(res, 500, { error: '签名迁移暂无法保存或验证' });
+        if (!this.stopping) this.logger.error('签名迁移无法保存或验证；请检查网关数据目录');
+      }).finally(() => { this.routingPending = false; });
+    });
+  }
+
+  private sendRoutingPlan(agent: AgentConn, plan: RoutingMigration): boolean {
+    const sent = agent.routingSent;
+    if (!sent || agent.ws.readyState !== WebSocket.OPEN || !matchesRoutingPlan(plan, agent.username, agent.machine)) return false;
+    send(agent.ws, plan);
+    sent.add(plan.sequence);
+    if (sent.size > 32) sent.delete(sent.values().next().value!);
+    return true;
   }
 
   // ---------- HTTP ----------
@@ -138,9 +256,14 @@ export class Gateway {
     if (req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
     }
-    if (req.method === 'POST' && url.pathname === '/api/v1/admin/migrate') {
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/routing') {
       if (!this.checkAdmin(req, res)) return;
-      return json(res, 403, { error: '远程地址迁移已停用，请使用配置工具重新生成客户端。' });
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, this.routingStatus());
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/v1/admin/migrate' || url.pathname === '/api/v1/admin/routing/preflight')) {
+      if (!this.checkAdmin(req, res)) return;
+      return this.handleRoutingAdmin(req, res, url.pathname.endsWith('/migrate'));
     }
     if (req.method === 'GET' && url.pathname === '/admin/app.js') {
       res.writeHead(200, {
@@ -447,12 +570,14 @@ export class Gateway {
       return;
     }
     let conn: AgentConn | null = null;
+    let routingVerified = false;
     const registerTimeout = setTimeout(() => {
       if (!conn) ws.close(4001, 'register timeout');
     }, 10_000);
 
     ws.on('error', () => ws.terminate());
-    ws.on('message', (data) => {
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
       let msg: AgentMessage;
       try {
         msg = JSON.parse(data.toString()) as AgentMessage;
@@ -464,6 +589,30 @@ export class Gateway {
         return;
       }
       if (!conn) {
+        if (msg.type === 'routing_verify') {
+          const host = this.cfg.routing?.advertiseHost;
+          if (!this.routing || !host || routingVerified || host !== routingSocketIPv4(req.socket.localAddress) ||
+              !isRoutingNonce(msg.nonce)) {
+            ws.close(4002, 'routing verification not available');
+            return;
+          }
+          if (msg.migration !== undefined) {
+            if (!this.routing.verifyMigration(msg.migration, host, this.routingPort)) {
+              ws.close(4002, 'invalid routing migration history');
+              return;
+            }
+            try {
+              this.store.raiseRoutingFloor(msg.migration.sequence);
+            } catch {
+              this.logger.error('无法保存签名迁移序号；请检查网关数据目录');
+              ws.close(1011, 'routing storage unavailable');
+              return;
+            }
+          }
+          send(ws, this.routing.proof('identity', msg.nonce, host, this.routingPort));
+          routingVerified = true;
+          return;
+        }
         if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
             [msg.machine, msg.platform, msg.agentVersion].some((v) => v !== undefined && typeof v !== 'string')) {
           ws.close(4002, 'first message must be register');
@@ -480,6 +629,7 @@ export class Gateway {
           ip: req.socket.remoteAddress ?? '',
           connectedAt: Date.now(),
           lastSeen: Date.now(),
+          routingSent: routingVerified ? new Set<number>() : null,
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
@@ -494,6 +644,14 @@ export class Gateway {
           serverTime: Date.now(),
           heartbeatSec: this.cfg.heartbeatSec,
         });
+        if (routingVerified) {
+          const uid = normalizeRoutingLabel(username);
+          const machine = normalizeRoutingLabel(conn.machine);
+          if (uid && machine !== null) {
+            const plan = this.store.nextRoutingPlan(uid, machine);
+            if (plan) this.sendRoutingPlan(conn, plan);
+          }
+        }
         // offline flush, in order
         for (const m of this.store.listForUser(username)) {
           if (m.expiresAt > Date.now()) send(ws, toNotifyMessage(m));
@@ -503,6 +661,14 @@ export class Gateway {
       conn.lastSeen = Date.now();
       if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
         this.store.acknowledge(conn.username, msg.id);
+      }
+      if (msg.type === 'routing_result' && conn.routingSent?.has(msg.sequence) && ROUTING_STATUSES.includes(msg.status)) {
+        const uid = normalizeRoutingLabel(conn.username);
+        const machine = normalizeRoutingLabel(conn.machine);
+        if (uid && machine !== null && conn.routingSent.delete(msg.sequence)) {
+          try { this.store.recordRoutingReport(msg.sequence, uid, machine, msg.status); }
+          catch { this.logger.error('无法保存签名迁移回报；请检查网关数据目录'); }
+        }
       }
       // pong: lastSeen already updated
     });

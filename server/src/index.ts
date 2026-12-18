@@ -22,6 +22,9 @@ async function main(): Promise<void> {
   gateway.logger.warn(cfg.allowHttpLan === 'trusted'
       ? 'HTTP/WS 未加密：管理与发送仅允许直接可信局域网。不要对公网或不可信网络开放。'
       : 'HTTP/WS 联调：管理和发送限网关本机；完整的内网 HTTP 功能请设置 allowHttpLan: "trusted"。');
+  if (gateway.routingTrustCode) {
+    console.info('签名路由公开信任码（请通过可信渠道核对）: ' + gateway.routingTrustCode);
+  }
   if (!cfg.apps.length) {
     gateway.logger.warn('未配置发送方，推送接口已禁用；请在 config.json 中设置 apps');
   }

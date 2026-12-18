@@ -193,7 +193,7 @@ func TestReportURLAllowsOnlyOrdinaryHTTP(t *testing.T) {
 	}
 }
 
-func TestOfflineSlotV2AndExplicitOverride(t *testing.T) {
+func TestOfflineSlotV3AndExplicitOverride(t *testing.T) {
 	slot := offlineSlot
 	t.Cleanup(func() { offlineSlot = slot })
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -221,7 +221,7 @@ func TestOfflineSlotV2AndExplicitOverride(t *testing.T) {
 	if c, err := loadConfigFile(path); err != nil || c.Host != "other.example.test" {
 		t.Fatal(c, err)
 	}
-	offlineSlot = strings.Replace(provision.DefaultSlot, "OfflineDefaults:2:", "OfflineDefaults:1:", 1)
+	offlineSlot = strings.Replace(provision.DefaultSlot, "OfflineDefaults:3:", "OfflineDefaults:2:", 1)
 	if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), "重新生成") {
 		t.Fatal("legacy slot accepted", err)
 	}

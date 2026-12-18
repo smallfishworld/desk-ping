@@ -65,7 +65,7 @@ def build(destination):
             subprocess.run(tool + args + ["--allow-plaintext"], cwd=SRC, check=True, timeout=60)
             first = input_file.read_bytes()
             second = new_file.read_bytes()
-            label = b"DeskPingNative:OfflineDefaults:2:"
+            label = b"DeskPingNative:OfflineDefaults:3:"
             if len(second) != len(first) or before != sha(input_file) or second == first:
                 raise ValueError("Template changed or output not configured")
             marker = first.index(label + b"////////" + b"." * 1024)
@@ -82,7 +82,29 @@ def build(destination):
             denied = subprocess.run(tool + args + ["--allow-plaintext"], cwd=SRC, capture_output=True, timeout=60)
             if denied.returncode == 0 or same_before != sha(new_file):
                 raise ValueError("Configurator overwrote an existing output")
-            print(f"{name}: fixed-region HTTP-only LAN output, refuses overwrite and generates only with explicit consent", flush=True)
+            # Same exact Windows tool and template also produce discovery-only enrollment.
+            # Synthetic public bytes: no network, installation or gateway private key.
+            code = "DP1." + base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode("ascii") + ".49321"
+            enrolled_file = work / f"enrolled {name}.exe"
+            enrollment = ["--input", str(input_file), "--output", str(enrolled_file), "--port", "18443"]
+            denied = subprocess.run(tool + enrollment + ["--allow-plaintext", "--trust-code", code + "0"],
+                                    cwd=SRC, capture_output=True, timeout=60)
+            if denied.returncode == 0 or enrolled_file.exists():
+                raise ValueError("Tool accepted malformed trust code")
+            denied = subprocess.run(tool + enrollment + ["--trust-code", code], cwd=SRC, capture_output=True, timeout=60)
+            if denied.returncode == 0 or enrolled_file.exists():
+                raise ValueError("Enrolled output accepted without plaintext consent")
+            subprocess.run(tool + enrollment + ["--allow-plaintext", "--trust-code", code], cwd=SRC, check=True, timeout=60)
+            enrolled = enrolled_file.read_bytes()
+            if len(enrolled) != len(first) or before != sha(input_file) or first[:marker] != enrolled[:marker] or first[stop:] != enrolled[stop:]:
+                raise ValueError("Enrolled output changed bytes outside its v3 slot")
+            record = enrolled[marker + len(label):stop]
+            count = int(record[:8], 16)
+            packed = record[72:72+count]
+            decoded = json.loads(base64.b64decode(packed + b"=" * (-len(packed) % 4)))
+            if decoded != {"host": "", "port": 18443, "durationSec": 8, "sound": False, "trustCode": code}:
+                raise ValueError("Unexpected parameters in discovery-only v3 output")
+            print(f"{name}: fixed-region v3 manual and enrolled output; rejects malformed trust, overwrite and missing consent", flush=True)
 
 
 if __name__ == "__main__":

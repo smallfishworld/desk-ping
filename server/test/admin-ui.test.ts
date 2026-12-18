@@ -27,6 +27,8 @@ class MockElement {
   events: Record<string, EventHandler> = {};
   addEventListener(name: string, cb: EventHandler): void { this.events[name] = cb; }
   setAttribute(name: string, value: string): void { this.attributes[name] = value; }
+  removeAttribute(name: string): void { delete this.attributes[name]; }
+  reset(): void {}
   focus(): void {}
   async invoke(name: string): Promise<unknown> {
     assert.ok(this.events[name], 'DOM controller attached');
@@ -100,6 +102,10 @@ test('admin uses one dark console without sidebar and keeps all management secti
   assert.doesNotMatch(ADMIN_HTML, /migrationDetails|migrateForm|policyForm|HTTPS|证书指纹/);
   assert.match(ADMIN_HTML, /HTTP \/ WS · 未加密/);
   assert.match(ADMIN_HTML, /<details id="auditDetails"/);
+  assert.match(ADMIN_HTML, /id="routingDetails"/);
+  assert.match(ADMIN_HTML, /id="routingTrust" readonly/);
+  assert.match(ADMIN_HTML, /id="routingForm"[^>]+method="post"/);
+  assert.match(ADMIN_HTML, /<dialog id="routingConfirm"[^>]+aria-labelledby="routingConfirmTitle"/);
   for (const id of ['agents', 'queue', 'history', 'logView', 'audit']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
   }

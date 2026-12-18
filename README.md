@@ -12,14 +12,14 @@
 - **只用于可信局域网。** 接入和管理只使用 HTTP，客户端只使用 WS；流量不加密。网关默认只监听本机，跨电脑使用须明确配置 `"allowHttpLan": "trusted"`。不要开放公网。
 - **保留应用密钥与管理员登录。** Windows 用户名仅用于路由，不代表已验证身份。不要推送秘密或任何人拿到链接就能查看的报告。
 - **只分发一个客户端 EXE。** 用[离线配置工具](docs/portable-configurator.md)写入主机名或 IP、端口、显示时长与声音。无需安装运行库或配置证书。报告链接本身可用 HTTP 或 HTTPS，DeskPing 不改写。
-- **连接地址与偏好由部署者管理。** 不下发地址迁移或远程通知设置，也不广播发现网关。
+- **可选的受信发现与迁移。** 可用公开信任码登记客户端，启用同子网广播和分批改址；手填模式照常。声音和显示时长仍只在客户端设置。
 
 ## 文档
 
 - [部署、Hub 接入与从旧版迁移](docs/deploy.md)
 - [离线配置工具](docs/portable-configurator.md) · [团队使用指南](docs/team-guide.md)
 - [验收候选包](docs/portable-beta.md) · [发布前测试清单](docs/release-checklist.md)
-- [当前传输规范](openspec/changes/explicit-transport-mode/) · [项目进度](PROGRESS.md)
+- [当前传输规范](openspec/changes/explicit-transport-mode/) · [受信路由规范](openspec/changes/restore-signed-lan-routing/) · [项目进度](PROGRESS.md)
 
 ## 仓库结构
 

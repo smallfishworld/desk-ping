@@ -15,6 +15,8 @@ export const ADMIN_JS = String.raw`
   let historyQuery = '';
   let historyRenderKey = '';
   let historyUpdated = '';
+  let routingVersion = 0;
+  let routingRenderKey = '';
 
   function status(id, text, tone = 'info') {
     const el = byId(id);
@@ -98,6 +100,20 @@ export const ADMIN_JS = String.raw`
     if (timer !== null) { clearInterval(timer); timer = null; }
     if (events !== null) { events.close(); events = null; }
     logsPaused = false;
+    routingVersion++;
+    routingRenderKey = '';
+    byId('routingTrust').value = '';
+    byId('routingForm').reset();
+    byId('routingDetails').open = false;
+    byId('routingControls').hidden = true;
+    byId('routingTargets').hidden = false;
+    byId('routingScopeHint').hidden = false;
+    byId('routingUid').removeAttribute('aria-invalid');
+    byId('routingState').textContent = '展开后读取受信路由状态。';
+    const routingDialog = byId('routingConfirm');
+    if (routingDialog.open) routingDialog.close('cancel');
+    for (const id of ['routingLatest','routingReports','routingMsg','routingCopyMsg']) byId(id).textContent = '';
+
     historySequence++;
     historyRequest?.abort();
     historyRequest = null;
@@ -365,6 +381,135 @@ export const ADMIN_JS = String.raw`
     } catch (e) { if (appActive) status('setMsg', e.message, 'err'); }
   }
 
+
+  const routingResultNames = {
+    sent:'尝试投递', applied:'已切换', already_applied:'已切换过',
+    unavailable:'目标不可用，保留原地址', save_failed:'未能保存，保留原地址',
+    expired:'计划已过期'
+  };
+
+  async function loadRouting(manual = false) {
+    if (!appActive || !byId('routingDetails').open) return;
+    const session = token;
+    const turn = ++routingVersion;
+    try {
+      const state = await api('routing', { token: session });
+      if (!appActive || token !== session || turn !== routingVersion) return;
+      const enabled = state.enabled === true;
+      byId('routingControls').hidden = !enabled;
+      byId('routingState').textContent = !enabled
+        ? '未启用受信路由。手动配置的客户端可以正常收发。需要启用时，请按部署说明配置网关。'
+        : ('本机 ' + state.advertiseHost + ':' + state.port + ' · ' +
+           (state.discoveryPort ? '同子网 UDP ' + state.discoveryPort : '广播已关闭') +
+           ' · 已登记在线 ' + state.eligible + ' 台');
+      if (!enabled) return;
+      const trust = byId('routingTrust');
+      if (trust.value !== state.trustCode) trust.value = state.trustCode || '';
+      const latest = state.latest;
+      byId('routingLatest').textContent = latest
+        ? '最近计划 #' + latest.sequence + ' · ' + latest.host + ':' + latest.port +
+          ' · ' + routingScope(latest) + ' · 有效至 ' + datetime(latest.expiresAt)
+        : '目前没有有效的迁移计划。';
+      const rows = (Array.isArray(state.reports) ? state.reports.slice(0, 100) : []).map(report => [
+        datetime(report.at), report.sequence, report.username, report.machine,
+        Object.hasOwn(routingResultNames, report.status) ? routingResultNames[report.status] : '未知反馈'
+      ]);
+      const render = JSON.stringify(rows);
+      if (render !== routingRenderKey) {
+        table('routingReports', ['时间','迁移序号','账号','设备','客户端结果'], rows, '还没有迁移反馈。');
+        routingRenderKey = render;
+      }
+      if (manual) status('routingMsg', '迁移状态已刷新。', 'ok');
+    } catch (error) {
+      if (!appActive || token !== session || turn !== routingVersion) return;
+      byId('routingState').textContent = '未能读取最新状态：' + error.message;
+    }
+  }
+
+  function routingScope(route) {
+    return route.targetUid || route.targetMachine
+      ? [route.targetUid && ('用户 ' + route.targetUid), route.targetMachine && ('设备 ' + route.targetMachine)].filter(Boolean).join('，')
+      : '全部已登记客户端';
+  }
+
+  function confirmRouting(message) {
+    const dialog = byId('routingConfirm');
+    if (typeof dialog.showModal !== 'function') return Promise.resolve(window.confirm(message));
+    byId('routingConfirmText').textContent = message;
+    dialog.returnValue = '';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => {
+        const accepted = dialog.returnValue === 'confirm';
+        dialog.returnValue = '';
+        resolve(accepted);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  async function submitRouting(ev) {
+    ev.preventDefault();
+    const form = byId('routingForm');
+    if (!appActive || byId('routingControls').hidden || form.dataset.busy === 'true') return;
+    const source = new FormData(form);
+    const host = String(source.get('host')).trim();
+    const port = Number(source.get('port'));
+    const all = source.get('scope') === 'all';
+    const targetUid = all ? '' : String(source.get('targetUid')).trim();
+    const targetMachine = all ? '' : String(source.get('targetMachine')).trim();
+    if (!all && !targetUid && !targetMachine) {
+      byId('routingUid').setAttribute('aria-invalid', 'true');
+      status('routingMsg', '指定范围需填写 Windows 用户名或机器名。', 'err');
+      byId('routingUid').focus();
+      return;
+    }
+    const session = token;
+    const current = () => appActive && token === session;
+    const button = byId('routingPreflight');
+    form.dataset.busy = 'true';
+    button.setAttribute('aria-disabled','true');
+    try {
+      status('routingMsg', '正在验证目标网关的签名身份…');
+      await api('routing/preflight', { method:'POST', token:session, body:{host,port} });
+      if (!current()) return;
+      const description = '目标 ' + host + ':' + port + ' 已通过预检。下发范围：' +
+        routingScope({targetUid,targetMachine}) + '。确认后，在线匹配客户端将尝试切换。';
+      if (!await confirmRouting(description)) {
+        if (current()) status('routingMsg', '已取消，未下发。');
+        return;
+      }
+      if (!current()) return;
+      status('routingMsg', '正在签发并尝试投递…');
+      const result = await api('migrate', {
+        method:'POST',token:session,body:{host,port,targetUid,targetMachine,confirmAll:all}
+      });
+      if (!current()) return;
+      status('routingMsg', '迁移 #' + result.sequence + ' 已签发，已尝试投递 ' + result.eligible +
+        ' 台。请查看客户端反馈并在目标网关验证实际通知。', 'ok');
+      loadRouting();
+    } catch (error) {
+      if (current()) status('routingMsg', error.message, 'err');
+    } finally {
+      form.dataset.busy = 'false';
+      button.removeAttribute('aria-disabled');
+    }
+  }
+
+  async function copyRoutingTrust() {
+    const field = byId('routingTrust');
+    if (!field.value) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(field.value);
+        status('routingCopyMsg','已复制公开信任码。','ok');
+        return;
+      }
+    } catch (_) { /* HTTP or browser policy denied clipboard access. */ }
+    field.focus();
+    field.select();
+    status('routingCopyMsg','信任码已选中。请按 Ctrl+C（Mac：⌘C）或使用系统的复制菜单。');
+  }
+
   function startLogs() {
     const view = byId('logView');
     byId('logState').textContent = '连接中';
@@ -393,7 +538,7 @@ export const ADMIN_JS = String.raw`
     let ticks = 0;
     timer = setInterval(() => {
       refresh();
-      if (++ticks % 3 === 0 && !document.hidden) history();
+      if (++ticks % 3 === 0 && !document.hidden) { history(); loadRouting(); }
     }, 5000);
   }
 
@@ -425,6 +570,23 @@ export const ADMIN_JS = String.raw`
   }
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
+
+  byId('routingDetails').addEventListener('toggle', () => {
+    if (byId('routingDetails').open) loadRouting();
+  });
+  byId('routingRefresh').addEventListener('click', () => loadRouting(true));
+  byId('routingCopy').addEventListener('click', copyRoutingTrust);
+  byId('routingForm').addEventListener('submit', submitRouting);
+  byId('routingForm').addEventListener('change', event => {
+    if (event.target.name !== 'scope') return;
+    const all = event.target.value === 'all';
+    byId('routingTargets').hidden = all;
+    byId('routingScopeHint').hidden = all;
+    byId('routingUid').removeAttribute('aria-invalid');
+  });
+  for (const id of ['routingUid','routingMachine']) {
+    byId(id).addEventListener('input', () => byId('routingUid').removeAttribute('aria-invalid'));
+  }
   byId('logout').addEventListener('click', signOut);
   byId('authLogout').addEventListener('click', signOut);
   byId('historyForm').addEventListener('submit', ev => { ev.preventDefault(); return applyHistoryFilters(); });

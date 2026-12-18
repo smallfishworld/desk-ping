@@ -29,6 +29,7 @@ type config struct {
 	Duration  int    `json:"durationSec"`
 	Sound     bool   `json:"sound"`
 	AllowHTTP bool   `json:"allowHttpLan,omitempty"`
+	TrustCode string `json:"-"`
 }
 
 type settings struct {
@@ -37,7 +38,7 @@ type settings struct {
 }
 
 func (c config) valid() bool {
-	p := provision.Parameters{Host: c.Host, Port: c.Port, Duration: c.Duration, Sound: c.Sound}
+	p := provision.Parameters{Host: c.Host, Port: c.Port, Duration: c.Duration, Sound: c.Sound, TrustCode: c.TrustCode}
 	if _, err := p.Validate(); err != nil {
 		return false
 	}
@@ -50,7 +51,7 @@ func (c config) wsURL() string {
 }
 
 func configFromProvision(p provision.Parameters) config {
-	return config{Host: p.Host, Port: p.Port, Duration: p.Duration, Sound: p.Sound, AllowHTTP: true}
+	return config{Host: p.Host, Port: p.Port, Duration: p.Duration, Sound: p.Sound, AllowHTTP: true, TrustCode: p.TrustCode}
 }
 
 func strictJSON(raw []byte, to any) error {

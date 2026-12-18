@@ -7,22 +7,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"deskping/nativeagent/internal/provision"
 )
 
 func fixture(signed bool, duplicate bool) []byte {
+	return fixtureFor("x64", signed, duplicate)
+}
+
+func fixtureFor(arch string, signed bool, duplicate bool) []byte {
 	data := make([]byte, 512)
 	copy(data, "MZ")
 	binary.LittleEndian.PutUint32(data[60:], 128)
 	copy(data[128:], "PE\x00\x00")
-	binary.LittleEndian.PutUint16(data[132:], 0x8664)
-	binary.LittleEndian.PutUint16(data[148:], 240)
-	binary.LittleEndian.PutUint16(data[152:], 0x20b)
-	binary.LittleEndian.PutUint32(data[260:], 16)
+	machine, size, magic, directory := uint16(0x8664), uint16(240), uint16(0x20b), 264
+	if arch == "x86" {
+		machine, size, magic, directory = 0x014c, 224, 0x010b, 248
+	}
+	binary.LittleEndian.PutUint16(data[132:], machine)
+	binary.LittleEndian.PutUint16(data[148:], size)
+	binary.LittleEndian.PutUint16(data[152:], magic)
+	binary.LittleEndian.PutUint32(data[directory-4:], 16)
 	if signed {
-		binary.LittleEndian.PutUint64(data[296:], 1)
+		binary.LittleEndian.PutUint64(data[directory+32:], 1)
 	}
 	data = append(data, []byte(provision.DefaultSlot)...)
 	if duplicate {
@@ -115,5 +124,45 @@ func TestPreserveFiles(t *testing.T) {
 	inputAfter, err := os.ReadFile(input)
 	if err != nil || !bytes.Equal(data, inputAfter) {
 		t.Fatal("modified template")
+	}
+}
+
+func TestKnownTemplateTrustEnrollmentBothArchitectures(t *testing.T) {
+	oldX86, oldX64 := compatibleX86, compatibleX64
+	defer func() { compatibleX86, compatibleX64 = oldX86, oldX64 }()
+	for _, arch := range []string{"x86", "x64"} {
+		t.Run(arch, func(t *testing.T) {
+			template := fixtureFor(arch, false, false)
+			hash := fmt.Sprintf("%x", sha256.Sum256(template))
+			compatibleX86, compatibleX64 = "", ""
+			if arch == "x86" {
+				compatibleX86 = hash
+			} else {
+				compatibleX64 = hash
+			}
+			start := bytes.Index(template, []byte(provision.DefaultSlot))
+			end := start + len(provision.DefaultSlot)
+			for _, params := range []provision.Parameters{
+				parameters(),
+				{Host: "gateway.internal", Port: 8443, Duration: 8, TrustCode: "DP1." + strings.Repeat("A", 43) + ".0"},
+				{Port: 8443, Duration: 8, TrustCode: "DP1." + strings.Repeat("A", 43) + ".49321"},
+			} {
+				got, err := patchTemplate(template, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got[:start], template[:start]) || !bytes.Equal(got[end:], template[end:]) {
+					t.Fatal("code changed outside the v3 configuration slot")
+				}
+				if decoded, present, err := provision.Decode(string(got[start:end])); err != nil || !present || decoded != params {
+					t.Fatalf("unexpected embedded parameters %v, %t, %v", decoded, present, err)
+				}
+			}
+			bad := parameters()
+			bad.TrustCode = "DP1." + strings.Repeat("A", 43) + ".00"
+			if _, err := patchTemplate(template, bad); err == nil {
+				t.Fatal("malformed DP1 code produced an executable")
+			}
+		})
 	}
 }

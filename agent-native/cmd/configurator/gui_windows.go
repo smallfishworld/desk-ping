@@ -77,12 +77,12 @@ type openFilename struct {
 	ReservedWord, FlagsEx              uint32
 }
 type form struct {
-	root, instance                             uintptr
-	input, output, host, port, duration, sound uintptr
-	dpi                                        int
-	localList, localApply, localHint           uintptr
-	localSnapshot                              localSnapshot
-	localChoices                               []endpointChoice
+	root, instance                                        uintptr
+	input, output, host, port, trustCode, duration, sound uintptr
+	dpi                                                   int
+	localList, localApply, localHint                      uintptr
+	localSnapshot                                         localSnapshot
+	localChoices                                          []endpointChoice
 }
 
 var ui form
@@ -114,7 +114,7 @@ func showGUI() {
 		return
 	}
 	ui.root = win(user, "CreateWindowExW", 0, text(className), text("DeskPing 客户端配置工具"), 0x00CA0000,
-		uintptr(0x80000000), 0, ui.px(690), ui.px(405), 0, 0, ui.instance, 0)
+		uintptr(0x80000000), 0, ui.px(690), ui.px(471), 0, 0, ui.instance, 0)
 	if ui.root == 0 {
 		return
 	}
@@ -165,11 +165,14 @@ func (f *form) makeControls() {
 	f.localHint = f.control("Static", "仅在网关也运行在这台电脑时使用；请选择其他客户端能访问的地址。", 135, 194, 515, 34, 0, 0)
 	win(user, "EnableWindow", f.localList, 0)
 	win(user, "EnableWindow", f.localApply, 0)
-	f.label("显示时长（秒）", 20, 240, 111, 24)
-	f.duration = f.edit("8", 135, 234, 84)
-	f.sound = f.button("通知提示音", 235, 234, 130, 3, 0)
-	f.label("局域网 HTTP / WS 不加密。工具只生成一个新文件，不修改通用模板。", 20, 283, 630, 24)
-	f.button("生成预配置 EXE", 467, 322, 184, 1, generateOutput)
+	f.label("信任码（可选）", 20, 239, 111, 24)
+	f.trustCode = f.edit("", 135, 234, 515)
+	f.label("从可信渠道核对并粘贴网关 DP1 信任码；启用发现时，网关主机可留空。", 135, 265, 515, 36)
+	f.label("显示时长（秒）", 20, 306, 111, 24)
+	f.duration = f.edit("8", 135, 300, 84)
+	f.sound = f.button("通知提示音", 235, 300, 130, 3, 0)
+	f.label("局域网 HTTP / WS 不加密。工具只生成一个新文件，不修改通用模板。", 20, 349, 630, 24)
+	f.button("生成预配置 EXE", 467, 388, 184, 1, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
 		if _, err := os.Stat(source); err == nil {
@@ -274,7 +277,7 @@ func (f *form) fillLocalSelection() {
 	}
 }
 
-func (f *form) run() {
+func (f *form) parameters() provision.Parameters {
 	port, err := strconv.Atoi(strings.TrimSpace(get(f.port)))
 	if err != nil {
 		port = 0
@@ -283,8 +286,15 @@ func (f *form) run() {
 	if err != nil {
 		duration = 0
 	}
+	return provision.Parameters{
+		Host: get(f.host), Port: port, Duration: duration, Sound: checked(f.sound),
+		TrustCode: strings.TrimSpace(get(f.trustCode)),
+	}
+}
+
+func (f *form) run() {
 	target := get(f.output)
-	params := provision.Parameters{Host: get(f.host), Port: port, Duration: duration, Sound: checked(f.sound)}
+	params := f.parameters()
 	if _, err := params.Validate(); err != nil {
 		win(user, "MessageBoxW", f.root, text(err.Error()), text("请检查配置"), 0x10)
 		return
