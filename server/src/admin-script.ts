@@ -218,7 +218,16 @@ export const ADMIN_JS = String.raw`
     rows.forEach(values => {
       const row = document.createElement('tr');
       values.forEach(value => {
-        const cell = document.createElement('td'); cell.textContent = value == null ? '—' : String(value); row.appendChild(cell);
+        const cell = document.createElement('td');
+        if (value && typeof value === 'object' && typeof value.label === 'string') {
+          const badge = document.createElement('span');
+          badge.className = 'table-badge ' + (['good','waiting','quiet'].includes(value.tone) ? value.tone : 'quiet');
+          badge.textContent = value.label;
+          cell.appendChild(badge);
+        } else {
+          cell.textContent = value == null ? '—' : String(value);
+        }
+        row.appendChild(cell);
       });
       body.appendChild(row);
     });
@@ -237,7 +246,7 @@ export const ADMIN_JS = String.raw`
       byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP · 开发模式';
       byId('ver').hidden = false;
       table('agents', ['账号','设备','IP','平台','版本','通知设置','连接时间'], overview.agents.map(a => [
-        a.username,a.machine,a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? '已应用' : '等待确认') : '本地',datetime(a.connectedAt)
+        a.username,a.machine,a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'},datetime(a.connectedAt)
       ]), '暂无在线客户端。');
       table('queue', ['账号','待投递','最早一条'], overview.queue.map(q => [q.receiver,q.count,datetime(q.oldest)]), '暂无等待投递的通知。');
       table('audit', ['时间','事件','详情'], overview.audit.map(a => [datetime(a.ts),a.event,a.detail]), '暂无审计日志。');
@@ -262,7 +271,7 @@ export const ADMIN_JS = String.raw`
       if (!appActive) return;
       const names = new Map([['delivered','已送达'],['queued','排队中'],['expired','已过期'],['suppressed','已抑制']]);
       table('history', ['时间','收件账号','来源','标题','级别','状态','送达时间'], result.history.map(h => [
-        datetime(h.createdAt),h.receiver,h.app,h.title,h.level,names.get(h.status) || h.status,datetime(h.deliveredAt)
+        datetime(h.createdAt),h.receiver,h.app,h.title,h.level,{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},datetime(h.deliveredAt)
       ]), '没有匹配的推送记录。');
       status('historyMsg', '');
     } catch (e) { if (appActive) status('historyMsg', e.message, 'err'); }
