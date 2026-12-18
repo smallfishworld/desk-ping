@@ -95,7 +95,7 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .refresh-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}
 .refresh-tools button{min-height:30px;padding:3px 8px;font-size:.79rem}
 .freshness{font-size:.75rem;color:var(--muted)}
-.history-filter{margin-top:4px;font-size:.83rem}
+.history-filter{flex-basis:100%;margin-top:2px;font-size:.83rem}
 .history-filter summary{width:fit-content;min-height:24px;padding:2px 0}
 .history-filter .row{padding-top:6px}
 .fold{margin-top:8px;border-top:1px solid var(--line);padding-top:7px}
@@ -150,6 +150,10 @@ tbody tr:last-child td{border-bottom:0}
   .monitor>.panel>:not(.table-scroll){flex:0 0 auto}
   .monitor .table-scroll{flex:1 1 0;min-block-size:0;max-block-size:none}
   .monitor .card-head{min-block-size:30px}
+  .history-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+  .history-head .history-filter{margin-top:0}
+  .history-head .history-filter[open]{grid-column:1/-1}
+  .history-head .history-filter summary{padding:4px 0;white-space:nowrap}
   .task-pair{gap:var(--desktop-gap);align-items:stretch}
   .task-pair>.panel{padding:9px 11px}
   .task-pair .table-scroll{max-block-size:94px}
@@ -157,6 +161,11 @@ tbody tr:last-child td{border-bottom:0}
   .task-pair .row label:not(.check){flex-basis:88px}
   .task-pair .row label.grow:not(.check){flex-basis:130px}
   .settings-grid{margin-top:var(--desktop-gap)}
+}
+@media(min-width:1600px){
+  .task-pair{grid-template-columns:minmax(0,1000px) minmax(0,1fr)}
+  .task-pair>.panel{grid-column:auto}
+  .settings-grid .row{max-inline-size:900px}
 }
 @media(pointer:coarse){
   .refresh-tools button,.section-actions button,.bar-actions button,.auth-exit{min-height:44px}
@@ -239,21 +248,21 @@ tbody tr:last-child td{border-bottom:0}
         <div id="agents" class="table-scroll" tabindex="0" role="region" aria-labelledby="agentsTitle"></div>
       </section>
       <section class="panel" id="historyCard">
-        <div class="card-head">
+        <div class="card-head history-head">
           <h2 id="historyTitle">最近投递</h2>
           <div class="refresh-tools">
             <small id="historyFreshness" class="freshness">尚未更新</small>
             <button id="historyRefresh" class="secondary" type="button" aria-label="刷新投递记录">刷新</button>
           </div>
+          <details id="historyFilters" class="history-filter">
+            <summary>筛选记录</summary>
+            <form id="historyForm" class="row">
+            <label for="hUser">收件账号<input id="hUser" placeholder="留空查全部"></label>
+            <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
+            <button class="secondary" type="submit">查询</button>
+          </form>
+          </details>
         </div>
-        <details id="historyFilters" class="history-filter">
-          <summary>筛选记录</summary>
-          <form id="historyForm" class="row">
-          <label for="hUser">收件账号<input id="hUser" placeholder="留空查全部"></label>
-          <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
-          <button class="secondary" type="submit">查询</button>
-        </form>
-        </details>
         <p id="historyMsg" class="msg" role="status"></p>
         <div id="history" class="table-scroll" tabindex="0" role="region" aria-labelledby="historyTitle"></div>
       </section>
