@@ -339,11 +339,11 @@ export const ADMIN_JS = String.raw`
       const names = new Map([['delivered','已送达'],['queued','待投递'],['expired','已过期'],['suppressed','已抑制']]);
       const keys = result.history.map(h => String(h.id || ''));
       const rows = result.history.map(h => [
-        datetime(h.createdAt),h.title,h.receiver,{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},h.app,h.level,datetime(h.deliveredAt)
+        datetime(h.createdAt),{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},h.title,h.receiver,h.app,h.level,datetime(h.deliveredAt)
       ]);
       const renderKey = JSON.stringify([keys, rows]);
       if (renderKey !== historyRenderKey) {
-        table('history', ['时间','通知','收件账号','状态','来源','级别','送达时间'], rows, '没有匹配的投递记录。', keys);
+        table('history', ['时间','状态','通知','收件账号','来源','级别','送达时间'], rows, '没有匹配的投递记录。', keys);
         historyRenderKey = renderKey;
       }
       historyUpdated = new Date().toLocaleTimeString('zh-CN', { hour12: false });

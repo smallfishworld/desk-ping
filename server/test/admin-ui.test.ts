@@ -202,6 +202,7 @@ test('delivery history uses committed filters, ignores late requests, and retain
   pending[2].reply(historyRows('Newest filtered data'));
   await b;
   const table = el('history').children[0];
+  assert.deepEqual(table.children[0].children[0].children.slice(0, 3).map(cell => cell.textContent), ['时间', '状态', '通知']);
   const freshness = el('historyFreshness').textContent;
   assert.match(freshness, /更新于/);
   pending[1].reply(Response.json({ error: 'late failure must not affect UI' }, { status: 401 }));
