@@ -7,6 +7,7 @@ param(
     [ValidateRange(0, 65535)][int]$DiscoveryPort = 49321,
     [switch]$Sound,
     [switch]$AllowManagedNotifications,
+    [ValidateSet("AnyCPU", "x86", "x64")][string]$Architecture = "AnyCPU",
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\deskping-agent'),
     [switch]$Force
 )
@@ -42,7 +43,7 @@ try {
     } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($defaults, $json, (New-Object System.Text.UTF8Encoding($false)))
     $project = Join-Path $PSScriptRoot '..\agent\DeskPingAgent.csproj'
-    & dotnet build $project -c Release --no-incremental -o $built "-p:DeskPingGatewayDefaults=$defaults"
+    & dotnet build $project -c Release --no-incremental -o $built "-p:DeskPingGatewayDefaults=$defaults" "-p:PlatformTarget=$Architecture"
     if ($LASTEXITCODE -ne 0) { throw "DeskPing agent build failed ($LASTEXITCODE)." }
     $null = [IO.Directory]::CreateDirectory($destination)
     Copy-Item -LiteralPath (Join-Path $built 'DeskPing.exe') -Destination $output -Force:$Force

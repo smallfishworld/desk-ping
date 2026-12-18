@@ -1,0 +1,90 @@
+name: portable-candidate
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'agent/**'
+      - 'deploy/portable/**'
+      - 'docs/portable-beta.md'
+      - 'tools/**'
+      - '.github/workflows/portable-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86
+          - os: windows-latest
+            platform: windows-x64
+          - os: ubuntu-latest
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Compile locked gateway
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Generate portable archive
+        run: python tools/package-portable.py gateway ${{ matrix.platform }} --output dist/portable
+      - name: Test the extracted gateway Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = (Get-ChildItem dist/portable/*.zip).FullName
+          python tools/smoke-portable.py $archive
+      - name: Test the extracted gateway Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python tools/smoke-portable.py dist/portable/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-candidate-gateway-${{ matrix.platform }}
+          path: dist/portable/*
+          if-no-files-found: error
+          compression-level: 0
+
+  agent:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build exact architecture net48 candidate
+        run: |
+          dotnet build agent/DeskPingAgent.csproj -c Release -p:PlatformTarget=${{ matrix.arch }} -o dist/agent
+          dotnet run --project agent-tests/DeskPingAgentTests.csproj -c Release -p:PlatformTarget=${{ matrix.arch }}
+      - name: Package current Agent (requires system Framework 4.8)
+        run: python tools/package-portable.py agent windows-${{ matrix.arch }} --exe dist/agent/DeskPing.exe --output dist/portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-candidate-agent-net48-windows-${{ matrix.arch }}
+          path: dist/portable/*
+          if-no-files-found: error
+          compression-level: 0
