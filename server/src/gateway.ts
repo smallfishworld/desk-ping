@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  isLoopback, isPrivateLanAddress, isRoutingIPv4, routingSocketIPv4,
+  isLoopback, isPrivateLanAddress, isRoutingIPv4, routingAddressAllowed, routingInterfaces, routingSocketIPv4,
   validateLanBinding, validateRoutingBinding, type GatewayConfig,
 } from './config';
 import {
@@ -68,16 +68,29 @@ export class Gateway {
   private stopDiscovery?: () => void;
   private readonly routingAbort = new AbortController();
   private routingPending = false;
+  private changingDiscovery = false;
+  private discoveryError = '';
+  private preferredPort = 38443;
 
-  get routingTrustCode(): string | null { return this.routing?.trustCode ?? null; }
+  get routingTrustCode(): string | null { return this.routing ? ['DP1', this.routing.fingerprint, this.stopDiscovery ? this.cfg.routing?.discoveryPort : 0].join('.') : null; }
 
   constructor(cfg: GatewayConfig) {
     validateLanBinding(cfg);
     validateRoutingBinding(cfg);
+    cfg = { ...cfg, routing: cfg.routing ? { ...cfg.routing } : undefined };
+    if (!cfg.routing && !isLoopback(cfg.host)) cfg.routing = { discoveryPort: 38443 };
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
     if (cfg.routing) {
       try {
+        const saved = this.store.getSetting('discovery.v1');
+        if (saved) {
+          const { enabled, port, host } = JSON.parse(saved);
+          if (typeof enabled !== 'boolean' || !isRoutingPort(port) || (host !== null && !isRoutingIPv4(host)))
+            throw new Error('无效的发现配置');
+          this.preferredPort = port;
+          cfg.routing = { discoveryPort: enabled ? port : 0, advertiseHost: host ?? undefined };
+        } else this.preferredPort = cfg.routing.discoveryPort || 38443;
         const fingerprint = this.store.getSetting('routingIdentity');
         this.routing = new RoutingIdentity(cfg.dataDir, cfg.routing.discoveryPort, fingerprint);
         if (!fingerprint) this.store.setSetting('routingIdentity', this.routing.fingerprint);
@@ -113,10 +126,10 @@ export class Gateway {
     this.routingPort = port;
     if (this.routing && this.cfg.routing?.discoveryPort) {
       try {
-        this.stopDiscovery = await startRoutingDiscovery(this.cfg.routing, port, this.routing, (msg) => this.logger.warn(msg));
+        this.stopDiscovery = await startRoutingDiscovery(this.cfg, port, this.routing, (msg) => this.logger.warn(msg));
       } catch (err) {
-        await this.stop();
-        throw err;
+        this.discoveryError = (err as Error).message;
+        this.logger.warn(this.discoveryError);
       }
     }
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
@@ -161,11 +174,59 @@ export class Gateway {
     return n;
   }
 
+  private async configureDiscovery(req: http.IncomingMessage, res: http.ServerResponse, body: string): Promise<void> {
+    const routing = this.cfg.routing;
+    if (!this.routing || !routing) return json(res, 409, { error:'仅本机监听时无法开启局域网发现' });
+    if (this.changingDiscovery || this.routingPending || this.stopping)
+      return json(res, 409, { error:'正在更新路由，请稍后重试' });
+    let input: unknown;
+    try { input = JSON.parse(body); } catch { return json(res, 400, { error:'配置格式错误' }); }
+    if (!isRecord(input) || typeof input.enabled !== 'boolean' || !isRoutingPort(input.port) ||
+        (input.host !== null && !isRoutingIPv4(input.host)) ||
+        Object.keys(input).some(k => !['enabled','port','host'].includes(k)))
+      return json(res, 400, { error:'请检查开关、UDP 端口和网卡地址' });
+    const {enabled, port, host} = input;
+    const next = { discoveryPort: enabled ? port : 0, advertiseHost: host ?? undefined };
+    try { validateRoutingBinding({ ...this.cfg, routing: next }); }
+    catch (err) { return json(res, 400, { error: (err as Error).message }); }
+    this.changingDiscovery = true;
+    const reuse = enabled && this.stopDiscovery && port === routing.discoveryPort;
+    let candidate: (() => void) | undefined;
+    try {
+      if (enabled && !reuse) {
+        candidate = await startRoutingDiscovery({ ...this.cfg, routing: next }, this.routingPort,
+          this.routing, msg => this.logger.warn(msg));
+      }
+      if (this.stopping || !this.checkAdmin(req, res)) return;
+      this.store.setSetting('discovery.v1', JSON.stringify({enabled, port, host}));
+      if (!reuse) {
+        this.stopDiscovery?.();
+        this.stopDiscovery = candidate;
+        candidate = undefined;
+        this.cfg.routing = next;
+      } else Object.assign(routing, next);
+      this.preferredPort = port;
+      this.discoveryError = '';
+      this.logger.info('自动发现已更新，UDP ' + next.discoveryPort + '，网卡 ' + (host ?? '自动'));
+      console.info('签名路由公开信任码（请通过可信渠道核对）: ' + this.routingTrustCode);
+      json(res, 200, this.routingStatus());
+    } catch {
+      json(res, 409, { error:'无法应用设置，请检查端口占用和存储权限。原配置保留。' });
+    } finally {
+      candidate?.();
+      this.changingDiscovery = false;
+    }
+  }
+
   private routingStatus(): unknown {
     const plans = this.routing ? this.store.activeRoutingPlans().map(publicRoutingPlan) : [];
     return {
+      discoveryEnabled: !!this.cfg.routing?.discoveryPort, listening: !!this.stopDiscovery,
+      configuredPort: this.preferredPort, discoveryError: this.discoveryError,
+      interfaces: routingInterfaces({ ...this.cfg, routing: { discoveryPort: 0 } }).map(n => n.address),
       enabled: this.routing !== null, trustCode: this.routingTrustCode,
       advertiseHost: this.cfg.routing?.advertiseHost ?? null,
+      addresses: [...new Set(routingInterfaces(this.cfg).map(nic => nic.address))],
       port: this.routingPort, discoveryPort: this.cfg.routing?.discoveryPort ?? 0,
       eligible: this.routing ? [...this.agents.values()].flatMap(set => [...set])
         .filter(agent => agent.routingSent && normalizeRoutingLabel(agent.username) && normalizeRoutingLabel(agent.machine) !== null).length : 0,
@@ -177,7 +238,7 @@ export class Gateway {
     const identity = this.routing;
     const routing = this.cfg.routing;
     if (!identity || !routing) return json(res, 403, {
-      error: '未启用签名路由；请配置 routing，或使用配置工具重新生成客户端。',
+      error: '仅本机监听时不支持签名路由。',
     });
     res.setHeader('cache-control', 'no-store');
     readBody(req, (err, body) => {
@@ -192,7 +253,7 @@ export class Gateway {
         return json(res, 400, { error: '目标必须是一个私网 IPv4 地址和有效端口' });
       }
       const { host, port } = input;
-      if (host === routing.advertiseHost && port === this.routingPort)
+      if (port === this.routingPort && routingInterfaces(this.cfg).some(nic => nic.address === host))
         return json(res, 400, { error: '目标已经是当前网关地址，无需迁移' });
       const targetUid = normalizeRoutingLabel(input.targetUid === undefined ? '' : input.targetUid);
       const targetMachine = normalizeRoutingLabel(input.targetMachine === undefined ? '' : input.targetMachine);
@@ -202,7 +263,7 @@ export class Gateway {
           ((targetUid || targetMachine) && input.confirmAll === true))) {
         return json(res, 400, { error: '填写要灰度的用户名或机器名，或显式确认全量；请勿同时使用两种范围' });
       }
-      if (this.routingPending) return json(res, 409, { error: '正在验证另一个目标，请稍后重试' });
+      if (this.routingPending || this.changingDiscovery) return json(res, 409, { error: '正在验证另一个目标，请稍后重试' });
       this.routingPending = true;
       void (async () => {
         const verified = await preflightRouting(identity, host, port, this.routingAbort.signal);
@@ -266,6 +327,14 @@ export class Gateway {
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/discovery') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, {error: err.message});
+        if (this.checkAdmin(req, res)) void this.configureDiscovery(req, res, body);
+      });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/routing') {
       if (!this.checkAdmin(req, res)) return;
@@ -412,7 +481,7 @@ export class Gateway {
       if (!this.checkAdmin(req, res)) return;
       res.setHeader('cache-control', 'no-store');
       const settings = () => ({ ...this.management.policy, activeHeartbeatSec: this.cfg.heartbeatSec,
-        host: this.cfg.host, port: this.routingPort, discoveryPort: this.cfg.routing?.discoveryPort ?? 0,
+        host: this.cfg.host, port: this.routingPort, discoveryPort: this.stopDiscovery ? this.preferredPort : 0,
         apps: this.management.list() });
       if (req.method === 'GET') return json(res, 200, apps ? { apps: this.management.list() } : settings());
       if (req.method !== 'POST') return json(res, 405, { error: 'method' });
@@ -604,8 +673,8 @@ export class Gateway {
           return;
         }
         if (msg.type === 'routing_verify') {
-          const host = this.cfg.routing?.advertiseHost;
-          if (!this.routing || !host || routingVerified || host !== routingSocketIPv4(req.socket.localAddress) ||
+          const host = routingSocketIPv4(req.socket.localAddress);
+          if (!this.routing || !routingAddressAllowed(this.cfg, host) || routingVerified ||
               !isRoutingNonce(msg.nonce)) {
             ws.close(4002, 'routing verification not available');
             return;

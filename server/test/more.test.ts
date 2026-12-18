@@ -392,7 +392,7 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     assert.equal((await get('/api/v1/admin/overview', auth)).status,200);
     assert.equal((await get('/api/v1/admin/notification-policy', auth)).status,404);
     assert.equal((await post('/api/v1/admin/notification-policy', { durationSec:4, sound:true }, auth)).status,404);
-    assert.equal((await post('/api/v1/admin/migrate', { host:'other', port:8443 }, auth)).status,403);
+    assert.equal((await post('/api/v1/admin/migrate', { host:'other', port:8443 }, auth)).status,400);
 
     const report = 'http://192.168.1.42:3000/reports/fixture';
     const send = await post('/api/v1/notify', { items: [

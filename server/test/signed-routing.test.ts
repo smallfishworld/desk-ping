@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
-import { copyFileSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { BlockList } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
-import { isRoutingIPv4, type GatewayConfig } from '../src/config';
+import { isRoutingIPv4, loadConfig, type GatewayConfig } from '../src/config';
 import { Gateway } from '../src/gateway';
 import type { RoutingMigration } from '../src/protocol';
-import { RoutingIdentity, MIGRATION_TTL_MS } from '../src/signed-routing';
+import { RoutingIdentity, MIGRATION_TTL_MS, selectDiscoveryInterfaces } from '../src/signed-routing';
 import { Store } from '../src/store';
 
 const keyFile = 'routing-ed25519.pem';
@@ -80,6 +81,51 @@ function routingCfg(host: string, dir: string, discoveryPort = 0): GatewayConfig
   };
 }
 
+function automaticCfg(dir: string, discoveryPort: number): GatewayConfig {
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ dataDir: dir, adminKey, routing: { discoveryPort } }));
+  const loaded = loadConfig(file);
+  assert.equal(loaded.host, '0.0.0.0');
+  assert.equal(loaded.routing?.advertiseHost, undefined);
+  return { ...loaded, port: 0 };
+}
+
+test('routing settings default to automatic discovery and reject invalid explicit IPv4 or discovery ports', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-ping-automatic-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'config.json');
+  assert.equal(automaticCfg(dir, 0).routing?.discoveryPort, 0);
+  writeFileSync(file, '{}');
+  assert.deepEqual(loadConfig(file).routing, { discoveryPort: 38443 });
+  writeFileSync(file, JSON.stringify({host:'127.0.0.1'}));
+  assert.equal(loadConfig(file).routing, undefined);
+  for (const routing of [
+    { advertiseHost: '127.0.0.1', discoveryPort: 1234 },
+    { advertiseHost: '1.2.3.4', discoveryPort: 1234 },
+    { advertiseHost: null, discoveryPort: 1234 }, { discoveryPort: -1 }, {},
+  ]) {
+    writeFileSync(file, JSON.stringify({ routing }));
+    assert.throws(() => loadConfig(file), /routing/);
+  }
+});
+
+test('automatic discovery limits replies to matching private subnets and prefers the most specific', () => {
+  const sender = (host: string, prefix: number) => {
+    const subnet = new BlockList();
+    subnet.addSubnet(host, prefix, 'ipv4');
+    return { host, prefix, subnet };
+  };
+  const matching = [
+    sender('192.168.22.15',16), sender('10.1.2.4',24), sender('192.168.22.21',24),
+    sender('192.168.22.30',28),
+  ];
+  assert.deepEqual(selectDiscoveryInterfaces(matching,'192.168.22.26').map(x=>x.host),
+    ['192.168.22.30','192.168.22.21']);
+  assert.deepEqual(selectDiscoveryInterfaces(matching,'10.1.2.5').map(x=>x.host),['10.1.2.4']);
+  for (const privatePeer of ['172.20.5.2','203.0.113.1','::1'])
+    assert.equal(selectDiscoveryInterfaces(matching,privatePeer).length,0);
+});
+
 async function privateAgent(host: string, port: number, user: string, machine: string, identity: RoutingIdentity | null, migration?: RoutingMigration) {
   const ws = new WebSocket('ws://' + host + ':' + port + '/ws');
   const inbox: unknown[] = [];
@@ -127,7 +173,7 @@ test('live private HTTP admin preflight/publish; enrolled and manually configure
   });
   const identity = new RoutingIdentity(dirs[0], 0, null);
   copyFileSync(join(dirs[0], keyFile), join(dirs[1], keyFile));
-  const a = new Gateway({ ...routingCfg(host, dirs[0]), host: '0.0.0.0' }), b = new Gateway(routingCfg(host, dirs[1]));
+  const a = new Gateway(automaticCfg(dirs[0], 0)), b = new Gateway(automaticCfg(dirs[1], 0));
   const differentIdentity = new Gateway(routingCfg(host, dirs[2]));
   const aPort = await a.start(); gateways.push(a);
   const bPort = await b.start(); gateways.push(b);
@@ -140,6 +186,7 @@ test('live private HTTP admin preflight/publish; enrolled and manually configure
     });
   assert.equal((await req(aPort, 'migrate', { host, port: bPort, confirmAll: true }, false)).status, 401);
   assert.equal((await req(aPort, 'migrate', { host, port: bPort })).status, 400);
+  assert.equal((await req(aPort, 'routing/preflight', { host, port: aPort })).status, 400);
   assert.equal((await req(aPort, 'routing/preflight', { host: 'localhost', port: bPort })).status, 400);
   assert.equal((await req(aPort, 'routing/preflight', { host, port: otherPort })).status, 409);
   assert.equal((await req(aPort, 'migrate', { host, port: otherPort, confirmAll: true })).status, 409);
@@ -178,33 +225,104 @@ test('live private HTTP admin preflight/publish; enrolled and manually configure
   assert.equal(next.eligible, 1);
 });
 
-test('live UDP signed response comes from the configured private IPv4', async t => {
-  const nic = privateInterface();
-  if (!nic) { t.skip('no RFC1918 IPv4 interface for UDP'); return; }
-  const host = nic.address;
-  const dir = mkdtempSync(join(tmpdir(), 'desk-ping-udp-'));
-  let started: Gateway | undefined;
-  t.after(async () => {
-    await started?.stop();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const reservation = createSocket('udp4');
-  reservation.bind({ port: 0, address: '0.0.0.0' });
-  await once(reservation, 'listening');
-  const discoveryPort = reservation.address().port;
-  await new Promise<void>(resolve => reservation.close(resolve));
-  const gateway = new Gateway(routingCfg(host, dir, discoveryPort));
-  const wsPort = await gateway.start();
-  started = gateway;
-  const client = createSocket('udp4');
-  t.after(() => client.close());
-  client.bind({ port: 0, address: host });
-  await once(client, 'listening');
-  const challenge = nonce();
-  const reply = once(client, 'message', { signal: AbortSignal.timeout(3000) });
-  client.send(JSON.stringify({ type: 'routing_discover', v: 1, nonce: challenge }), discoveryPort, host);
-  const [data, from] = await reply;
-  const identity = new RoutingIdentity(dir, discoveryPort, null);
-  assert.equal(from.address, host);
-  assert.equal(identity.verifyProof(JSON.parse(data.toString()), 'discovery', challenge, host, wsPort), true);
+for (const automatic of [false, true]) test(
+  automatic ? 'live automatically selected UDP signature and WS local address' :
+    'live UDP signature respects explicit private address',
+  async t => {
+    const nic = privateInterface();
+    if (!nic) { t.skip('no RFC1918 IPv4 interface for UDP'); return; }
+    const host = nic.address;
+    const dir = mkdtempSync(join(tmpdir(), 'desk-ping-udp-'));
+    let started: Gateway | undefined;
+    t.after(async () => {
+      await started?.stop();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const reservation = createSocket('udp4');
+    reservation.bind({ port: 0, address: '0.0.0.0' });
+    await once(reservation, 'listening');
+    const discoveryPort = reservation.address().port;
+    await new Promise<void>(resolve => reservation.close(resolve));
+    const gateway = new Gateway(automatic ? automaticCfg(dir, discoveryPort) : routingCfg(host, dir, discoveryPort));
+    const wsPort = await gateway.start();
+    started = gateway;
+    const client = createSocket('udp4');
+    t.after(() => client.close());
+    client.bind({ port: 0, address: host });
+    await once(client, 'listening');
+    let destination = host;
+    if (automatic && process.env.DESKPING_SIGNED_GATEWAY_TEST === '1') {
+      client.setBroadcast(true);
+      const mask = nic.netmask.split('.').map(Number);
+      destination = host.split('.').map((part,i) => Number(part) | (~mask[i] & 255)).join('.');
+    }
+    const challenge = nonce();
+    const reply = once(client, 'message', { signal: AbortSignal.timeout(3000) });
+    client.send(JSON.stringify({ type: 'routing_discover', v: 1, nonce: challenge }), discoveryPort, destination);
+    const [data, from] = await reply;
+    const identity = new RoutingIdentity(dir, discoveryPort, null);
+    assert.equal(from.address, host);
+    assert.equal(identity.verifyProof(JSON.parse(data.toString()), 'discovery', challenge, host, wsPort), true);
+    const agent = await privateAgent(host, wsPort, 'routing-test', 'pc', identity);
+    agent.ws.terminate();
+    const state = await (await fetch('http://' + host + ':' + wsPort + '/api/v1/admin/routing', {
+      headers: { 'x-admin-key': adminKey },
+    })).json() as { addresses: string[]; advertiseHost: string | null };
+    assert.ok(state.addresses.includes(host));
+    assert.equal(state.advertiseHost, automatic ? null : host);
+  }
+);
+
+test('discovery switch, key stability, validation, port conflict rollback and restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'discovery-'));
+  const held = createSocket('udp4');
+  held.bind(0, '0.0.0.0');
+  await once(held, 'listening');
+  const blocked = held.address().port;
+  const cfg = automaticCfg(dir, blocked);
+  let gw = new Gateway(cfg);
+  let port = await gw.start();
+  t.after(async () => { held.close(); await gw.stop(); rmSync(dir, {recursive:true, force:true}); });
+  const request = (body?: unknown, authorized = true) =>
+    fetch('http://127.0.0.1:' + port + '/api/v1/admin/' + (body ? 'discovery' : 'routing'), {
+      headers: authorized ? {'x-admin-key':adminKey} : {}, method:body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const initial = await (await request()).json();
+  assert.ok(initial.discoveryError);
+  assert.equal(initial.listening,false);
+  assert.match(initial.trustCode,/^DP1\..+\.0$/);
+  const free = createSocket('udp4');
+  free.bind(0, '0.0.0.0');
+  await once(free,'listening');
+  const udp = free.address().port;
+  free.close();
+  await once(free,'close');
+  const on = {enabled:true, port:udp, host:null};
+  assert.equal((await request(on,false)).status,401);
+  for (const input of [{port:0},{port:65536},{enabled:'yes'},{host:'8.8.8.8'},{host:'127.0.0.1'},{extra:1}])
+    assert.equal((await request({...on,...input})).status,400);
+  const state = await (await request(on)).json();
+  assert.equal(state.listening,true);
+  assert.equal(state.trustCode, initial.trustCode.slice(0,-1) + udp);
+  assert.equal((await request(on)).status,200);
+  assert.equal((await request({...on,port:blocked})).status,409);
+  assert.equal((await (await request()).json()).trustCode,state.trustCode);
+  await gw.stop();
+  gw = new Gateway(cfg);
+  port = await gw.start();
+  assert.equal(gw.routingTrustCode,state.trustCode);
+  assert.equal((await request({...on,enabled:false})).status,200);
+  assert.equal(gw.routingTrustCode,initial.trustCode);
+  const released = createSocket('udp4');
+  released.bind(udp,'0.0.0.0');
+  await once(released,'listening');
+  released.close();
+  await gw.stop();
+  gw = new Gateway(cfg);
+  port = await gw.start();
+  const off = await (await request()).json();
+  assert.equal(off.discoveryEnabled,false);
+  assert.equal(off.configuredPort,udp);
+  assert.equal(off.trustCode,initial.trustCode);
 });
