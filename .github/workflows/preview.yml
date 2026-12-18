@@ -1,0 +1,86 @@
+name: DeskPing preview
+on:
+  pull_request:
+    paths:
+      - '.github/preview-version'
+      - '.github/workflows/preview.yml'
+      - 'tools/assemble-preview.py'
+  push:
+    branches: [main]
+    paths: ['.github/preview-version']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/build.yml
+  native:
+    uses: ./.github/workflows/native-win10-candidate.yml
+  gateway:
+    uses: ./.github/workflows/portable-candidate.yml
+  configurator:
+    uses: ./.github/workflows/portable-configurator.yml
+  assemble:
+    needs: [tests, native, gateway, configurator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-candidate-gateway-*
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: DeskPing-Configurator-*
+          path: artifacts
+      - name: Verify manifests and assemble five packages
+        run: |
+          python3 tools/assemble-preview.py artifacts release
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          for archive in *.zip; do unzip -tq "$archive"; done
+          tar -tzf *.tar.gz >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskping-preview
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: deskping-publish
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: deskping-preview
+          path: release
+      - name: Publish verified GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(cat .github/preview-version)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$ ]]
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release already exists"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::Tag already exists"
+            exit 1
+          fi
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "DeskPing $tag" --notes-file docs/preview.md
+          gh release view "$tag" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'

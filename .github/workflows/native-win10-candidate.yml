@@ -1,5 +1,6 @@
 name: native-win10-candidate
 on:
+  workflow_call:
   pull_request:
     paths:
       - 'agent-native/**'
@@ -57,6 +58,7 @@ jobs:
           $env:CGO_ENABLED = '0'
           $env:GOARCH = '${{ matrix.goarch }}'
           go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o ../dist/generic/DeskPingNative.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash ../dist/generic/DeskPingNative.exe -Algorithm SHA256 | Format-List
