@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 
 export interface AppConfig {
   id: string;
@@ -15,7 +15,7 @@ export interface GatewayConfig {
   adminKey: string;
   tls?: { cert: string; key: string };
   transport?: 'http' | 'https';
-  allowHttpLan?: boolean;
+  allowHttpLan?: boolean | 'trusted';
   queueTtlDays: number;
   maxQueuePerUser: number;
   heartbeatSec: number;
@@ -76,17 +76,34 @@ export function isLoopback(address: string): boolean {
   return isIP(ipv4) === 4 && ipv4.startsWith('127.');
 }
 
+const privateLan = new BlockList();
+privateLan.addSubnet('127.0.0.0', 8, 'ipv4');
+privateLan.addSubnet('10.0.0.0', 8, 'ipv4');
+privateLan.addSubnet('172.16.0.0', 12, 'ipv4');
+privateLan.addSubnet('192.168.0.0', 16, 'ipv4');
+privateLan.addSubnet('169.254.0.0', 16, 'ipv4');
+privateLan.addSubnet('fc00::', 7, 'ipv6');
+privateLan.addSubnet('fe80::', 10, 'ipv6');
+
+// For actual socket IPs only. Do not classify an arbitrary hostname as LAN.
+export function isPrivateLanAddress(address: string | undefined): boolean {
+  const ip = (address ?? '').toLowerCase().split('%', 1)[0];
+  const family = isIP(ip);
+  if (!family) return false;
+  return isLoopback(ip) || privateLan.check(ip, family === 4 ? 'ipv4' : 'ipv6');
+}
+
 export function validateTransport(cfg: GatewayConfig): boolean {
   if (cfg.transport !== undefined && cfg.transport !== 'http' && cfg.transport !== 'https')
     throw new Error('transport 必须是 http 或 https');
-  if (cfg.allowHttpLan !== undefined && typeof cfg.allowHttpLan !== 'boolean')
-    throw new Error('allowHttpLan 必须是布尔值');
+  if (cfg.allowHttpLan !== undefined && cfg.allowHttpLan !== 'trusted' && typeof cfg.allowHttpLan !== 'boolean')
+    throw new Error('allowHttpLan 必须是 false、true（旧版纯文本联调）或 "trusted"（可信局域网完整 HTTP）');
   if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
   if (cfg.transport === 'https' && !cfg.tls)
     throw new Error('HTTPS 需要 tls.cert 和 tls.key，不会自动降级');
   if (cfg.transport === 'http' && cfg.tls)
     throw new Error('HTTP 模式不能同时配置 tls；请明确选择一个协议');
-  if (!cfg.tls && !isLoopback(cfg.host) && cfg.allowHttpLan !== true)
-    throw new Error('HTTP 默认仅允许回环监听；局域网合成测试必须显式设置 allowHttpLan: true');
+  if (!cfg.tls && !isLoopback(cfg.host) && !cfg.allowHttpLan)
+    throw new Error('HTTP 默认只监听本机；要在可信局域网使用，请设置 allowHttpLan: "trusted"');
   return Boolean(cfg.tls);
 }

@@ -154,8 +154,8 @@ func main() {
 	flags.IntVar(&params.Duration, "duration", 8, "popup seconds (3–60)")
 	flags.BoolVar(&params.Sound, "sound", false, "enable notification sounds by default")
 	flags.BoolVar(&params.Managed, "manage", false, "opt in to managed notification preferences")
-	flags.StringVar(&params.Transport, "transport", "https", "https (pinned WSS) or http (unencrypted LAB only)")
-	consent := flags.Bool("allow-plaintext", false, "explicitly confirm local HTTP/WS tests; no report links or management")
+	flags.StringVar(&params.Transport, "transport", "https", "https (pinned WSS) or http (unencrypted trusted LAN)")
+	consent := flags.Bool("allow-plaintext", false, "explicitly confirm unencrypted HTTP/WS for a trusted LAN")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
@@ -164,7 +164,7 @@ func main() {
 		os.Exit(2)
 	}
 	if params.Transport == "http" && !*consent {
-		fmt.Fprintln(os.Stderr, "HTTP 明文测试必须明确加 --allow-plaintext；请勿发送私密通知。")
+		fmt.Fprintln(os.Stderr, "选用未加密的内网 HTTP 时须加 --allow-plaintext，且不要在不可信网络中使用。")
 		os.Exit(2)
 	}
 	digest, err := generate(*source, *target, params)

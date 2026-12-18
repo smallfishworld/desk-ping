@@ -1,10 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: 网关明文监听限制
+### Requirement: 显式启用可信私网 HTTP 工作流
 
-网关 SHALL 支持明确指定 HTTP 或 HTTPS。HTTPS 缺失证书 MUST 失败，不得降级。HTTP 跨设备监听 MUST 显式允许；未经加密的远端请求 MUST NOT 访问管理员或发送 API。
+HTTPS 证书或私钥缺失 MUST 失败且不降级。HTTP 默认限回环；`allowHttpLan: "trusted"` SHALL 启用直接可信私网的普通管理、改密和应用发送。不得信任代报的来源地址，非私网/非回环访问不得开放 HTTP 业务。会话、初始强制改密和应用密钥检查不变。旧值 true 仍不允许远程明文管理和发送。
 
-#### Scenario: HTTP 私网联调
+#### Scenario: 可信内网无需 CA
+- **WHEN** 网关显式启用可信私网 HTTP，管理员和授权发送端在另一台私网电脑使用 HTTP
+- **THEN** 管理员可登录、改密和使用同页功能，发送端需提供有效应用密钥；客户端收到含有效 HTTP(S) 报告链接的通知
 
-- **WHEN** 部署者显式启用 HTTP 私网模式
-- **THEN** 远端客户端可接收合成纯文本通知（不携带报告链接），管理和发送测试动作仅可在网关本机执行
+#### Scenario: 未批准的来源和管理能力
+- **WHEN** 未启用可信私网、请求不是直接私网来源，或在 HTTP 上请求改变客户端网关或远程偏好
+- **THEN** 不开放相应能力；已授权的本地调试及 HTTPS 配置保持兼容

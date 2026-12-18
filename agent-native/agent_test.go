@@ -225,7 +225,7 @@ func TestOfflineSlotAndSecureOverride(t *testing.T) {
 	}
 }
 
-func TestExplicitHTTPProvisioningOnlyAllowsLabFeatures(t *testing.T) {
+func TestExplicitHTTPProvisioningSupportsPrivateGatewayNotRemoteManagement(t *testing.T) {
 	prior := offlineSlot
 	t.Cleanup(func() { offlineSlot = prior })
 	params := provision.Parameters{Host: "192.168.1.7", Port: 18443, Transport: "http", Duration: 8}

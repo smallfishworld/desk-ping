@@ -39,7 +39,7 @@ type Parameters struct {
 	Transport   string `json:"transport,omitempty"`
 }
 
-// Plaintext is only for the local lab. DNS names are checked again at dial time.
+// Plaintext is restricted to trusted private networks. DNS names are checked again at dial time.
 func PrivateIP(ip net.IP) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
@@ -69,10 +69,10 @@ func (p Parameters) Validate() (Parameters, error) {
 	}
 	if p.Transport == "http" {
 		if strings.TrimSpace(p.Fingerprint) != "" || p.Managed {
-			return p, errors.New("HTTP 测试不携带指纹或受管设置")
+			return p, errors.New("HTTP 模式不携带证书指纹或受管设置")
 		}
 		if ip := net.ParseIP(p.Host); ip != nil && !PrivateIP(ip) {
-			return p, errors.New("HTTP 测试只允许回环或内网地址")
+			return p, errors.New("HTTP 只允许本机或可信内网地址")
 		}
 		p.Fingerprint = ""
 	} else {
