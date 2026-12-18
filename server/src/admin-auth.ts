@@ -81,6 +81,10 @@ export class AdminAuth {
     return true;
   }
 
+  logout(token: string): void {
+    this.sessions.delete(token);
+  }
+
   changePassword(newPassword: string, activeToken?: string): void {
     this.record = { ...hashPassword(newPassword), mustChange: false };
     this.save();

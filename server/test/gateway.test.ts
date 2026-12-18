@@ -153,7 +153,7 @@ test('迁移指令广播', async () => {
 test('管理界面与 overview 鉴权', async () => {
   const page = await fetch(`${base}/admin`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /DeskPing 网关管理/);
+  assert.match(await page.text(), /DeskPing · 网关管理/);
 
   const noKey = await fetch(`${base}/api/v1/admin/overview`);
   assert.equal(noKey.status, 401);

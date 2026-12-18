@@ -18,6 +18,7 @@ import {
 import { Store } from './store';
 import { MAX_POLICY_REVISION, parsePreferences, readNotificationPolicy, type NotificationPolicy } from './notification-policy';
 import { ADMIN_HTML } from './admin';
+import { ADMIN_JS } from './admin-script';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
 
@@ -150,8 +151,16 @@ export class Gateway {
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/migrate') {
       return this.handleMigrate(req, res);
     }
+    if (req.method === 'GET' && url.pathname === '/admin/app.js') {
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(ADMIN_JS);
+      return;
+    }
     if (req.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/')) {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(ADMIN_HTML);
       return;
     }
@@ -172,8 +181,21 @@ export class Gateway {
           return setTimeout(() => json(res, 401, { error: '密码不正确' }), 500);
         }
         this.logger.info('管理员登录成功');
+        res.setHeader('cache-control', 'no-store');
         json(res, 200, result);
       });
+    }
+    if ((req.method === 'GET' && url.pathname === '/api/v1/admin/session') ||
+        (req.method === 'POST' && url.pathname === '/api/v1/admin/logout')) {
+      const auth = req.headers['authorization'];
+      const token = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      res.setHeader('cache-control', 'no-store');
+      if (!this.adminAuth.checkToken(token)) return json(res, 401, { error: '请重新登录' });
+      if (req.method === 'POST') {
+        this.adminAuth.logout(token);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 200, { mustChange: this.adminAuth.mustChange });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/change-password') {
       if (!this.checkAdmin(req, res, true)) return;
