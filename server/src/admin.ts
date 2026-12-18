@@ -306,8 +306,16 @@ tbody tr:last-child td{border-bottom:0}
     <div class="cards settings-grid">
 
       <details class="panel full routing-card" id="routingDetails">
-        <summary id="routingTitle">受信发现与地址迁移</summary>
+        <summary id="routingTitle">自动发现、信任码与地址迁移</summary>
         <p id="routingState" class="muted">展开后读取受信路由状态。</p>
+        <form id="discoveryForm" class="row" hidden method="post">
+          <label class="check"><input id="discoverOn" type="checkbox">启用同网段自动发现</label>
+          <label>UDP 端口<input id="discoverPort" type="number" min="1" max="65535" required></label>
+          <label class="grow">网卡<select id="discoverHost"><option value="">自动匹配客户端子网</option></select></label>
+          <button type="submit">保存并应用</button>
+        </form>
+        <p class="muted">更改 UDP 端口后，依赖自动发现的客户端需使用新信任码重新生成。关闭发现前请确保客户端有直连地址。跨网段请在配置器填写可解析的主机名或私网 IP，通过 TCP 直连。</p>
+        <p id="discoverMsg" class="msg" role="status"></p>
         <div id="routingControls" class="routing-controls" hidden>
           <div>
             <div class="row routing-trust">

@@ -324,3 +324,29 @@ test('应用接入显示一次密钥，关闭或退出时清除，策略读取�
     assert.equal(el('keyBox').hidden,true);
   }
 });
+
+test('discovery controls display live trust code and preserve unsaved changes', async () => {
+  const f = (async (u:string) => {
+    const route = new URL(u,'http://localhost').pathname.split('/').pop();
+    if (route === 'routing') return Response.json({enabled:true, discoveryEnabled:true, listening:true,
+      configuredPort:38443, discoveryPort:38443, interfaces:['192.168.0.1'], addresses:['192.168.0.1'],
+      port:8443, trustCode:'DP1.fixture.38443', eligible:0, reports:[]});
+    if (route === 'overview') return Response.json({agents:[],queue:[],audit:[]});
+    if (route === 'history') return Response.json({history:[]});
+    return Response.json({mustChange:false,apps:[]});
+  }) as typeof fetch;
+  const el = browser({stored:'fixture',scriptedFetch:f});
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  await flush();
+  Object.assign(el('routingDetails'), {open:true});
+  await el('routingDetails').invoke('toggle');
+  await flush();
+  assert.equal(el('discoveryForm').hidden,false);
+  assert.equal(el('routingTrust').value,'DP1.fixture.38443');
+  assert.equal(el('discoverHost').children.length,2);
+  el('discoverPort').value = '40100';
+  await el('discoveryForm').invoke('input');
+  await el('routingRefresh').invoke('click');
+  await flush();
+  assert.equal(el('discoverPort').value,'40100');
+});

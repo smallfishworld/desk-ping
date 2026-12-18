@@ -106,6 +106,9 @@ export const ADMIN_JS = String.raw`
     routingVersion++;
     routingRenderKey = '';
     byId('routingTrust').value = '';
+    byId('discoveryForm').hidden = true;
+    byId('discoverMsg').textContent = '';
+    discoveryDirty = false;
     byId('routingForm').reset();
     byId('routingDetails').open = false;
     byId('routingControls').hidden = true;
@@ -429,7 +432,7 @@ export const ADMIN_JS = String.raw`
       const s = await api('settings');
       if (!appActive || token !== session) return;
       renderSenders(s.apps || []);
-      byId('networkInfo').textContent = '监听 ' + s.host + ':' + s.port + ' · 当前心跳 ' + s.activeHeartbeatSec + ' 秒 · UDP 发现 ' + (s.discoveryPort || '关闭');
+      byId('networkInfo').textContent = '监听 ' + s.host + ':' + s.port + ' · 当前心跳 ' + s.activeHeartbeatSec + ' 秒';
       byId('ttlDays').value = s.queueTtlDays;
       byId('queueLimit').value = s.maxQueuePerUser;
       byId('auditDays').value = s.auditRetentionDays;
@@ -448,6 +451,25 @@ export const ADMIN_JS = String.raw`
     expired:'计划已过期'
   };
 
+  let discoveryDirty = false;
+  function renderDiscovery(state) {
+    byId('discoveryForm').hidden = !state.enabled;
+    if (!state.enabled || discoveryDirty) return;
+    byId('discoverOn').checked = state.discoveryEnabled;
+    byId('discoverPort').value = state.configuredPort;
+    const select = byId('discoverHost');
+    const addresses = new Set(state.interfaces || []);
+    if (state.advertiseHost) addresses.add(state.advertiseHost);
+    select.textContent = '';
+    for (const ip of ['', ...addresses]) {
+      const option = document.createElement('option');
+      option.value = ip;
+      option.textContent = ip || '自动匹配客户端子网';
+      select.appendChild(option);
+    }
+    select.value = state.advertiseHost || '';
+  }
+
   async function loadRouting(manual = false) {
     if (!appActive || !byId('routingDetails').open) return;
     const session = token;
@@ -455,12 +477,14 @@ export const ADMIN_JS = String.raw`
     try {
       const state = await api('routing', { token: session });
       if (!appActive || token !== session || turn !== routingVersion) return;
+      renderDiscovery(state);
       const enabled = state.enabled === true;
       byId('routingControls').hidden = !enabled;
+      const endpoints = Array.isArray(state.addresses) ? state.addresses.map(host => host + ':' + state.port) : [];
       byId('routingState').textContent = !enabled
-        ? '未启用受信路由。手动配置的客户端可以正常收发。需要启用时，请按部署说明配置网关。'
-        : ('本机 ' + state.advertiseHost + ':' + state.port + ' · ' +
-           (state.discoveryPort ? '同子网 UDP ' + state.discoveryPort : '广播已关闭') +
+        ? '仅本机监听，局域网自动发现不可用。'
+        : ((endpoints.length ? '本机 ' + endpoints.join('、') : '等待本机私网网卡') + ' · ' +
+           (state.discoveryError || (state.listening ? '同子网 UDP ' + state.discoveryPort : '广播已关闭')) +
            ' · 已登记在线 ' + state.eligible + ' 台');
       if (!enabled) return;
       const trust = byId('routingTrust');
@@ -668,6 +692,22 @@ export const ADMIN_JS = String.raw`
   byId('senderForm').addEventListener('submit', ev => {
     ev.preventDefault();
     return changeSender(byId('senderId').value.trim(), 'create');
+  });
+  byId('discoveryForm').addEventListener('input', () => { discoveryDirty = true; });
+  bindForm('discoveryForm', 'discoverMsg', '正在应用…', async () => {
+    const session = token;
+    const fields = ['discoverOn','discoverHost','discoverPort'].map(byId);
+    const body = { enabled: fields[0].checked, host: fields[1].value || null, port: Number(fields[2].value) };
+    fields.forEach(el => { el.disabled = true; });
+    try {
+      const state = await api('discovery', {method:'POST', body});
+      if (!appActive || session !== token) return;
+      discoveryDirty = false;
+      renderDiscovery(state);
+      byId('routingTrust').value = state.trustCode;
+      await loadRouting();
+      return state.listening ? '自动发现已启用，UDP ' + state.discoveryPort : '自动发现已关闭，签名身份已保留。';
+    } finally { fields.forEach(el => { el.disabled = false; }); }
   });
   bindForm('settingsForm', 'setMsg', '正在保存并清理…', async () => {
     await api('settings', {method:'POST',body:{
