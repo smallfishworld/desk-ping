@@ -61,11 +61,25 @@ test('admin auth HTML has semantic fail-closed forms and script initialization h
   assert.match(ADMIN_HTML, /id="loginForm"[^>]+method="post"/);
   assert.match(ADMIN_HTML, /id="changeForm"[^>]+method="post"/);
   assert.match(ADMIN_HTML, /id="loginFields" disabled/);
-  assert.match(ADMIN_HTML, /id="key" type="password" autocomplete="current-password" required/);
+  assert.match(ADMIN_HTML, /id="key" type="password" autocomplete="current-password"[^>]* required/);
   assert.match(ADMIN_HTML, /id="loginButton" type="submit"/);
   assert.doesNotMatch(ADMIN_HTML, /on(?:click|submit)=/);
   assert.equal(browser()('loginFields').disabled, true);
   assert.match(browser()('loginMsg').textContent, /浏览器不支持/);
+});
+
+test('admin uses one dark console without sidebar and keeps all management sections', () => {
+  assert.match(ADMIN_HTML, /name="color-scheme" content="dark"/);
+  assert.match(ADMIN_HTML, /color-scheme:only dark/);
+  assert.equal((ADMIN_HTML.match(/<main\b/g) ?? []).length, 1);
+  assert.doesNotMatch(ADMIN_HTML, /<nav\b|<aside\b|role="tablist"|prefers-color-scheme|gradient\(/);
+  assert.match(ADMIN_HTML, /id="appTitle" tabindex="-1"/);
+  for (const id of ['agents', 'queue', 'history', 'logView', 'audit']) {
+    assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
+  }
+  for (const id of ['testForm', 'historyForm', 'policyForm', 'settingsForm', 'migrateForm', 'logPauseBtn', 'logout']) {
+    assert.match(ADMIN_HTML, new RegExp('id="' + id + '"'));
+  }
 });
 
 test('login controller: one pending submit, storage failure still reaches forced password setup', async () => {
