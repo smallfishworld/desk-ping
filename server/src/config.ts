@@ -14,7 +14,7 @@ export interface GatewayConfig {
   dataDir: string;
   apps: AppConfig[];
   adminKey: string;
-  routing?: { advertiseHost: string; discoveryPort: number };
+  routing?: { advertiseHost?: string; discoveryPort: number };
   queueTtlDays: number;
   maxQueuePerUser: number;
   heartbeatSec: number;
@@ -106,20 +106,44 @@ export function validateRoutingBinding(cfg: GatewayConfig): void {
   const routing = cfg.routing;
   if (!routing || typeof routing !== 'object' || Array.isArray(routing) ||
       Object.keys(routing).some(k => k !== 'advertiseHost' && k !== 'discoveryPort') ||
-      !isRoutingIPv4(routing.advertiseHost) || !Number.isInteger(routing.discoveryPort) ||
-      routing.discoveryPort < 0 || routing.discoveryPort > 65535) {
-    throw new Error('routing 需要本机私网 IPv4 advertiseHost 和 0–65535 的 discoveryPort；0 关闭 UDP 发现');
+      !Number.isInteger(routing.discoveryPort) || routing.discoveryPort < 0 || routing.discoveryPort > 65535) {
+    throw new Error('routing 需要 0–65535 的 discoveryPort；0 关闭 UDP 发现');
   }
-  if (cfg.host !== '0.0.0.0' && cfg.host !== routing.advertiseHost) {
-    throw new Error('签名路由需要默认监听全部 IPv4 或监听 routing.advertiseHost');
+  if (routing.advertiseHost !== undefined && !isRoutingIPv4(routing.advertiseHost))
+    throw new Error('可省略 routing.advertiseHost；若填写，必须是本机的 RFC1918 私网 IPv4 地址');
+  if (isLoopback(cfg.host) || (cfg.host !== '0.0.0.0' && routing.advertiseHost !== undefined &&
+      cfg.host !== routing.advertiseHost)) {
+    throw new Error('签名路由需要默认监听全部 IPv4 或监听所选的本机私网 IPv4');
   }
-  const nic = routingInterface(routing.advertiseHost);
-  if (!nic) throw new Error('routing.advertiseHost 必须是本机非回环网卡的 IPv4 地址');
-  if (routing.discoveryPort && (!nic.cidr || Number(nic.cidr.split('/')[1]) > 30))
-    throw new Error('签名 UDP 发现需要可用的 IPv4 子网广播；仅需迁移时请将 discoveryPort 设置为 0');
+  const selected = routing.advertiseHost ?? (cfg.host === '0.0.0.0' ? undefined : cfg.host);
+  if (selected !== undefined) {
+    const nic = routingInterface(selected);
+    if (!nic) throw new Error('签名路由选定的 IPv4 必须属于本机非回环网卡');
+    if (routing.discoveryPort && discoveryPrefix(nic.cidr) === null)
+      throw new Error('签名 UDP 发现需要可用的 IPv4 子网广播；仅需迁移时请将 discoveryPort 设置为 0');
+  }
+}
+
+function privateInterfaces() {
+  return Object.values(networkInterfaces()).flatMap(group => group ?? [])
+    .filter(nic => !nic.internal && nic.family === 'IPv4' && isRoutingIPv4(nic.address));
 }
 
 export function routingInterface(host: string) {
-  return Object.values(networkInterfaces()).flatMap(group => group ?? [])
-    .find(nic => !nic.internal && nic.family === 'IPv4' && nic.address === host);
+  return privateInterfaces().find(nic => nic.address === host);
+}
+
+export function routingAddressAllowed(cfg: GatewayConfig, host: string): boolean {
+  return cfg.routing !== undefined && isRoutingIPv4(host) &&
+    (cfg.host === '0.0.0.0' || cfg.host === host) &&
+    (cfg.routing.advertiseHost === undefined || cfg.routing.advertiseHost === host);
+}
+
+export function routingInterfaces(cfg: GatewayConfig) {
+  return privateInterfaces().filter(nic => routingAddressAllowed(cfg, nic.address));
+}
+
+export function discoveryPrefix(cidr: string | null): number | null {
+  const prefix = Number(cidr?.split('/')[1]);
+  return Number.isInteger(prefix) && prefix >= 8 && prefix <= 30 ? prefix : null;
 }

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { BlockList } from 'node:net';
 import * as path from 'node:path';
 import { WebSocket } from 'ws';
-import { isRoutingIPv4, routingInterface, type GatewayConfig } from './config';
+import { discoveryPrefix, isRoutingIPv4, routingInterfaces, type GatewayConfig } from './config';
 import type { RoutingMigration, RoutingProof } from './protocol';
 
 const PROOF_TTL_MS = 10_000;
@@ -182,30 +182,95 @@ export function preflightRouting(identity: RoutingIdentity, host: string, port: 
   });
 }
 
-export async function startRoutingDiscovery(
-  cfg: NonNullable<GatewayConfig['routing']>, port: number, identity: RoutingIdentity, warn: (msg: string) => void,
-): Promise<() => void> {
-  const nic = routingInterface(cfg.advertiseHost);
-  if (!nic?.cidr) throw new Error('签名 UDP 发现的网卡地址已不可用');
-  const prefix = Number(nic.cidr.split('/')[1]);
-  const subnet = new BlockList();
-  subnet.addSubnet(cfg.advertiseHost, prefix, 'ipv4');
 
-  // Receive broadcasts on wildcard; a separate sender fixes the reply's source IP on multihomed gateways.
+export function selectDiscoveryInterfaces<T extends { prefix: number; subnet: BlockList }>(
+  senders: Iterable<T>, source: string,
+): T[] {
+  if (!isRoutingIPv4(source)) return [];
+  return [...senders].filter(sender => sender.subnet.check(source, 'ipv4'))
+    .sort((a, b) => b.prefix - a.prefix).slice(0, 2);
+}
+
+export async function startRoutingDiscovery(
+  cfg: GatewayConfig, port: number, identity: RoutingIdentity, warn: (msg: string) => void,
+): Promise<() => void> {
+  const udpPort = cfg.routing?.discoveryPort ?? 0;
+  if (!udpPort) return () => {};
+  type Sender = { host: string; prefix: number; subnet: BlockList; socket: dgram.Socket };
   const receiver = dgram.createSocket('udp4');
-  const sender = dgram.createSocket('udp4');
+  const senders = new Map<string, Sender>();
+  let running = true;
+  let refreshing = false;
+  let missing = false;
+  let timer: NodeJS.Timeout | undefined;
+
   const bind = (socket: dgram.Socket, socketPort: number, address: string): Promise<void> =>
     new Promise((resolve, reject) => {
       socket.once('error', reject);
       socket.bind(socketPort, address, () => { socket.off('error', reject); resolve(); });
     });
   const close = (socket: dgram.Socket): void => { try { socket.close(); } catch { /* not bound */ } };
-  const stop = (): void => { close(receiver); close(sender); };
+  const stop = (): void => {
+    running = false;
+    if (timer) clearInterval(timer);
+    close(receiver);
+    for (const sender of senders.values()) close(sender.socket);
+    senders.clear();
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (refreshing || !running) return;
+    refreshing = true;
+    try {
+      const wanted = new Map<string, number>();
+      for (const nic of routingInterfaces(cfg)) {
+        const prefix = discoveryPrefix(nic.cidr);
+        if (prefix !== null) wanted.set(nic.address, prefix);
+      }
+      for (const [host, sender] of senders) {
+        if (wanted.get(host) === sender.prefix) continue;
+        close(sender.socket);
+        senders.delete(host);
+      }
+      for (const [host, prefix] of wanted) {
+        if (!running || senders.has(host)) continue;
+        const subnet = new BlockList();
+        subnet.addSubnet(host, prefix, 'ipv4');
+        const socket = dgram.createSocket('udp4');
+        try {
+          await bind(socket, 0, host);
+          if (!running) { close(socket); break; }
+          const sender = { host, prefix, subnet, socket };
+          socket.on('error', () => {
+            if (senders.get(host) !== sender) return;
+            senders.delete(host);
+            close(socket);
+            warn('签名 UDP 发现无法从 ' + host + ' 回应；请检查网卡与防火墙');
+          });
+          senders.set(host, sender);
+        } catch {
+          close(socket); // A disappearing DHCP/interface address may be available next time.
+        }
+      }
+      if (running && !senders.size && !missing) warn('签名 UDP 发现正在等待可用的本机私网 IPv4 网卡');
+      missing = senders.size === 0;
+    } finally {
+      refreshing = false;
+    }
+  };
+  const refreshSafely = (): void => {
+    void refresh().catch(() => {
+      if (running && !missing) warn('无法更新签名 UDP 发现网卡，稍后重试');
+      missing = true;
+    });
+  };
+
   try {
-    await bind(sender, 0, cfg.advertiseHost);
-    sender.on('error', () => warn('签名 UDP 发现无法发送回应；请检查网卡与防火墙'));
-    await bind(receiver, cfg.discoveryPort, '0.0.0.0');
+    await bind(receiver, udpPort, '0.0.0.0');
     receiver.on('error', () => warn('签名 UDP 发现无法接收探测；请检查网卡与防火墙'));
+    await refresh();
+    timer = setInterval(refreshSafely, 5000);
+    timer.unref();
   } catch {
     stop();
     throw new Error('签名 UDP 发现端口无法监听；请检查 routing.discoveryPort，或设为 0 仅启用迁移');
@@ -214,20 +279,25 @@ export async function startRoutingDiscovery(
   let replies = 0;
   const peers = new Map<string, number>();
   receiver.on('message', (data, remote) => {
-    if (data.length > MAX_UDP_BYTES || !isRoutingIPv4(remote.address) ||
-        !subnet.check(remote.address, 'ipv4') || !remote.port) return;
+    if (data.length > MAX_UDP_BYTES || !remote.port) return;
     const now = Date.now();
     if (now - windowAt >= 1000 || now < windowAt) { windowAt = now; replies = 0; peers.clear(); }
     const peerReplies = peers.get(remote.address) ?? 0;
     if (peerReplies >= 3 || replies >= 64) return;
+    const matches = selectDiscoveryInterfaces(senders.values(), remote.address);
+    if (!matches.length) return;
     let input: unknown;
     try { input = JSON.parse(data.toString()); } catch { return; }
     if (!isRecord(input) || input.type !== 'routing_discover' || input.v !== 1 ||
         !isRoutingNonce(input.nonce) || Object.keys(input).length !== 3) return;
-    peers.set(remote.address, peerReplies + 1);
-    replies++;
-    const response = identity.proof('discovery', input.nonce, cfg.advertiseHost, port, now);
-    sender.send(JSON.stringify(response), remote.port, remote.address, () => { /* transient sends can be retried by clients */ });
+    const count = Math.min(matches.length, 3 - peerReplies, 64 - replies);
+    peers.set(remote.address, peerReplies + count);
+    replies += count;
+    for (const sender of matches.slice(0, count)) {
+      const response = identity.proof('discovery', input.nonce, sender.host, port, now);
+      sender.socket.send(JSON.stringify(response), remote.port, remote.address,
+        () => { /* transient sends can be retried by clients */ });
+    }
   });
   return stop;
 }

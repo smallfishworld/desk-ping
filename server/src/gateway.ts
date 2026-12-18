@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  isLoopback, isPrivateLanAddress, isRoutingIPv4, routingSocketIPv4,
+  isLoopback, isPrivateLanAddress, isRoutingIPv4, routingAddressAllowed, routingInterfaces, routingSocketIPv4,
   validateLanBinding, validateRoutingBinding, type GatewayConfig,
 } from './config';
 import {
@@ -112,7 +112,7 @@ export class Gateway {
     this.routingPort = port;
     if (this.routing && this.cfg.routing?.discoveryPort) {
       try {
-        this.stopDiscovery = await startRoutingDiscovery(this.cfg.routing, port, this.routing, (msg) => this.logger.warn(msg));
+        this.stopDiscovery = await startRoutingDiscovery(this.cfg, port, this.routing, (msg) => this.logger.warn(msg));
       } catch (err) {
         await this.stop();
         throw err;
@@ -161,6 +161,7 @@ export class Gateway {
     return {
       enabled: this.routing !== null, trustCode: this.routingTrustCode,
       advertiseHost: this.cfg.routing?.advertiseHost ?? null,
+      addresses: [...new Set(routingInterfaces(this.cfg).map(nic => nic.address))],
       port: this.routingPort, discoveryPort: this.cfg.routing?.discoveryPort ?? 0,
       eligible: this.routing ? [...this.agents.values()].flatMap(set => [...set])
         .filter(agent => agent.routingSent && normalizeRoutingLabel(agent.username) && normalizeRoutingLabel(agent.machine) !== null).length : 0,
@@ -187,7 +188,7 @@ export class Gateway {
         return json(res, 400, { error: '目标必须是一个私网 IPv4 地址和有效端口' });
       }
       const { host, port } = input;
-      if (host === routing.advertiseHost && port === this.routingPort)
+      if (port === this.routingPort && routingInterfaces(this.cfg).some(nic => nic.address === host))
         return json(res, 400, { error: '目标已经是当前网关地址，无需迁移' });
       const targetUid = normalizeRoutingLabel(input.targetUid === undefined ? '' : input.targetUid);
       const targetMachine = normalizeRoutingLabel(input.targetMachine === undefined ? '' : input.targetMachine);
@@ -586,8 +587,8 @@ export class Gateway {
       }
       if (!conn) {
         if (msg.type === 'routing_verify') {
-          const host = this.cfg.routing?.advertiseHost;
-          if (!this.routing || !host || routingVerified || host !== routingSocketIPv4(req.socket.localAddress) ||
+          const host = routingSocketIPv4(req.socket.localAddress);
+          if (!this.routing || !routingAddressAllowed(this.cfg, host) || routingVerified ||
               !isRoutingNonce(msg.nonce)) {
             ws.close(4002, 'routing verification not available');
             return;

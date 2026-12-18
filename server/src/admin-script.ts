@@ -397,9 +397,10 @@ export const ADMIN_JS = String.raw`
       if (!appActive || token !== session || turn !== routingVersion) return;
       const enabled = state.enabled === true;
       byId('routingControls').hidden = !enabled;
+      const endpoints = Array.isArray(state.addresses) ? state.addresses.map(host => host + ':' + state.port) : [];
       byId('routingState').textContent = !enabled
         ? '未启用受信路由。手动配置的客户端可以正常收发。需要启用时，请按部署说明配置网关。'
-        : ('本机 ' + state.advertiseHost + ':' + state.port + ' · ' +
+        : ((endpoints.length ? '本机 ' + endpoints.join('、') : '等待本机私网网卡') + ' · ' +
            (state.discoveryPort ? '同子网 UDP ' + state.discoveryPort : '广播已关闭') +
            ' · 已登记在线 ' + state.eligible + ' 台');
       if (!enabled) return;
