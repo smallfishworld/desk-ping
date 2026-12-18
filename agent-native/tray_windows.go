@@ -100,9 +100,10 @@ const (
 
 type uiEvent struct {
 	generation int
-	probe *probeOutcome
-	status *string
-	notice *notice
+	probe      *probeOutcome
+	status     *string
+	notice     *notice
+	restart    bool
 }
 type card struct {
 	n        notice
@@ -194,10 +195,32 @@ func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) 
 	return registerStyled(winClass, 0, inst, proc, bigIcon, smallIcon, bgBrush)
 }
 
+func acquireSingleInstanceMutex(waitForUpgrade bool) uintptr {
+	deadline := time.Now()
+	if waitForUpgrade {
+		deadline = deadline.Add(10 * time.Second)
+	}
+	for {
+		mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
+		if mutex == 0 {
+			return 0
+		}
+		if have != syscall.ERROR_ALREADY_EXISTS {
+			return mutex
+		}
+		call(kernel, "CloseHandle", mutex)
+		if !waitForUpgrade || !time.Now().Before(deadline) {
+			return 0
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
 func main() {
 	// Only launched by the interactive user. Network I/O never runs on this Win32 thread.
 	runtime.LockOSThread()
 	flagNoAutostart := flag.Bool("no-autostart", false, "don't modify user startup; for testing")
+	flagUpgraded := flag.Bool("upgraded", false, "wait for previous instance to exit after upgrade")
 	flag.Parse()
 
 	exe, err := os.Executable()
@@ -205,13 +228,15 @@ func main() {
 		return
 	}
 
-	mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
+	mutex := acquireSingleInstanceMutex(*flagUpgraded)
 	if mutex == 0 {
 		return
 	}
 	defer call(kernel, "CloseHandle", mutex)
-	if have == syscall.ERROR_ALREADY_EXISTS {
-		return
+	if *flagUpgraded {
+		go removeStaleUpgradeFiles(exe, 5*time.Second)
+	} else {
+		go removeStaleUpgradeFiles(exe, 0)
 	}
 
 	root, rootErr := os.UserCacheDir()
@@ -446,6 +471,15 @@ func (t *tray) drain() {
 			}
 			if e.generation != t.generation {
 				continue
+			}
+			if e.restart {
+				for _, hwnd := range []uintptr{t.menuWnd, t.center.hwnd, t.options.hwnd} {
+					if hwnd != 0 {
+						call(user32, "DestroyWindow", hwnd)
+					}
+				}
+				call(user32, "DestroyWindow", t.root)
+				return
 			}
 			if e.status != nil {
 				if strings.HasPrefix(*e.status, "已连接 ") {

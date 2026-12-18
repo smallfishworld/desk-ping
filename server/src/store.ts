@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { RoutingMigration, RoutingStatus, StoredMessage } from './protocol';
+import type { ClientUpgrade, RoutingMigration, RoutingStatus, StoredMessage, UpgradeArch, UpgradeStatus } from './protocol';
+import type { UpgradePackage } from './client-upgrade';
 
 export class Store {
   private db: DatabaseSync;
@@ -55,6 +56,34 @@ export class Store {
         sequence INTEGER NOT NULL,
         username TEXT NOT NULL,
         machine TEXT NOT NULL,
+        status TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (sequence, username, machine)
+      );
+      CREATE TABLE IF NOT EXISTS upgrade_packages (
+        version TEXT NOT NULL,
+        arch TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        filename TEXT NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        PRIMARY KEY (version, arch)
+      );
+      CREATE TABLE IF NOT EXISTS upgrade_plans (
+        arch TEXT NOT NULL,
+        target_uid TEXT NOT NULL,
+        target_machine TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        envelope TEXT NOT NULL,
+        PRIMARY KEY (arch, target_uid, target_machine)
+      );
+      CREATE TABLE IF NOT EXISTS upgrade_reports (
+        sequence INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        arch TEXT NOT NULL,
+        version TEXT NOT NULL,
         status TEXT NOT NULL,
         at INTEGER NOT NULL,
         PRIMARY KEY (sequence, username, machine)
@@ -138,6 +167,154 @@ export class Store {
   recentRoutingReports() {
     return this.db.prepare(
       'SELECT sequence, username, machine, status, at FROM routing_reports ORDER BY at DESC, rowid DESC LIMIT 50',
+    ).all();
+  }
+
+  saveUpgradePackage(pkg: UpgradePackage): void {
+    this.db.prepare(
+      `INSERT INTO upgrade_packages (version, arch, sha256, size, filename, uploaded_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (version, arch) DO UPDATE SET sha256=excluded.sha256, size=excluded.size, filename=excluded.filename, uploaded_at=excluded.uploaded_at`,
+    ).run(pkg.version, pkg.arch, pkg.sha256, pkg.size, pkg.filename, pkg.uploadedAt);
+  }
+
+  listUpgradePackages(): UpgradePackage[] {
+    const rows = this.db.prepare(
+      'SELECT version, arch, sha256, size, filename, uploaded_at FROM upgrade_packages ORDER BY uploaded_at DESC, version DESC, arch ASC',
+    ).all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      version: String(r.version),
+      arch: String(r.arch) as UpgradeArch,
+      sha256: String(r.sha256),
+      size: Number(r.size),
+      filename: String(r.filename),
+      uploadedAt: Number(r.uploaded_at),
+    }));
+  }
+
+  getUpgradePackage(version: string, arch: UpgradeArch): UpgradePackage | null {
+    const r = this.db.prepare(
+      'SELECT version, arch, sha256, size, filename, uploaded_at FROM upgrade_packages WHERE version = ? AND arch = ?',
+    ).get(version, arch) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      version: String(r.version),
+      arch: String(r.arch) as UpgradeArch,
+      sha256: String(r.sha256),
+      size: Number(r.size),
+      filename: String(r.filename),
+      uploadedAt: Number(r.uploaded_at),
+    };
+  }
+
+  listUpgradePackagesByVersion(version: string): UpgradePackage[] {
+    const rows = this.db.prepare(
+      'SELECT version, arch, sha256, size, filename, uploaded_at FROM upgrade_packages WHERE version = ? ORDER BY arch ASC',
+    ).all(version) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      version: String(r.version),
+      arch: String(r.arch) as UpgradeArch,
+      sha256: String(r.sha256),
+      size: Number(r.size),
+      filename: String(r.filename),
+      uploadedAt: Number(r.uploaded_at),
+    }));
+  }
+
+  findUpgradePackageBySha256(sha256: string): UpgradePackage | null {
+    const r = this.db.prepare(
+      'SELECT version, arch, sha256, size, filename, uploaded_at FROM upgrade_packages WHERE sha256 = ? LIMIT 1',
+    ).get(sha256) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      version: String(r.version),
+      arch: String(r.arch) as UpgradeArch,
+      sha256: String(r.sha256),
+      size: Number(r.size),
+      filename: String(r.filename),
+      uploadedAt: Number(r.uploaded_at),
+    };
+  }
+
+  deleteUpgradePackage(version: string, arch: UpgradeArch): { removed: UpgradePackage | null; stillReferencedSha256: boolean } {
+    return this.transaction(() => {
+      const removed = this.getUpgradePackage(version, arch);
+      if (!removed) return { removed: null, stillReferencedSha256: false };
+      this.db.prepare('DELETE FROM upgrade_packages WHERE version = ? AND arch = ?').run(version, arch);
+      const plans = this.db.prepare('SELECT target_uid, target_machine, envelope FROM upgrade_plans WHERE arch = ?')
+        .all(arch) as Record<string, unknown>[];
+      for (const row of plans) {
+        try {
+          const parsed = JSON.parse(String(row.envelope)) as ClientUpgrade;
+          if (parsed.version === version || parsed.sha256 === removed.sha256) {
+            this.db.prepare('DELETE FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?')
+              .run(arch, String(row.target_uid), String(row.target_machine));
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+      const ref = this.db.prepare('SELECT 1 FROM upgrade_packages WHERE sha256 = ? LIMIT 1').get(removed.sha256);
+      return { removed, stillReferencedSha256: Boolean(ref) };
+    });
+  }
+
+  private upgradeFloor(): number {
+    const floor = Number(this.getSetting('upgradeSequence') ?? 0);
+    if (!Number.isSafeInteger(floor) || floor < 0) throw new Error('invalid stored upgrade floor');
+    return floor;
+  }
+
+  publishUpgradePlan(make: (sequence: number) => ClientUpgrade, now: number): ClientUpgrade | null {
+    return this.transaction(() => {
+      const sequence = Math.max(now, this.upgradeFloor() + 1);
+      if (!Number.isSafeInteger(sequence)) throw new Error('invalid next upgrade sequence');
+      const plan = make(sequence);
+      this.db.prepare('DELETE FROM upgrade_plans WHERE expires_at < ?').run(now - 7 * 86_400_000);
+      const existing = this.db.prepare(
+        'SELECT 1 FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?',
+      ).get(plan.arch, plan.targetUid, plan.targetMachine);
+      if (!existing && Number(this.db.prepare('SELECT COUNT(*) AS n FROM upgrade_plans').get()?.n) >= 512) return null;
+      this.db.prepare(
+        'INSERT INTO upgrade_plans (arch, target_uid, target_machine, sequence, expires_at, envelope) VALUES (?, ?, ?, ?, ?, ?) ' +
+        'ON CONFLICT (arch, target_uid, target_machine) DO UPDATE SET sequence=excluded.sequence, expires_at=excluded.expires_at, envelope=excluded.envelope',
+      ).run(plan.arch, plan.targetUid, plan.targetMachine, plan.sequence, plan.expiresAt, JSON.stringify(plan));
+      this.setSetting('upgradeSequence', String(sequence));
+      return plan;
+    });
+  }
+
+  activeUpgradePlans(now = Date.now()): ClientUpgrade[] {
+    return this.db.prepare('SELECT envelope FROM upgrade_plans WHERE expires_at >= ? ORDER BY sequence DESC LIMIT 512')
+      .all(now).map((row) => JSON.parse(String(row.envelope)) as ClientUpgrade);
+  }
+
+  cancelUpgradePlans(): number {
+    const res = this.db.prepare('DELETE FROM upgrade_plans').run();
+    return Number(res.changes);
+  }
+
+  nextUpgradePlan(uid: string, machine: string, arch: UpgradeArch, now = Date.now()): ClientUpgrade | null {
+    const row = this.db.prepare(
+      "SELECT expires_at, envelope FROM upgrade_plans WHERE arch = ? AND (target_uid = '' OR target_uid = ?) AND " +
+      "(target_machine = '' OR target_machine = ?) ORDER BY sequence DESC LIMIT 1",
+    ).get(arch, uid, machine);
+    return row && Number(row.expires_at) >= now ? JSON.parse(String(row.envelope)) as ClientUpgrade : null;
+  }
+
+  recordUpgradeReport(sequence: number, username: string, machine: string, arch: string, version: string, status: UpgradeStatus): void {
+    this.transaction(() => {
+      this.db.prepare(
+        'INSERT INTO upgrade_reports (sequence, username, machine, arch, version, status, at) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+        "ON CONFLICT (sequence, username, machine) DO UPDATE SET arch=excluded.arch, version=excluded.version, status=excluded.status, at=excluded.at WHERE upgrade_reports.status != 'applied'",
+      ).run(sequence, username, machine, arch, version, status, Date.now());
+      this.db.exec('DELETE FROM upgrade_reports WHERE rowid NOT IN (SELECT rowid FROM upgrade_reports ORDER BY at DESC, rowid DESC LIMIT 300)');
+    });
+  }
+
+  recentUpgradeReports() {
+    return this.db.prepare(
+      'SELECT sequence, username, machine, arch, version, status, at FROM upgrade_reports ORDER BY at DESC, rowid DESC LIMIT 50',
     ).all();
   }
 

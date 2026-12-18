@@ -44,12 +44,19 @@ $prior = @{}
 foreach ($name in @('GOOS', 'GOARCH', 'CGO_ENABLED')) { $prior[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 $null = [IO.Directory]::CreateDirectory($destination)
 $temp = Join-Path $destination ('DeskPingNative-' + [Guid]::NewGuid().ToString('N') + '.exe')
+$verFile = Join-Path $PSScriptRoot '..\.github\preview-version'
+$agentVer = 'dev'
+if (Test-Path -LiteralPath $verFile) {
+    $rawVer = (Get-Content -LiteralPath $verFile -Raw).Trim()
+    if ($rawVer -match '^[vV]([0-9].*)$') { $rawVer = $Matches[1] }
+    if ($rawVer) { $agentVer = $rawVer }
+}
 Push-Location (Join-Path $PSScriptRoot '..\agent-native')
 try {
     $env:GOOS = 'windows'
     $env:GOARCH = if ($Architecture -eq 'x86') { '386' } else { 'amd64' }
     $env:CGO_ENABLED = '0'
-    & go build -mod=readonly -trimpath -ldflags "-H=windowsgui -X main.bundleDefaults=$embedded" -o $temp .
+    & go build -mod=readonly -trimpath -ldflags "-H=windowsgui -X main.agentVersion=$agentVer" -o $temp .
     if ($LASTEXITCODE -ne 0) { throw "Go build failed ($LASTEXITCODE)." }
     Move-Item -LiteralPath $temp -Destination $output -Force:$Force
     Get-FileHash -Algorithm SHA256 -LiteralPath $output

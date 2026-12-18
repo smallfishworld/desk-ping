@@ -1,5 +1,7 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   isLoopback, isPrivateLanAddress, isRoutingIPv4, routingAddressAllowed, routingInterfaces, routingSocketIPv4,
@@ -8,16 +10,20 @@ import {
 import {
   PROTOCOL_VERSION,
   ROUTING_STATUSES,
+  UPGRADE_STATUSES,
   toNotifyMessage,
   type AgentMessage,
+  type ClientUpgrade,
   type GatewayMessage,
   type Level,
   type NotifyItem,
   type Priority,
   type RoutingMigration,
   type StoredMessage,
+  type UpgradeArch,
 } from './protocol';
 import { Management } from './management';
+import { inspectUpgradeBinary, MAX_UPGRADE_BYTES, UpgradeStorage } from './client-upgrade';
 import { Store } from './store';
 import { ADMIN_HTML } from './admin';
 import { ADMIN_JS } from './admin-script';
@@ -25,8 +31,9 @@ import { DESKPING_ICO, DESKPING_SVG } from './icon';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
 import {
-  isRecord, isRoutingNonce, isRoutingPort, matchesRoutingPlan, normalizeRoutingLabel,
-  preflightRouting, publicRoutingPlan, RoutingIdentity, startRoutingDiscovery,
+  isRecord, isRoutingNonce, isRoutingPort, isSha256Hex, isUpgradeArch,
+  matchesRoutingPlan, matchesUpgradePlan, normalizeRoutingLabel, normalizeUpgradeVersion,
+  preflightRouting, publicRoutingPlan, publicUpgradePlan, RoutingIdentity, startRoutingDiscovery,
 } from './signed-routing';
 
 const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
@@ -40,18 +47,21 @@ interface AgentConn {
   username: string;
   machine: string;
   platform: string;
+  arch: string;
   agentVersion: string;
   ip: string;
   connectedAt: number;
   lastSeen: number;
   retry: Map<string, { due: number; delay: number }>;
   routingSent: Set<number> | null;
+  upgradeSent: Map<number, { version: string; arch: UpgradeArch }> | null;
 }
 
 export class Gateway {
   readonly management: Management;
   private cfg: GatewayConfig;
   private store: Store;
+  private readonly upgradeStorage: UpgradeStorage;
   readonly logger: Logger;
   readonly adminAuth: AdminAuth;
   private server: http.Server;
@@ -87,6 +97,7 @@ export class Gateway {
     if (!cfg.routing && !isLoopback(cfg.host)) cfg.routing = { discoveryPort: 38443 };
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
+    this.upgradeStorage = new UpgradeStorage(cfg.dataDir);
     if (cfg.routing) {
       try {
         const saved = this.store.getSetting('discovery.v1');
@@ -335,6 +346,215 @@ export class Gateway {
     return true;
   }
 
+  private sendUpgradePlan(agent: AgentConn, plan: ClientUpgrade): boolean {
+    const sent = agent.upgradeSent;
+    if (!sent || agent.ws.readyState !== WebSocket.OPEN || !matchesUpgradePlan(plan, agent.username, agent.machine, agent.arch)) {
+      return false;
+    }
+    send(agent.ws, plan);
+    sent.set(plan.sequence, { version: plan.version, arch: plan.arch });
+    if (sent.size > 32) sent.delete(sent.keys().next().value!);
+    return true;
+  }
+
+  private upgradeStatus(): unknown {
+    let total = 0;
+    let amd64 = 0;
+    let x86 = 0;
+    for (const set of this.agents.values()) {
+      for (const a of set) {
+        if (!a.upgradeSent) continue;
+        total++;
+        if (a.arch === 'amd64') amd64++;
+        else if (a.arch === '386') x86++;
+      }
+    }
+    return {
+      enabled: this.routing !== null,
+      packages: this.store.listUpgradePackages(),
+      plans: this.routing ? this.store.activeUpgradePlans().map(publicUpgradePlan) : [],
+      reports: this.store.recentUpgradeReports(),
+      eligible: { total, amd64, '386': x86 },
+    };
+  }
+
+  private handleUpgradeDownload(res: http.ServerResponse, url: URL): void {
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    const sha256 = (url.searchParams.get('sha256') ?? '').trim().toLowerCase();
+    if (!isSha256Hex(sha256)) return json(res, 400, { error: 'invalid sha256' });
+    const pkg = this.store.findUpgradePackageBySha256(sha256);
+    const filePath = pkg ? this.upgradeStorage.filePath(sha256) : null;
+    if (!pkg || !filePath) return json(res, 404, { error: 'upgrade package not found' });
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      return json(res, 404, { error: 'upgrade package missing' });
+    }
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-length': String(stat.size),
+      'content-disposition': 'attachment; filename="DeskPingNative.exe"',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.destroyed) res.destroy();
+    });
+    stream.pipe(res);
+  }
+
+  private handleUpgradeUpload(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
+    res.setHeader('cache-control', 'no-store');
+    const rawVersion = url.searchParams.get('version') ?? req.headers['x-upgrade-version'];
+    const version = normalizeUpgradeVersion(rawVersion);
+    if (!version) {
+      return json(res, 400, { error: '版本号格式无效，例如 0.1.0-preview.11' });
+    }
+    const rawName = url.searchParams.get('filename') ?? req.headers['x-upgrade-filename'];
+    const filename = typeof rawName === 'string' && rawName.trim()
+      ? path.basename(rawName.trim()).slice(0, 120)
+      : 'DeskPingNative.exe';
+    readBinaryBody(req, MAX_UPGRADE_BYTES, (err, body, tooLarge) => {
+      if (err) return json(res, tooLarge ? 413 : 400, { error: tooLarge ? '客户端文件超过 32 MiB 上限' : err.message });
+      if (this.stopping || !this.checkAdmin(req, res)) return;
+      const inspected = inspectUpgradeBinary(body);
+      if (!inspected.ok) return json(res, 400, { error: inspected.error });
+      try {
+        const previous = this.store.getUpgradePackage(version, inspected.arch);
+        this.upgradeStorage.save(inspected.sha256, body);
+        const pkg = {
+          version,
+          arch: inspected.arch,
+          sha256: inspected.sha256,
+          size: inspected.size,
+          filename,
+          uploadedAt: Date.now(),
+        };
+        this.store.saveUpgradePackage(pkg);
+        if (previous && previous.sha256 !== pkg.sha256 && !this.store.findUpgradePackageBySha256(previous.sha256)) {
+          this.upgradeStorage.remove(previous.sha256);
+        }
+        this.store.audit('upgrade_upload', `${pkg.version} ${pkg.arch} sha256=${pkg.sha256.slice(0, 12)} size=${pkg.size}`);
+        this.logger.info(`已上传客户端升级包 version=${pkg.version} arch=${pkg.arch} size=${pkg.size}`);
+        json(res, 200, { package: pkg });
+      } catch {
+        this.logger.error('保存客户端升级包失败；请检查数据目录权限');
+        json(res, 500, { error: '保存升级包失败，请检查网关数据目录权限' });
+      }
+    });
+  }
+
+  private handleUpgradeDelete(req: http.IncomingMessage, res: http.ServerResponse): void {
+    res.setHeader('cache-control', 'no-store');
+    readBody(req, (err, body) => {
+      if (err || body.length > 1024) return json(res, 400, { error: '请求过大或无效' });
+      if (!this.checkAdmin(req, res)) return;
+      let input: unknown;
+      try { input = JSON.parse(body); } catch { return json(res, 400, { error: '请求不是有效的 JSON' }); }
+      if (!isRecord(input)) return json(res, 400, { error: '无效的删除请求' });
+      const version = normalizeUpgradeVersion(input.version);
+      if (!version || !isUpgradeArch(input.arch)) return json(res, 400, { error: '请提供有效的版本号和架构' });
+      try {
+        const result = this.store.deleteUpgradePackage(version, input.arch);
+        if (!result.removed) return json(res, 404, { error: '未找到该升级包' });
+        if (!result.stillReferencedSha256) this.upgradeStorage.remove(result.removed.sha256);
+        this.store.audit('upgrade_delete', `${version} ${input.arch}`);
+        this.logger.info(`已删除客户端升级包 version=${version} arch=${input.arch}`);
+        json(res, 200, { ok: true });
+      } catch {
+        json(res, 500, { error: '删除升级包失败' });
+      }
+    });
+  }
+
+  private handleUpgradePublish(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const identity = this.routing;
+    if (!identity) {
+      return json(res, 403, { error: '仅本机监听未启用签名身份时，不允许下发自动升级。' });
+    }
+    res.setHeader('cache-control', 'no-store');
+    readBody(req, (err, body) => {
+      if (err || body.length > 2048) return json(res, 400, { error: '请求过大或无效' });
+      if (!this.checkAdmin(req, res)) return;
+      let input: unknown;
+      try { input = JSON.parse(body); } catch { return json(res, 400, { error: '请求不是有效的 JSON' }); }
+      if (!isRecord(input) || Object.keys(input).some(k => !['version', 'arches', 'targetUid', 'targetMachine', 'confirmAll'].includes(k))) {
+        return json(res, 400, { error: '请检查下发参数' });
+      }
+      const version = normalizeUpgradeVersion(input.version);
+      if (!version) return json(res, 400, { error: '请选择有效的目标版本' });
+      const targetUid = normalizeRoutingLabel(input.targetUid === undefined ? '' : input.targetUid);
+      const targetMachine = normalizeRoutingLabel(input.targetMachine === undefined ? '' : input.targetMachine);
+      if (targetUid === null || targetMachine === null ||
+          (input.confirmAll !== undefined && typeof input.confirmAll !== 'boolean') ||
+          (!targetUid && !targetMachine && input.confirmAll !== true) ||
+          ((targetUid || targetMachine) && input.confirmAll === true)) {
+        return json(res, 400, { error: '填写要灰度的用户名或机器名，或显式确认全量；请勿同时使用两种范围' });
+      }
+      let packages = this.store.listUpgradePackagesByVersion(version);
+      if (input.arches !== undefined) {
+        if (!Array.isArray(input.arches) || !input.arches.length || !input.arches.every(a => isUpgradeArch(a))) {
+          return json(res, 400, { error: '架构筛选无效' });
+        }
+        const wanted = new Set(input.arches);
+        packages = packages.filter(p => wanted.has(p.arch));
+      }
+      if (!packages.length) return json(res, 404, { error: `版本 ${version} 暂无已上传的通用版客户端安装包` });
+      for (const pkg of packages) {
+        if (!this.upgradeStorage.filePath(pkg.sha256)) {
+          return json(res, 409, { error: `安装包 ${pkg.version} (${pkg.arch}) 磁盘文件缺失，请重新上传` });
+        }
+      }
+      const now = Date.now();
+      const plans: ClientUpgrade[] = [];
+      try {
+        for (const pkg of packages) {
+          const plan = this.store.publishUpgradePlan(
+            sequence => identity.upgrade({
+              version: pkg.version,
+              arch: pkg.arch,
+              sha256: pkg.sha256,
+              size: pkg.size,
+              sequence,
+              targetUid,
+              targetMachine,
+              now,
+            }),
+            now,
+          );
+          if (!plan) return json(res, 409, { error: '在途升级计划过多；请先取消旧计划或清理过期项' });
+          plans.push(plan);
+        }
+      } catch {
+        return json(res, 500, { error: '签发升级计划失败，请检查数据目录' });
+      }
+      let eligible = 0;
+      let alreadyCurrent = 0;
+      for (const set of this.agents.values()) {
+        for (const agent of set) {
+          for (const plan of plans) {
+            if (!matchesUpgradePlan(plan, agent.username, agent.machine, agent.arch)) continue;
+            if (normalizeUpgradeVersion(agent.agentVersion) === plan.version) {
+              alreadyCurrent++;
+              continue;
+            }
+            if (this.sendUpgradePlan(agent, plan)) eligible++;
+          }
+        }
+      }
+      const audience = targetUid || targetMachine ? JSON.stringify({ targetUid, targetMachine }) : 'all';
+      this.store.audit(
+        'client_upgrade',
+        `version=${version} arches=${packages.map(p => p.arch).join(',')} target=${audience} eligible=${eligible}`,
+      );
+      this.logger.info(`已签发客户端静默升级 version=${version} target=${audience} eligible=${eligible}`);
+      json(res, 200, { plans: plans.map(publicUpgradePlan), eligible, alreadyCurrent });
+    });
+  }
+
   // ---------- HTTP ----------
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse, mode: 'api' | 'admin' | 'both' = 'both'): void {
     if (this.stopping) return json(res, 503, { error: 'shutting down' });
@@ -361,6 +581,9 @@ export class Gateway {
     }
     if (mode !== 'admin' && req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
+    }
+    if (mode !== 'admin' && req.method === 'GET' && url.pathname === '/api/v1/upgrade/download') {
+      return this.handleUpgradeDownload(res, url);
     }
     if (mode === 'api') {
       return json(res, 404, { error: 'not found' });
@@ -397,6 +620,30 @@ export class Gateway {
     if (req.method === 'POST' && (url.pathname === '/api/v1/admin/migrate' || url.pathname === '/api/v1/admin/routing/preflight')) {
       if (!this.checkAdmin(req, res)) return;
       return this.handleRoutingAdmin(req, res, url.pathname.endsWith('/migrate'));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/upgrades') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, this.upgradeStatus());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/upgrades/upload') {
+      if (!this.checkAdmin(req, res)) return;
+      return this.handleUpgradeUpload(req, res, url);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/upgrades/delete') {
+      if (!this.checkAdmin(req, res)) return;
+      return this.handleUpgradeDelete(req, res);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/upgrades/publish') {
+      if (!this.checkAdmin(req, res)) return;
+      return this.handleUpgradePublish(req, res);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/upgrades/cancel') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      const cleared = this.store.cancelUpgradePlans();
+      this.store.audit('upgrade_cancel', `cleared=${cleared}`);
+      return json(res, 200, { cleared });
     }
     if (req.method === 'GET' && url.pathname === '/admin/app.js') {
       res.writeHead(200, {
@@ -566,7 +813,9 @@ export class Gateway {
           username: a.username,
           machine: a.machine,
           platform: a.platform,
+          arch: a.arch,
           agentVersion: a.agentVersion,
+          enrolled: a.routingSent !== null,
           ip: a.ip,
           connectedAt: a.connectedAt,
         })),
@@ -826,30 +1075,33 @@ export class Gateway {
           return;
         }
         if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
-            [msg.machine, msg.platform, msg.agentVersion].some((v) => v !== undefined && typeof v !== 'string')) {
+            [msg.machine, msg.platform, msg.agentVersion, msg.arch].some((v) => v !== undefined && typeof v !== 'string')) {
           ws.close(4002, 'first message must be register');
           return;
         }
         clearTimeout(registerTimeout);
         const username = msg.username.trim().toLowerCase();
+        const arch = isUpgradeArch(msg.arch) ? msg.arch : '';
         conn = {
           ws,
           username,
           machine: msg.machine ?? '',
           platform: msg.platform ?? '',
+          arch,
           agentVersion: msg.agentVersion ?? '',
           ip: req.socket.remoteAddress ?? '',
           connectedAt: Date.now(),
           lastSeen: Date.now(),
           retry: new Map(),
           routingSent: routingVerified ? new Set<number>() : null,
+          upgradeSent: routingVerified ? new Map() : null,
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
         this.logger.info(`agent 注册 ${username}@${conn.machine} ip=${conn.ip}`);
         this.store.audit(
           'register',
-          `${username}@${conn.machine} platform=${msg.platform ?? ''} agent=${msg.agentVersion ?? ''} ip=${req.socket.remoteAddress ?? ''}`,
+          `${username}@${conn.machine} platform=${msg.platform ?? ''}${arch ? '/' + arch : ''} agent=${msg.agentVersion ?? ''} ip=${req.socket.remoteAddress ?? ''}`,
         );
         send(ws, {
           type: 'registered',
@@ -860,9 +1112,16 @@ export class Gateway {
         if (routingVerified) {
           const uid = normalizeRoutingLabel(username);
           const machine = normalizeRoutingLabel(conn.machine);
+          let sentMigration = false;
           if (uid && machine !== null) {
             const plan = this.store.nextRoutingPlan(uid, machine);
-            if (plan) this.sendRoutingPlan(conn, plan);
+            if (plan) sentMigration = this.sendRoutingPlan(conn, plan);
+            if (!sentMigration && isUpgradeArch(conn.arch)) {
+              const upgradePlan = this.store.nextUpgradePlan(uid, machine, conn.arch);
+              if (upgradePlan && normalizeUpgradeVersion(conn.agentVersion) !== upgradePlan.version) {
+                this.sendUpgradePlan(conn, upgradePlan);
+              }
+            }
           }
         }
         // offline flush, in order
@@ -883,6 +1142,20 @@ export class Gateway {
         if (uid && machine !== null && conn.routingSent.delete(msg.sequence)) {
           try { this.store.recordRoutingReport(msg.sequence, uid, machine, msg.status); }
           catch { this.logger.error('无法保存签名迁移回报；请检查网关数据目录'); }
+        }
+      }
+      if (msg.type === 'upgrade_result' && conn.upgradeSent?.has(msg.sequence) && UPGRADE_STATUSES.includes(msg.status)) {
+        const uid = normalizeRoutingLabel(conn.username);
+        const machine = normalizeRoutingLabel(conn.machine);
+        const meta = conn.upgradeSent.get(msg.sequence);
+        if (uid && machine !== null && meta && conn.upgradeSent.delete(msg.sequence)) {
+          const ver = normalizeUpgradeVersion(msg.version) ?? meta.version;
+          try {
+            this.store.recordUpgradeReport(msg.sequence, uid, machine, meta.arch, ver, msg.status);
+            this.logger.info(`客户端升级反馈 ${uid}@${machine} #${msg.sequence} v=${ver} (${meta.arch}) status=${msg.status}`);
+          } catch {
+            this.logger.error('无法保存客户端升级回报；请检查网关数据目录');
+          }
         }
       }
       // pong: lastSeen already updated
@@ -1038,6 +1311,33 @@ function readBody(req: http.IncomingMessage, cb: (err: Error | null, body: strin
   });
   req.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
   req.on('error', (e) => finish(e));
+}
+
+function readBinaryBody(
+  req: http.IncomingMessage,
+  maxBytes: number,
+  cb: (err: Error | null, body: Buffer, tooLarge: boolean) => void,
+): void {
+  let finished = false;
+  const finish = (err: Error | null, body = Buffer.alloc(0), tooLarge = false): void => {
+    if (finished) return;
+    finished = true;
+    cb(err, body, tooLarge);
+  };
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on('data', (c: Buffer) => {
+    if (finished) return;
+    size += c.length;
+    if (size > maxBytes) {
+      req.destroy();
+      finish(new Error('body too large'), Buffer.alloc(0), true);
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => finish(null, Buffer.concat(chunks), false));
+  req.on('error', (e) => finish(e, Buffer.alloc(0), false));
 }
 
 function timingSafeEqual(a: string, b: string): boolean {

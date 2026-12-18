@@ -97,7 +97,7 @@ test('admin uses modern sidebar console and keeps all management sections, API g
   assert.match(ADMIN_HTML, /<link rel="icon" href="\/favicon\.ico">/);
   assert.equal((ADMIN_HTML.match(/<main\b/g) ?? []).length, 1);
   assert.equal((ADMIN_HTML.match(/<nav class="sidebar"/g) ?? []).length, 1);
-  for (const view of ['overview', 'history', 'api', 'routing', 'settings', 'logs']) {
+  for (const view of ['overview', 'history', 'api', 'routing', 'upgrade', 'settings', 'logs']) {
     assert.match(ADMIN_HTML, new RegExp('data-view="' + view + '"'));
     assert.match(ADMIN_HTML, new RegExp('data-nav="' + view + '"'));
   }
@@ -122,7 +122,10 @@ test('admin uses modern sidebar console and keeps all management sections, API g
   assert.match(ADMIN_HTML, /id="routingTrust" readonly/);
   assert.match(ADMIN_HTML, /id="routingForm"[^>]+method="post"/);
   assert.match(ADMIN_HTML, /<dialog id="routingConfirm"[^>]+aria-labelledby="routingConfirmTitle"/);
-  for (const id of ['agents', 'queue', 'history', 'logView', 'audit', 'testInbox']) {
+  assert.match(ADMIN_HTML, /id="upgradeUploadForm"[^>]+method="post"/);
+  assert.match(ADMIN_HTML, /id="upgradePublishForm"[^>]+method="post"/);
+  assert.match(ADMIN_HTML, /<dialog id="upgradeConfirm"[^>]+aria-labelledby="upgradeConfirmTitle"/);
+  for (const id of ['agents', 'queue', 'history', 'logView', 'audit', 'testInbox', 'upgradePackages', 'upgradeReports']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
   }
   for (const id of ['testForm', 'historyForm', 'settingsForm', 'logPauseBtn', 'logout']) {

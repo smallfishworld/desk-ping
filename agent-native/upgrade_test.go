@@ -1,0 +1,302 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"deskping/nativeagent/internal/provision"
+)
+
+func buildSyntheticPEFixture(t *testing.T, arch string, signed, omitSlot bool) []byte {
+	t.Helper()
+	const peOffset = 0x80
+	directories := 112
+	if arch == "386" {
+		directories = 96
+	}
+	optSize := directories + 128
+	headerEnd := peOffset + 24 + optSize
+	tail := []byte(provision.DefaultSlot)
+	if omitSlot {
+		tail = []byte("MISSING_V3_SLOT")
+	}
+	buf := make([]byte, headerEnd+len(tail)+64)
+	copy(buf[0:2], "MZ")
+	binary.LittleEndian.PutUint32(buf[60:64], peOffset)
+	copy(buf[peOffset:peOffset+4], "PE\x00\x00")
+	if arch == "386" {
+		binary.LittleEndian.PutUint16(buf[peOffset+4:], 0x014c)
+	} else {
+		binary.LittleEndian.PutUint16(buf[peOffset+4:], 0x8664)
+	}
+	binary.LittleEndian.PutUint16(buf[peOffset+20:], uint16(optSize))
+	start := peOffset + 24
+	if arch == "386" {
+		binary.LittleEndian.PutUint16(buf[start:], 0x010b)
+	} else {
+		binary.LittleEndian.PutUint16(buf[start:], 0x020b)
+	}
+	binary.LittleEndian.PutUint32(buf[start+directories-4:], 16)
+	if signed {
+		binary.LittleEndian.PutUint32(buf[start+directories+32:], 0x2000)
+		binary.LittleEndian.PutUint32(buf[start+directories+36:], 0x100)
+	}
+	copy(buf[headerEnd+16:], tail)
+	return buf
+}
+
+func signUpgradePlan(t *testing.T, priv ed25519.PrivateKey, version, arch, shaHex string, size int64, seq int64, uid, machine string) clientUpgrade {
+	t.Helper()
+	now := time.Now().UnixMilli()
+	up := clientUpgrade{
+		Type:          "client_upgrade",
+		V:             1,
+		Version:       version,
+		Arch:          arch,
+		SHA256:        shaHex,
+		Size:          size,
+		Sequence:      seq,
+		IssuedAt:      now,
+		ExpiresAt:     now + upgradePlanLife.Milliseconds(),
+		TargetUID:     uid,
+		TargetMachine: machine,
+	}
+	sig := ed25519.Sign(priv, []byte(up.signatureText()))
+	up.Sig = base64.RawURLEncoding.EncodeToString(sig)
+	return up
+}
+
+func TestNormalizeAndVerifyUpgradePlan(t *testing.T) {
+	if got := normalizeUpgradeVersion(" v0.1.0-preview.11 "); got != "0.1.0-preview.11" {
+		t.Fatalf("unexpected normalized version: %q", got)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := time.Now().UnixMilli() + 100
+	shaHex := strings.Repeat("a", 64)
+	up := signUpgradePlan(t, priv, "0.1.0-preview.11", "amd64", shaHex, 1024, seq, "alice", "alice-pc")
+	if !up.authentic(pub) {
+		t.Fatal("expected authentic upgrade plan")
+	}
+	if !up.forAgent("ALICE", "alice-pc", "amd64") {
+		t.Fatal("expected case-insensitive uid/machine match")
+	}
+	if up.forAgent("ALICE", "alice-pc", "386") {
+		t.Fatal("mismatched arch should not match")
+	}
+	tampered := up
+	tampered.SHA256 = strings.Repeat("b", 64)
+	if tampered.authentic(pub) {
+		t.Fatal("tampered sha256 must fail verification")
+	}
+}
+
+func TestTransplantConfigSlot(t *testing.T) {
+	generic := buildSyntheticPEFixture(t, "amd64", false, false)
+	encodedSlot, err := provision.Encode(provision.Parameters{
+		Host:      "192.168.10.20",
+		Port:      8443,
+		Duration:  8,
+		Sound:     false,
+		TrustCode: "DP1." + base64.RawURLEncoding.EncodeToString(make([]byte, 32)) + ".38443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched, err := transplantConfigSlot(generic, encodedSlot, "", "amd64")
+	if err != nil {
+		t.Fatalf("transplant failed: %v", err)
+	}
+	if len(patched) != len(generic) {
+		t.Fatalf("size mismatch: %d != %d", len(patched), len(generic))
+	}
+	marker := []byte(provision.DefaultSlot)
+	idx := bytes.Index(generic, marker)
+	if !bytes.Equal(generic[:idx], patched[:idx]) || !bytes.Equal(generic[idx+len(marker):], patched[idx+len(marker):]) {
+		t.Fatal("bytes outside reserved config slot changed")
+	}
+	decoded, present, err := provision.Decode(string(patched[idx : idx+len(marker)]))
+	if err != nil || !present || decoded.Host != "192.168.10.20" {
+		t.Fatalf("unexpected decoded config: %+v present=%v err=%v", decoded, present, err)
+	}
+
+	if _, err := transplantConfigSlot(generic, encodedSlot, "", "386"); err == nil {
+		t.Fatal("expected arch mismatch error")
+	}
+	if _, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", true, false), encodedSlot, "", "amd64"); err == nil {
+		t.Fatal("expected signed PE rejection")
+	}
+	if _, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", false, true), encodedSlot, "", "amd64"); err == nil {
+		t.Fatal("expected missing v3 slot rejection")
+	}
+}
+
+func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
+	entry := os.Getenv("DESKPING_GATEWAY_TEST_ENTRY")
+	if entry == "" {
+		t.Skip("set DESKPING_GATEWAY_TEST_ENTRY to server/dist/src/index.js")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	host := fixturePrivateAddress(t)
+	gw := startSignedGatewayProcess(t, ctx, entry, t.TempDir(), host, 0, 0, false)
+	pe := buildSyntheticPEFixture(t, "amd64", false, false)
+	sum := sha256.Sum256(pe)
+	peSha := hex.EncodeToString(sum[:])
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades/upload?version=0.1.0-preview.11", gw.Host, gw.adminPort),
+		bytes.NewReader(pe))
+	req.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+	req.Header.Set("content-type", "application/octet-stream")
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("upload failed with %d", resp.StatusCode)
+	}
+
+	// Stage embedded v3 config slot temporarily so transplantConfigSlot copies real enrolled TrustCode.
+	prevSlot := offlineSlot
+	encodedSlot, err := provision.Encode(provision.Parameters{
+		Host:      gw.Host,
+		Port:      gw.Port,
+		Duration:  8,
+		Sound:     false,
+		TrustCode: gw.trustCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineSlot = encodedSlot
+	defer func() { offlineSlot = prevSlot }()
+
+	applied := make(chan []byte, 1)
+	restarted := make(chan struct{}, 1)
+	done := make(chan struct{})
+	c := &client{
+		cfg:            config{Host: gw.Host, Port: gw.Port, Duration: 8, TrustCode: gw.trustCode},
+		user:           "upuser",
+		machine:        "UP-PC",
+		arch:           "amd64",
+		version:        "0.1.0-preview.10",
+		routeStatePath: t.TempDir() + "/route.json",
+		applyUpgradeFn: func(patched []byte) (string, error) {
+			applied <- patched
+			return "applied", nil
+		},
+		ui: hooks{
+			status:  func(string) {},
+			notify:  func(notice) {},
+			restart: func() { close(restarted) },
+		},
+	}
+	go func() {
+		defer close(done)
+		c.run(ctx)
+	}()
+
+	// Wait for agent registration before publishing upgrade
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ovReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/overview", gw.Host, gw.adminPort), nil)
+		ovReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+		ovResp, err := (&http.Client{}).Do(ovReq)
+		if err == nil {
+			var ov struct {
+				Agents []struct{ Username string }
+			}
+			_ = json.NewDecoder(ovResp.Body).Decode(&ov)
+			ovResp.Body.Close()
+			if len(ov.Agents) > 0 {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	pubBody, _ := json.Marshal(map[string]any{
+		"version":       "0.1.0-preview.11",
+		"targetUid":     "upuser",
+		"targetMachine": "UP-PC",
+	})
+	pubReq, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades/publish", gw.Host, gw.adminPort),
+		bytes.NewReader(pubBody))
+	pubReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+	pubReq.Header.Set("content-type", "application/json")
+	pubResp, err := (&http.Client{}).Do(pubReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubResp.Body.Close()
+	if pubResp.StatusCode != 200 {
+		t.Fatalf("publish failed with %d", pubResp.StatusCode)
+	}
+
+	select {
+	case patched := <-applied:
+		if len(patched) != len(pe) || peSha == "" {
+			t.Fatal("unexpected patched length")
+		}
+		idx := bytes.Index(pe, []byte(provision.DefaultSlot))
+		decoded, present, err := provision.Decode(string(patched[idx : idx+len(provision.DefaultSlot)]))
+		if err != nil || !present || decoded.TrustCode != gw.trustCode {
+			t.Fatalf("patched exe did not preserve TrustCode: present=%v err=%v", present, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for client upgrade apply")
+	}
+
+	select {
+	case <-restarted:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for restart hook")
+	}
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("client.run did not exit after upgrade restart")
+	}
+
+	// Verify gateway recorded 'applied' report
+	stReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades", gw.Host, gw.adminPort), nil)
+	stReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+	stResp, err := (&http.Client{}).Do(stReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stResp.Body.Close()
+	var st struct {
+		Reports []struct {
+			Username string
+			Version  string
+			Status   string
+		}
+	}
+	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Reports) != 1 || st.Reports[0].Status != "applied" || st.Reports[0].Username != "upuser" || st.Reports[0].Version != "0.1.0-preview.11" {
+		t.Fatalf("unexpected upgrade reports: %+v", st.Reports)
+	}
+}

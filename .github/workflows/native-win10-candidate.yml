@@ -57,9 +57,15 @@ jobs:
         run: |
           $env:CGO_ENABLED = '0'
           $env:GOARCH = '${{ matrix.goarch }}'
+          $agentVer = 'dev'
+          if (Test-Path '../.github/preview-version') {
+            $rawVer = (Get-Content -Raw '../.github/preview-version').Trim()
+            if ($rawVer -match '^[vV]([0-9].*)$') { $rawVer = $Matches[1] }
+            if ($rawVer) { $agentVer = $rawVer }
+          }
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o ../dist/generic/DeskPingNative.exe .
+          go build -mod=readonly -trimpath -ldflags "-H=windowsgui -X main.agentVersion=$agentVer" -o ../dist/generic/DeskPingNative.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash ../dist/generic/DeskPingNative.exe -Algorithm SHA256 | Format-List
       - name: Build an explicit localhost HTTP fixture

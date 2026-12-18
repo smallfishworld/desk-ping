@@ -49,10 +49,11 @@ func (t *tray) connect() {
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.disconnect = cancel
 	machine, _ := os.Hostname()
-	c := &client{cfg: t.cfg, user: user, machine: machine}
+	c := &client{cfg: t.cfg, user: user, machine: machine, exePath: t.exe, noAutostart: t.noAutostart}
 	c.ui = hooks{
-		status: func(s string) { t.post(ctx, uiEvent{generation: generation, status: &s}) },
-		notify: func(n notice) { t.post(ctx, uiEvent{generation: generation, notice: &n}) },
+		status:  func(s string) { t.post(ctx, uiEvent{generation: generation, status: &s}) },
+		notify:  func(n notice) { t.post(ctx, uiEvent{generation: generation, notice: &n}) },
+		restart: func() { t.post(ctx, uiEvent{generation: generation, restart: true}) },
 	}
 	go c.run(ctx)
 }

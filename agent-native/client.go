@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+var agentVersion = "dev"
 
 type notice struct {
 	ID        string
@@ -49,8 +52,9 @@ func yieldCard(active []notice, waiting int, now time.Time) int {
 func (n notice) expired() bool { return n.ExpiresAt > 0 && time.Now().UnixMilli() >= n.ExpiresAt }
 
 type hooks struct {
-	status func(string)
-	notify func(notice)
+	status  func(string)
+	notify  func(notice)
+	restart func()
 }
 
 type client struct {
@@ -59,6 +63,25 @@ type client struct {
 	machine        string
 	ui             hooks
 	routeStatePath string // Empty in shipped EXEs; unit tests isolate the application journal.
+	arch           string
+	version        string
+	exePath        string
+	noAutostart    bool
+	applyUpgradeFn func(patched []byte) (string, error)
+}
+
+func (c *client) effectiveArch() string {
+	if c.arch != "" {
+		return c.arch
+	}
+	return runtime.GOARCH
+}
+
+func (c *client) effectiveVersion() string {
+	if c.version != "" {
+		return c.version
+	}
+	return agentVersion
 }
 
 func (c *client) run(ctx context.Context) {
@@ -85,6 +108,9 @@ func (c *client) run(ctx context.Context) {
 		started := time.Now()
 		if active != nil {
 			active, err = c.serveConnection(ctx, active, routes)
+			if errors.Is(err, errUpgradeRestart) {
+				return
+			}
 			if active != nil {
 				delay = time.Second
 				continue
@@ -215,7 +241,12 @@ func (c *client) openSession(ctx context.Context, cfg config, routes *trustedRou
 		}
 	}
 	if err := writeFrame(verifyCtx, conn, map[string]any{
-		"type": "register", "username": c.user, "machine": c.machine, "platform": "windows", "agentVersion": "native-preview",
+		"type":         "register",
+		"username":     c.user,
+		"machine":      c.machine,
+		"platform":     "windows",
+		"arch":         c.effectiveArch(),
+		"agentVersion": c.effectiveVersion(),
 	}); err != nil {
 		return nil, err
 	}
@@ -249,6 +280,12 @@ func (c *client) session(ctx context.Context) error {
 type routeCandidate struct {
 	active *registeredConn
 	err    error
+}
+
+type upgradeOutcome struct {
+	sequence int64
+	version  string
+	status   string
 }
 
 func (c *client) verifyCandidate(ctx context.Context, base config, routes *trustedRoutes, plan routeMigration) <-chan routeCandidate {
@@ -306,9 +343,18 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 			stopCandidate()
 		}
 	}()
+	var upgradeDone <-chan upgradeOutcome
+	var stopUpgrade context.CancelFunc
+	defer func() {
+		if stopUpgrade != nil {
+			stopUpgrade()
+		}
+	}()
 	var plan routeMigration
 	var lastAttempt int64
 	var lastAttemptAt time.Time
+	var lastUpgradeSeq int64
+	var lastUpgradeAt time.Time
 	var sourceError error
 	result := func(sequence int64, status string) {
 		if source == nil {
@@ -318,8 +364,18 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 		defer finish()
 		_ = writeFrame(deadline, conn, map[string]any{"type": "routing_result", "sequence": sequence, "status": status})
 	}
+	upgradeReport := func(sequence int64, version, status string) {
+		if source == nil {
+			return
+		}
+		deadline, finish := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer finish()
+		_ = writeFrame(deadline, conn, map[string]any{
+			"type": "upgrade_result", "sequence": sequence, "version": version, "status": status,
+		})
+	}
 	for {
-		if source == nil && candidate == nil {
+		if source == nil && candidate == nil && upgradeDone == nil {
 			return nil, sourceError
 		}
 		select {
@@ -330,6 +386,17 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				if err := writeFrame(ctx, conn, map[string]any{"type": "ack", "id": id}); err != nil {
 					source, sourceError = nil, err
 				}
+			}
+		case upOut := <-upgradeDone:
+			stopUpgrade()
+			stopUpgrade, upgradeDone = nil, nil
+			upgradeReport(upOut.sequence, upOut.version, upOut.status)
+			if upOut.status == "applied" {
+				c.ui.status("客户端已升级到 " + upOut.version + "，正在重启")
+				if c.ui.restart != nil {
+					c.ui.restart()
+				}
+				return nil, errUpgradeRestart
 			}
 		case outcome := <-candidate:
 			stopCandidate()
@@ -419,6 +486,52 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				check, stop := context.WithCancel(ctx)
 				stopCandidate = stop
 				candidate = c.verifyCandidate(check, s.cfg, routes, plan)
+			case "client_upgrade":
+				if routes == nil || len(wire.data) > routeFrameLimit {
+					continue
+				}
+				var up clientUpgrade
+				if strictJSON(wire.data, &up) != nil || !up.authentic(routes.key) || !up.forAgent(c.user, c.machine, c.effectiveArch()) {
+					continue
+				}
+				if normalizeUpgradeVersion(c.effectiveVersion()) == up.Version {
+					upgradeReport(up.Sequence, up.Version, "already_current")
+					continue
+				}
+				now := time.Now()
+				if !routeFresh(up.IssuedAt, up.ExpiresAt, now) {
+					upgradeReport(up.Sequence, up.Version, "expired")
+					continue
+				}
+				if upgradeDone != nil || (up.Sequence == lastUpgradeSeq && now.Sub(lastUpgradeAt) < 60*time.Second) {
+					continue
+				}
+				lastUpgradeSeq, lastUpgradeAt = up.Sequence, now
+				upCtx, stop := context.WithCancel(ctx)
+				stopUpgrade = stop
+				ch := make(chan upgradeOutcome, 1)
+				upgradeDone = ch
+				c.ui.status("正在静默下载客户端更新 " + up.Version)
+				go func(target clientUpgrade, arch string) {
+					raw, dlErrStatus := downloadUpgrade(upCtx, s.cfg, target.SHA256, target.Size)
+					if dlErrStatus != "" {
+						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: dlErrStatus}
+						return
+					}
+					patched, err := transplantConfigSlot(raw, offlineSlot, bundleDefaults, arch)
+					if err != nil {
+						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: "slot_failed"}
+						return
+					}
+					apply := c.applyUpgradeFn
+					if apply == nil {
+						apply = func(data []byte) (string, error) {
+							return stageAndLaunchUpgrade(c.exePath, data, c.noAutostart)
+						}
+					}
+					status, _ := apply(patched)
+					ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: status}
+				}(up, c.effectiveArch())
 			}
 		}
 	}

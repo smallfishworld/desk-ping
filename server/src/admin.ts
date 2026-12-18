@@ -372,6 +372,7 @@ tbody tr:last-child td{border-block-end:0}
       <button type="button" class="nav-item" data-nav="api"><span class="nav-dot"></span>应用与 API 接入</button>
       <div class="nav-group">运维与配置</div>
       <button type="button" class="nav-item" data-nav="routing"><span class="nav-dot"></span>路由与发现</button>
+      <button type="button" class="nav-item" data-nav="upgrade"><span class="nav-dot"></span>客户端升级</button>
       <button type="button" class="nav-item" data-nav="settings"><span class="nav-dot"></span>系统设置</button>
       <button type="button" class="nav-item" data-nav="logs"><span class="nav-dot"></span>运行与审计日志</button>
       <div class="sidebar-foot">API 与管理端口已分离，业务洪峰不会阻塞后台操作。</div>
@@ -612,7 +613,86 @@ tbody tr:last-child td{border-block-end:0}
         </details>
       </section>
 
-      <!-- View 5: Settings -->
+      <!-- View 5: Client Upgrade -->
+      <section class="view" data-view="upgrade" hidden>
+        <div class="view-head">
+          <div>
+            <h1>客户端自动升级</h1>
+            <p>上传通用版 <code>DeskPingNative.exe</code>，向已登记信任码的 Windows 客户端静默下发并自动重启更新。</p>
+          </div>
+        </div>
+        <p id="upgradeState" class="muted">正在读取升级状态…</p>
+
+        <div class="grid-2">
+          <section class="panel">
+            <h2 id="upgradeUploadTitle">上传客户端安装包</h2>
+            <p class="muted">请上传未配对的通用版 <code>DeskPingNative.exe</code>（x64 或 x86）。服务端会自动校验 PE 架构与 v3 配置槽；客户端升级时会保留各自的连接配置、信任码与通知记录。</p>
+            <form id="upgradeUploadForm" class="stack" method="post">
+              <div class="row">
+                <label for="upgradeVersion">版本号<input id="upgradeVersion" placeholder="0.1.0-preview.11" required maxlength="64"></label>
+                <label class="grow" for="upgradeFile">通用版 EXE 文件<input id="upgradeFile" type="file" accept=".exe" required></label>
+              </div>
+              <div>
+                <button id="upgradeUploadBtn" type="submit">上传并校验安装包</button>
+              </div>
+            </form>
+            <p id="upgradeUploadMsg" class="msg" role="status"></p>
+            <div class="section-bar" style="margin-top:12px">
+              <h2 id="upgradePackagesTitle">已上传安装包</h2>
+            </div>
+            <div id="upgradePackages" class="table-scroll" tabindex="0" role="region" aria-labelledby="upgradePackagesTitle"></div>
+          </section>
+
+          <section class="panel" id="upgradeControls">
+            <h2 id="upgradePublishTitle">签发静默升级并重启</h2>
+            <p class="muted">仅对已配置信任码（<code>DP1</code>）的客户端生效；客户端使用网关 Ed25519 私钥签名与 SHA-256 双重校验后静默替换并重启。建议先灰度单台设备验证。</p>
+            <form id="upgradePublishForm" class="routing-form" method="post" aria-labelledby="upgradePublishTitle">
+              <div class="row">
+                <label class="grow" for="upgradeTargetVersion">目标版本<select id="upgradeTargetVersion" required><option value="">请先上传客户端安装包</option></select></label>
+              </div>
+              <fieldset class="routing-scope">
+                <legend>下发范围</legend>
+                <div class="row">
+                  <label class="check"><input name="upgradeScope" type="radio" value="pilot" checked>指定用户或设备（推荐先灰度）</label>
+                  <label class="check"><input name="upgradeScope" type="radio" value="all">全部已登记客户端</label>
+                </div>
+              </fieldset>
+              <div class="row routing-targets" id="upgradeTargets">
+                <label for="upgradeUid">Windows 用户名<input id="upgradeUid" name="upgradeUid" aria-describedby="upgradeScopeHint" maxlength="120" autocomplete="off" spellcheck="false"></label>
+                <label for="upgradeMachine">Windows 机器名<input id="upgradeMachine" name="upgradeMachine" aria-describedby="upgradeScopeHint" maxlength="120" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <p class="muted" id="upgradeScopeHint">至少填一个条件；都填写时须同时匹配。</p>
+              <div class="section-actions">
+                <button id="upgradePublishBtn" type="submit">下发静默升级</button>
+                <button id="upgradeCancelBtn" type="button" class="secondary">撤销待执行计划</button>
+              </div>
+            </form>
+            <p id="upgradePublishMsg" class="msg" role="status"></p>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="section-bar">
+            <h2 id="upgradeReportsTitle">升级计划与执行反馈</h2>
+            <div class="section-actions">
+              <button id="upgradeRefresh" class="secondary" type="button">刷新状态</button>
+            </div>
+          </div>
+          <p id="upgradeActive" class="muted">目前没有生效中的自动升级计划。</p>
+          <div id="upgradeReports" class="table-scroll routing-history" tabindex="0" role="region" aria-labelledby="upgradeReportsTitle"></div>
+        </section>
+
+        <dialog id="upgradeConfirm" class="routing-dialog" aria-labelledby="upgradeConfirmTitle">
+          <h2 id="upgradeConfirmTitle">确认下发静默升级</h2>
+          <p id="upgradeConfirmText"></p>
+          <form method="dialog" class="section-actions">
+            <button value="cancel" type="submit" class="secondary" autofocus>取消</button>
+            <button value="confirm" type="submit">确认签发并重启客户端</button>
+          </form>
+        </dialog>
+      </section>
+
+      <!-- View 6: Settings -->
       <section class="view" data-view="settings" hidden>
         <div class="view-head">
           <div>

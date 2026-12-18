@@ -5,11 +5,12 @@ import { BlockList } from 'node:net';
 import * as path from 'node:path';
 import { WebSocket } from 'ws';
 import { discoveryPrefix, isRoutingIPv4, routingInterfaces, type GatewayConfig } from './config';
-import type { RoutingMigration, RoutingProof } from './protocol';
+import { UPGRADE_ARCHES, type ClientUpgrade, type RoutingMigration, type RoutingProof, type UpgradeArch } from './protocol';
 
 const PROOF_TTL_MS = 10_000;
 const CLOCK_SKEW_MS = 30_000;
 export const MIGRATION_TTL_MS = 24 * 60 * 60 * 1000;
+export const UPGRADE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const WS_PROOF_TIMEOUT_MS = 3500;
 const MAX_UDP_BYTES = 256;
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
@@ -69,6 +70,48 @@ export function matchesRoutingPlan(plan: RoutingMigration, username: string, mac
   const device = normalizeRoutingLabel(machine);
   return uid !== null && device !== null &&
     (!plan.targetUid || plan.targetUid === uid) && (!plan.targetMachine || plan.targetMachine === device);
+}
+
+export function normalizeUpgradeVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let version = value.trim();
+  if (/^[vV][0-9]/.test(version)) version = version.slice(1);
+  return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(version) ? version : null;
+}
+
+export function isUpgradeArch(value: unknown): value is UpgradeArch {
+  return typeof value === 'string' && (UPGRADE_ARCHES as readonly string[]).includes(value);
+}
+
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+export function publicUpgradePlan(plan: ClientUpgrade): Omit<ClientUpgrade, 'sig' | 'type' | 'v'> {
+  const { version, arch, sha256, size, sequence, issuedAt, expiresAt, targetUid, targetMachine } = plan;
+  return { version, arch, sha256, size, sequence, issuedAt, expiresAt, targetUid, targetMachine };
+}
+
+export function matchesUpgradePlan(plan: ClientUpgrade, username: string, machine: string, arch: string): boolean {
+  const uid = normalizeRoutingLabel(username);
+  const device = normalizeRoutingLabel(machine);
+  return uid !== null && device !== null && isUpgradeArch(arch) && plan.arch === arch &&
+    (!plan.targetUid || plan.targetUid === uid) && (!plan.targetMachine || plan.targetMachine === device);
+}
+
+function upgradeBytes(f: Omit<ClientUpgrade, 'sig'>): Buffer {
+  return Buffer.from([
+    'DeskPing/client-upgrade/v1',
+    f.version,
+    f.arch,
+    f.sha256,
+    f.size,
+    f.sequence,
+    f.issuedAt,
+    f.expiresAt,
+    f.targetUid,
+    f.targetMachine,
+  ].join('\n'));
 }
 
 export class RoutingIdentity {
@@ -131,6 +174,45 @@ export class RoutingIdentity {
         input.targetMachine !== normalizeRoutingLabel(input.targetMachine)) return false;
     const sig = strictBytes(input.sig, 64);
     return !!sig && crypto.verify(null, migrationBytes(input as unknown as RoutingMigration), this.publicKey, sig);
+  }
+
+  upgrade(params: {
+    version: string;
+    arch: UpgradeArch;
+    sha256: string;
+    size: number;
+    sequence: number;
+    targetUid: string;
+    targetMachine: string;
+    now: number;
+  }): ClientUpgrade {
+    const unsigned: Omit<ClientUpgrade, 'sig'> = {
+      type: 'client_upgrade',
+      v: 1,
+      version: params.version,
+      arch: params.arch,
+      sha256: params.sha256,
+      size: params.size,
+      sequence: params.sequence,
+      issuedAt: params.now,
+      expiresAt: params.now + UPGRADE_TTL_MS,
+      targetUid: params.targetUid,
+      targetMachine: params.targetMachine,
+    };
+    return { ...unsigned, sig: crypto.sign(null, upgradeBytes(unsigned), this.key).toString('base64url') };
+  }
+
+  verifyUpgrade(input: unknown, now = Date.now()): input is ClientUpgrade {
+    if (!isRecord(input) || input.type !== 'client_upgrade' || input.v !== 1 ||
+        typeof input.version !== 'string' || normalizeUpgradeVersion(input.version) !== input.version ||
+        !isUpgradeArch(input.arch) || !isSha256Hex(input.sha256) ||
+        !positiveInteger(input.size) || !positiveInteger(input.sequence) ||
+        !positiveInteger(input.issuedAt) || input.sequence < input.issuedAt ||
+        !validWindow(input.issuedAt, input.expiresAt, UPGRADE_TTL_MS, now, true) ||
+        input.targetUid !== normalizeRoutingLabel(input.targetUid) ||
+        input.targetMachine !== normalizeRoutingLabel(input.targetMachine)) return false;
+    const sig = strictBytes(input.sig, 64);
+    return !!sig && crypto.verify(null, upgradeBytes(input as unknown as ClientUpgrade), this.publicKey, sig);
   }
 }
 

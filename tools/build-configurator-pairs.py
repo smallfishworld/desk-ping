@@ -18,7 +18,18 @@ TOOL = "DeskPingConfigurator.exe"
 def sha(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
+def resolve_version():
+    version_file = ROOT / ".github" / "preview-version"
+    if not version_file.exists():
+        return "dev"
+    raw = version_file.read_text(encoding="utf-8").strip()
+    if raw.startswith(("v", "V")) and len(raw) > 1 and raw[1].isdigit():
+        raw = raw[1:]
+    return raw or "dev"
+
+
 def build(destination):
+    version = resolve_version()
     targets = {}
     for name, arch in ARCH.items():
         out = destination / f"DeskPing-Configurator-{name}"
@@ -26,7 +37,8 @@ def build(destination):
         env = dict(os.environ, GOOS="windows", GOARCH=arch, CGO_ENABLED="0")
         for name_ in ("GOFLAGS", "GO386", "GOAMD64"):
             env.pop(name_, None)
-        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags", "-H=windowsgui",
+        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags",
+                        f"-H=windowsgui -X main.agentVersion={version}",
                         "-o", str(out / BASENAME), "."], cwd=SRC, env=env, check=True)
         targets[name] = out, env
 

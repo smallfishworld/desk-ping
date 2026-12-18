@@ -33,6 +33,7 @@ export interface RegisterMessage {
   machine: string;
   platform: string;
   agentVersion: string;
+  arch?: string;
 }
 
 export interface AckMessage {
@@ -63,7 +64,30 @@ export interface RoutingResult {
   status: RoutingStatus;
 }
 
-export type AgentMessage = RegisterMessage | AckMessage | PongMessage | RoutingVerify | RoutingResult;
+export const UPGRADE_ARCHES = ['amd64', '386'] as const;
+export type UpgradeArch = typeof UPGRADE_ARCHES[number];
+
+export const UPGRADE_STATUSES = [
+  'applied',
+  'already_current',
+  'download_failed',
+  'verify_failed',
+  'slot_failed',
+  'permission_denied',
+  'replace_failed',
+  'expired',
+] as const;
+export type UpgradeStatus = typeof UPGRADE_STATUSES[number];
+
+export interface UpgradeResult {
+  type: 'upgrade_result';
+  v: 1;
+  sequence: number;
+  status: UpgradeStatus;
+  version?: string;
+}
+
+export type AgentMessage = RegisterMessage | AckMessage | PongMessage | RoutingVerify | RoutingResult | UpgradeResult;
 
 // ---- gateway -> agent ----
 export interface RegisteredMessage {
@@ -117,7 +141,28 @@ export interface RoutingMigration {
   sig: string;
 }
 
-export type GatewayMessage = RegisteredMessage | NotifyMessage | PingMessage | RoutingProof | RoutingMigration;
+export interface ClientUpgrade {
+  type: 'client_upgrade';
+  v: 1;
+  version: string;
+  arch: UpgradeArch;
+  sha256: string;
+  size: number;
+  sequence: number;
+  issuedAt: number;
+  expiresAt: number;
+  targetUid: string;
+  targetMachine: string;
+  sig: string;
+}
+
+export type GatewayMessage =
+  | RegisteredMessage
+  | NotifyMessage
+  | PingMessage
+  | RoutingProof
+  | RoutingMigration
+  | ClientUpgrade;
 
 export function toNotifyMessage(m: StoredMessage): NotifyMessage {
   return {

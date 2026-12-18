@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"deskping/nativeagent/internal/provision"
+)
+
+const (
+	upgradePlanLife = 7 * 24 * time.Hour
+	maxUpgradeBytes = 32 << 20
+)
+
+var errUpgradeRestart = errors.New("restarting for client upgrade")
+
+type clientUpgrade struct {
+	Type          string `json:"type"`
+	V             int    `json:"v"`
+	Version       string `json:"version"`
+	Arch          string `json:"arch"`
+	SHA256        string `json:"sha256"`
+	Size          int64  `json:"size"`
+	Sequence      int64  `json:"sequence"`
+	IssuedAt      int64  `json:"issuedAt"`
+	ExpiresAt     int64  `json:"expiresAt"`
+	TargetUID     string `json:"targetUid"`
+	TargetMachine string `json:"targetMachine"`
+	Sig           string `json:"sig"`
+}
+
+func normalizeUpgradeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		v = v[1:]
+	}
+	return v
+}
+
+func validUpgradeVersion(v string) bool {
+	if len(v) < 1 || len(v) > 64 || normalizeUpgradeVersion(v) != v {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		alnum := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		extra := c == '.' || c == '_' || c == '+' || c == '-'
+		if i == 0 && !alnum {
+			return false
+		}
+		if !alnum && !extra {
+			return false
+		}
+	}
+	return true
+}
+
+func validUpgradeArch(arch string) bool {
+	return arch == "amd64" || arch == "386"
+}
+
+func validSha256Hex(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (u clientUpgrade) signatureText() string {
+	return fmt.Sprintf(
+		"DeskPing/client-upgrade/v1\n%s\n%s\n%s\n%d\n%d\n%d\n%d\n%s\n%s",
+		u.Version, u.Arch, u.SHA256, u.Size, u.Sequence, u.IssuedAt, u.ExpiresAt, u.TargetUID, u.TargetMachine,
+	)
+}
+
+func (u clientUpgrade) authentic(key ed25519.PublicKey) bool {
+	sig, ok := rawURL(u.Sig, ed25519.SignatureSize)
+	return ok && u.Type == "client_upgrade" && u.V == 1 &&
+		validUpgradeVersion(u.Version) && validUpgradeArch(u.Arch) && validSha256Hex(u.SHA256) &&
+		u.Size > 0 && u.Size <= maxUpgradeBytes &&
+		u.Sequence >= u.IssuedAt && u.Sequence <= maxWireInteger &&
+		routeLabel(u.TargetUID) && routeLabel(u.TargetMachine) &&
+		routeWindow(u.IssuedAt, u.ExpiresAt, upgradePlanLife) &&
+		ed25519.Verify(key, []byte(u.signatureText()), sig)
+}
+
+func (u clientUpgrade) forAgent(user, machine, arch string) bool {
+	return validUpgradeArch(arch) && u.Arch == arch &&
+		(u.TargetUID == "" || strings.EqualFold(u.TargetUID, strings.TrimSpace(user))) &&
+		(u.TargetMachine == "" || strings.EqualFold(u.TargetMachine, strings.TrimSpace(machine)))
+}
+
+func validateUpgradePE(data []byte, expectedArch string, requireUnsigned bool) error {
+	if len(data) < 64 || len(data) > maxUpgradeBytes || !bytes.Equal(data[:2], []byte("MZ")) {
+		return errors.New("无效的客户端 EXE 文件")
+	}
+	offset := uint64(binary.LittleEndian.Uint32(data[60:64]))
+	if offset+24 > uint64(len(data)) || !bytes.Equal(data[offset:offset+4], []byte("PE\x00\x00")) {
+		return errors.New("无效的 PE 文件头")
+	}
+	machine := binary.LittleEndian.Uint16(data[offset+4:])
+	size := uint64(binary.LittleEndian.Uint16(data[offset+20:]))
+	start := offset + 24
+	if size < 2 || start+size > uint64(len(data)) {
+		return errors.New("无效的 PE 可选头")
+	}
+	magic := binary.LittleEndian.Uint16(data[start:])
+	var arch string
+	var directories uint64
+	switch {
+	case machine == 0x014c && magic == 0x010b:
+		arch, directories = "386", 96
+	case machine == 0x8664 && magic == 0x020b:
+		arch, directories = "amd64", 112
+	default:
+		return errors.New("不支持的 PE CPU 架构")
+	}
+	if arch != expectedArch {
+		return errors.New("安装包 CPU 架构与当前客户端不匹配")
+	}
+	if size < directories+40 || binary.LittleEndian.Uint32(data[start+directories-4:]) < 5 {
+		return errors.New("PE 数据目录不完整")
+	}
+	if requireUnsigned {
+		signature := data[start+directories+32 : start+directories+40]
+		if binary.LittleEndian.Uint64(signature) != 0 {
+			return errors.New("升级包已携带 Authenticode 签名，无法迁移内嵌配置")
+		}
+	}
+	return nil
+}
+
+func resolveCurrentConfigSlot(currentSlot, currentBundle string) (string, error) {
+	if currentSlot != provision.DefaultSlot {
+		_, present, err := provision.Decode(currentSlot)
+		if err != nil || !present {
+			return "", errors.New("当前客户端内嵌 v3 配置无法校验")
+		}
+		return currentSlot, nil
+	}
+	if currentBundle != "" {
+		raw, err := base64.StdEncoding.DecodeString(currentBundle)
+		var params provision.Parameters
+		if err != nil || strictJSON(raw, &params) != nil {
+			return "", errors.New("当前客户端旧版内嵌配置无法解析")
+		}
+		encoded, err := provision.Encode(params)
+		if err != nil {
+			return "", err
+		}
+		return encoded, nil
+	}
+	return provision.DefaultSlot, nil
+}
+
+func transplantConfigSlot(template []byte, currentSlot, currentBundle, expectedArch string) ([]byte, error) {
+	desiredSlot, err := resolveCurrentConfigSlot(currentSlot, currentBundle)
+	if err != nil {
+		return nil, err
+	}
+	needsWrite := desiredSlot != provision.DefaultSlot
+	if err := validateUpgradePE(template, expectedArch, needsWrite); err != nil {
+		return nil, err
+	}
+	empty := []byte(provision.DefaultSlot)
+	offset := bytes.Index(template, empty)
+	if offset < 0 || bytes.Index(template[offset+len(empty):], empty) >= 0 {
+		return nil, errors.New("升级包中未找到唯一的空白 v3 配置槽")
+	}
+	if len(desiredSlot) != len(empty) {
+		return nil, errors.New("内嵌配置长度不符")
+	}
+	result := bytes.Clone(template)
+	if needsWrite {
+		copy(result[offset:offset+len(empty)], desiredSlot)
+		if _, present, err := provision.Decode(string(result[offset : offset+len(empty)])); err != nil || !present {
+			return nil, errors.New("配置槽写入校验失败")
+		}
+	}
+	return result, nil
+}
+
+func downloadUpgrade(ctx context.Context, base config, sha256Hex string, expectedSize int64) ([]byte, string) {
+	dlCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	target := (&url.URL{
+		Scheme:   "http",
+		Host:     net.JoinHostPort(base.Host, strconv.Itoa(base.Port)),
+		Path:     "/api/v1/upgrade/download",
+		RawQuery: "sha256=" + url.QueryEscape(sha256Hex),
+	}).String()
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, "download_failed"
+	}
+	resp, err := httpClient().Do(req)
+	if err != nil {
+		return nil, "download_failed"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "download_failed"
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, expectedSize+1))
+	if err != nil {
+		return nil, "download_failed"
+	}
+	if int64(len(data)) != expectedSize {
+		return nil, "verify_failed"
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != sha256Hex {
+		return nil, "verify_failed"
+	}
+	return data, ""
+}

@@ -24,6 +24,8 @@ export const ADMIN_JS = String.raw`
   let activeLang = 'curl';
   let activeView = 'overview';
   let inboxRenderKey = '';
+  let upgradeRenderKey = '';
+  let upgradeBusy = false;
 
   function status(id, text, tone = 'info') {
     const el = byId(id);
@@ -111,6 +113,9 @@ export const ADMIN_JS = String.raw`
     if (appActive && name === 'history') {
       history();
     }
+    if (appActive && name === 'upgrade') {
+      loadUpgrades();
+    }
   }
 
   function show(view) {
@@ -165,6 +170,23 @@ export const ADMIN_JS = String.raw`
     historyQuery = '';
     historyRenderKey = '';
     historyUpdated = '';
+    upgradeRenderKey = '';
+    upgradeBusy = false;
+    byId('upgradeUploadForm')?.reset();
+    byId('upgradePublishForm')?.reset();
+    byId('upgradeTargets').hidden = false;
+    byId('upgradeScopeHint').hidden = false;
+    byId('upgradeUid').removeAttribute('aria-invalid');
+    const upgradeDialog = byId('upgradeConfirm');
+    if (upgradeDialog?.open) upgradeDialog.close('cancel');
+    for (const id of ['upgradeState','upgradeActive']) {
+      const el = byId(id);
+      if (el) el.textContent = '';
+    }
+    for (const id of ['upgradePackages','upgradeReports','upgradeUploadMsg','upgradePublishMsg']) {
+      const el = byId(id);
+      if (el) el.textContent = '';
+    }
     byId('hUser').value = '';
     byId('hStatus').value = '';
     byId('historyFreshness').textContent = '尚未更新';
@@ -349,8 +371,13 @@ export const ADMIN_JS = String.raw`
       byId('onlineNum').textContent = overview.agents.length;
       byId('queueNum').textContent = overview.queue.reduce((sum, row) => sum + row.count, 0);
       byId('userNum').textContent = overview.queue.length;
-      table('agents', ['账号','设备','连接时间','IP','平台','版本'], overview.agents.map(a => [
-        a.username,a.machine,datetime(a.connectedAt),a.ip,a.platform,a.agentVersion
+      table('agents', ['账号','设备','连接时间','IP','平台/架构','版本'], overview.agents.map(a => [
+        a.username,
+        a.machine,
+        datetime(a.connectedAt),
+        a.ip,
+        a.arch ? (a.platform + ' / ' + a.arch) : a.platform,
+        a.enrolled ? (a.agentVersion + ' · 已登记') : a.agentVersion
       ]), '暂无在线客户端。');
       table('queue', ['账号','待投递','最早一条'], overview.queue.map(q => [q.receiver,q.count,datetime(q.oldest)]), '暂无等待投递的通知。');
       table('audit', ['时间','事件','详情'], overview.audit.map(a => [datetime(a.ts),a.event,a.detail]), '暂无审计日志。');
@@ -751,6 +778,285 @@ export const ADMIN_JS = String.raw`
     }
   }
 
+  const upgradeStatusNames = {
+    applied: { label: '已升级并重启', tone: 'good' },
+    already_current: { label: '已是目标版本', tone: 'good' },
+    download_failed: { label: '下载安装包失败', tone: 'err' },
+    verify_failed: { label: '校验或验签失败', tone: 'err' },
+    slot_failed: { label: '内嵌配置迁移失败', tone: 'err' },
+    permission_denied: { label: '目录无写入权限', tone: 'err' },
+    replace_failed: { label: '替换或拉起失败', tone: 'err' },
+    expired: { label: '计划已过期', tone: 'warn' }
+  };
+
+  function formatBytes(size) {
+    if (!Number.isFinite(size) || size <= 0) return '—';
+    if (size >= 1024 * 1024) return (size / (1024 * 1024)).toFixed(2) + ' MB';
+    return Math.round(size / 1024) + ' KB';
+  }
+
+  function renderUpgradePackages(packages) {
+    const root = byId('upgradePackages');
+    if (!root) return;
+    if (!packages.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = '暂无已上传的客户端升级包。';
+      root.replaceChildren(empty);
+      return;
+    }
+    const element = document.createElement('table');
+    element.setAttribute('aria-labelledby', 'upgradePackagesTitle');
+    const head = document.createElement('thead');
+    const headings = document.createElement('tr');
+    ['版本', '架构', '大小', 'SHA-256', '上传时间', '操作'].forEach(title => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = title;
+      headings.appendChild(th);
+    });
+    head.appendChild(headings);
+    element.appendChild(head);
+    const body = document.createElement('tbody');
+    packages.forEach(pkg => {
+      const row = document.createElement('tr');
+      [pkg.version, pkg.arch, formatBytes(pkg.size), pkg.sha256.slice(0, 12) + '…', datetime(pkg.uploadedAt)].forEach(val => {
+        const td = document.createElement('td');
+        td.textContent = val;
+        row.appendChild(td);
+      });
+      const actionTd = document.createElement('td');
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'danger';
+      delBtn.style.minBlockSize = '30px';
+      delBtn.style.padding = '2px 10px';
+      delBtn.style.fontSize = '.8rem';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', () => deleteUpgradePackage(pkg.version, pkg.arch));
+      actionTd.appendChild(delBtn);
+      row.appendChild(actionTd);
+      body.appendChild(row);
+    });
+    element.appendChild(body);
+    root.replaceChildren(element);
+  }
+
+  function renderUpgradeVersionSelect(packages) {
+    const select = byId('upgradeTargetVersion');
+    if (!select) return;
+    const prev = select.value;
+    const versions = [];
+    const byVer = new Map();
+    for (const pkg of packages) {
+      if (!byVer.has(pkg.version)) {
+        byVer.set(pkg.version, []);
+        versions.push(pkg.version);
+      }
+      byVer.get(pkg.version).push(pkg.arch);
+    }
+    select.textContent = '';
+    if (!versions.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '请先上传客户端安装包';
+      select.appendChild(opt);
+      return;
+    }
+    for (const v of versions) {
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = v + ' (' + byVer.get(v).join(' / ') + ')';
+      select.appendChild(opt);
+    }
+    if (versions.includes(prev)) select.value = prev;
+  }
+
+  async function deleteUpgradePackage(version, arch) {
+    if (!appActive || upgradeBusy) return;
+    if (!window.confirm('确定删除版本 ' + version + ' (' + arch + ') 的升级包？关联的待执行计划也会一并取消。')) return;
+    upgradeBusy = true;
+    try {
+      await api('upgrades/delete', { method: 'POST', body: { version, arch } });
+      upgradeRenderKey = '';
+      status('upgradeUploadMsg', '已删除安装包 ' + version + ' (' + arch + ')。', 'ok');
+      await loadUpgrades();
+    } catch (e) {
+      if (appActive) status('upgradeUploadMsg', e.message, 'err');
+    } finally {
+      upgradeBusy = false;
+    }
+  }
+
+  async function loadUpgrades(manual = false) {
+    if (!appActive) return;
+    const session = token;
+    try {
+      const state = await api('upgrades', { token: session });
+      if (!appActive || token !== session) return;
+      const enabled = state.enabled === true;
+      const elg = state.eligible || { total: 0, amd64: 0, '386': 0 };
+      byId('upgradeState').textContent = !enabled
+        ? '仅本机监听未启用签名身份时，无法签发客户端自动升级。'
+        : ('已登记在线客户端 ' + elg.total + ' 台（amd64: ' + (elg.amd64 || 0) + '，386: ' + (elg['386'] || 0) + '）。仅已配置信任码的客户端会执行静默升级。');
+      byId('upgradePublishBtn').disabled = !enabled;
+      const packages = Array.isArray(state.packages) ? state.packages : [];
+      const plans = Array.isArray(state.plans) ? state.plans : [];
+      const reports = Array.isArray(state.reports) ? state.reports : [];
+      byId('upgradeActive').textContent = plans.length
+        ? plans.map(p => '#' + p.sequence + ' v' + p.version + ' (' + p.arch + ') · ' + routingScope(p) + ' · 有效至 ' + datetime(p.expiresAt)).join(' ｜ ')
+        : '目前没有生效中的自动升级计划。';
+      const key = JSON.stringify([packages, reports]);
+      if (key !== upgradeRenderKey) {
+        upgradeRenderKey = key;
+        renderUpgradePackages(packages);
+        renderUpgradeVersionSelect(packages);
+        table('upgradeReports', ['时间', '序号', '账号', '设备', '版本/架构', '状态'], reports.map(r => [
+          datetime(r.at),
+          r.sequence,
+          r.username,
+          r.machine,
+          r.version + ' (' + (r.arch || '—') + ')',
+          Object.hasOwn(upgradeStatusNames, r.status) ? upgradeStatusNames[r.status] : String(r.status)
+        ]), '还没有升级执行反馈。');
+      }
+      if (manual) status('upgradePublishMsg', '升级状态已刷新。', 'ok');
+    } catch (error) {
+      if (appActive && token === session) byId('upgradeState').textContent = '无法读取升级状态：' + error.message;
+    }
+  }
+
+  async function submitUpgradeUpload(ev) {
+    ev.preventDefault();
+    const form = byId('upgradeUploadForm');
+    if (!appActive || form.dataset.busy === 'true') return;
+    const version = byId('upgradeVersion').value.trim();
+    const fileInput = byId('upgradeFile');
+    const file = fileInput?.files?.[0];
+    if (!version || !file) {
+      status('upgradeUploadMsg', '请填写版本号并选择通用版 DeskPingNative.exe。', 'err');
+      return;
+    }
+    const session = token;
+    const btn = byId('upgradeUploadBtn');
+    form.dataset.busy = 'true';
+    btn.disabled = true;
+    status('upgradeUploadMsg', '正在上传并校验 PE 架构与配置槽…');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+    try {
+      const q = new URLSearchParams({ version, filename: file.name || 'DeskPingNative.exe' });
+      const res = await fetch('/api/v1/admin/upgrades/upload?' + q.toString(), {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          authorization: 'Bearer ' + session,
+          'content-type': 'application/octet-stream'
+        },
+        body: file
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || ('上传失败 HTTP ' + res.status));
+      if (!appActive || session !== token) return;
+      const pkg = result.package;
+      upgradeRenderKey = '';
+      byId('upgradeFile').value = '';
+      status('upgradeUploadMsg', '已上传 v' + pkg.version + ' (' + pkg.arch + ')，SHA-256: ' + pkg.sha256.slice(0, 16) + '…', 'ok');
+      await loadUpgrades();
+      if (byId('upgradeTargetVersion')) byId('upgradeTargetVersion').value = pkg.version;
+    } catch (error) {
+      if (appActive && session === token) {
+        status('upgradeUploadMsg', controller.signal.aborted ? '上传超时，请重试。' : (error.message || '上传失败'), 'err');
+      }
+    } finally {
+      clearTimeout(timeout);
+      form.dataset.busy = 'false';
+      btn.disabled = false;
+    }
+  }
+
+  function confirmUpgrade(message) {
+    const dialog = byId('upgradeConfirm');
+    if (!dialog || typeof dialog.showModal !== 'function') return Promise.resolve(window.confirm(message));
+    byId('upgradeConfirmText').textContent = message;
+    dialog.returnValue = '';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => {
+        const accepted = dialog.returnValue === 'confirm';
+        dialog.returnValue = '';
+        resolve(accepted);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  async function submitUpgradePublish(ev) {
+    ev.preventDefault();
+    const form = byId('upgradePublishForm');
+    if (!appActive || form.dataset.busy === 'true') return;
+    const version = byId('upgradeTargetVersion').value;
+    if (!version) {
+      status('upgradePublishMsg', '请先上传客户端安装包后再下发。', 'err');
+      return;
+    }
+    const source = new FormData(form);
+    const all = source.get('upgradeScope') === 'all';
+    const targetUid = all ? '' : String(byId('upgradeUid')?.value || '').trim();
+    const targetMachine = all ? '' : String(byId('upgradeMachine')?.value || '').trim();
+    if (!all && !targetUid && !targetMachine) {
+      byId('upgradeUid').setAttribute('aria-invalid', 'true');
+      status('upgradePublishMsg', '指定范围需填写 Windows 用户名或机器名。', 'err');
+      byId('upgradeUid').focus();
+      return;
+    }
+    const session = token;
+    const btn = byId('upgradePublishBtn');
+    form.dataset.busy = 'true';
+    btn.disabled = true;
+    try {
+      const description = '即将向范围「' + routingScope({ targetUid, targetMachine }) +
+        '」签发静默升级到版本 v' + version + '。在线匹配的客户端会自动校验、保留配置并重启！';
+      if (!await confirmUpgrade(description)) {
+        if (appActive && token === session) status('upgradePublishMsg', '已取消下发。');
+        return;
+      }
+      if (!appActive || token !== session) return;
+      status('upgradePublishMsg', '正在签名并推送升级指令…');
+      const result = await api('upgrades/publish', {
+        method: 'POST',
+        token: session,
+        body: { version, targetUid, targetMachine, confirmAll: all }
+      });
+      if (!appActive || token !== session) return;
+      upgradeRenderKey = '';
+      status('upgradePublishMsg', '升级指令已下发给 ' + result.eligible + ' 台在线客户端（另有 ' +
+        (result.alreadyCurrent || 0) + ' 台已是目标版本），离线客户端上线后将自动升级。', 'ok');
+      await loadUpgrades();
+    } catch (error) {
+      if (appActive && token === session) status('upgradePublishMsg', error.message, 'err');
+    } finally {
+      form.dataset.busy = 'false';
+      btn.disabled = false;
+    }
+  }
+
+  async function cancelUpgradePlans() {
+    if (!appActive || upgradeBusy) return;
+    upgradeBusy = true;
+    try {
+      const res = await api('upgrades/cancel', { method: 'POST' });
+      upgradeRenderKey = '';
+      status('upgradePublishMsg', '已撤销 ' + (res.cleared || 0) + ' 条在途升级计划（已触发升级的客户端不受影响）。', 'ok');
+      await loadUpgrades();
+    } catch (e) {
+      if (appActive) status('upgradePublishMsg', e.message, 'err');
+    } finally {
+      upgradeBusy = false;
+    }
+  }
+
   async function copyText(text, msgId, okText, fallbackEl) {
     if (!text) return;
     try {
@@ -796,6 +1102,7 @@ export const ADMIN_JS = String.raw`
     timer = setInterval(() => {
       refresh();
       if (activeView === 'api' && !document.hidden) loadTestInbox();
+      if (activeView === 'upgrade' && !document.hidden) loadUpgrades();
       if (++ticks % 3 === 0 && !document.hidden) { history(); loadRouting(); }
     }, 5000);
   }
@@ -855,6 +1162,20 @@ export const ADMIN_JS = String.raw`
   for (const id of ['routingUid','routingMachine']) {
     byId(id).addEventListener('input', () => byId('routingUid').removeAttribute('aria-invalid'));
   }
+  byId('upgradeUploadForm')?.addEventListener('submit', submitUpgradeUpload);
+  byId('upgradePublishForm')?.addEventListener('submit', submitUpgradePublish);
+  byId('upgradePublishForm')?.addEventListener('change', event => {
+    if (event.target.name !== 'upgradeScope') return;
+    const all = event.target.value === 'all';
+    byId('upgradeTargets').hidden = all;
+    byId('upgradeScopeHint').hidden = all;
+    byId('upgradeUid').removeAttribute('aria-invalid');
+  });
+  for (const id of ['upgradeUid', 'upgradeMachine']) {
+    byId(id)?.addEventListener('input', () => byId('upgradeUid').removeAttribute('aria-invalid'));
+  }
+  byId('upgradeCancelBtn')?.addEventListener('click', cancelUpgradePlans);
+  byId('upgradeRefresh')?.addEventListener('click', () => loadUpgrades(true));
   byId('logout').addEventListener('click', signOut);
   byId('authLogout').addEventListener('click', signOut);
   byId('historyForm').addEventListener('submit', ev => { ev.preventDefault(); return applyHistoryFilters(); });
