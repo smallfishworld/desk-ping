@@ -6,7 +6,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"deskping/nativeagent/internal/provision"
 	"golang.org/x/sys/windows"
@@ -76,8 +75,8 @@ func (t *tray) panel(title string, width, height int) uintptr {
 	inst := call(kernel, "GetModuleHandleW", 0)
 	d := func(n int) int { return n*int(t.dpi)/96 }
 	style := uintptr(0x00ca0000)
-	area := rect{Right:int32(d(width)), Bottom:int32(d(height))}
-	call(user32,"AdjustWindowRect",ptr(&area),style,0)
+	area := rect{Right: int32(d(width)), Bottom: int32(d(height))}
+	call(user32, "AdjustWindowRect", ptr(&area), style, 0)
 	return call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
 		uintptr(0x80000000), 0, int(area.Right-area.Left), int(area.Bottom-area.Top), 0, 0, inst, 0)
 }
@@ -140,7 +139,7 @@ func (t *tray) renderHistory() {
 	if i >= 0 {
 		send(c.list, 0x186, i, 0)
 		n := t.history[i].Notice
-		put(c.body, n.Title+"\r\n"+n.Received.Format("2006-01-02 15:04:05")+"  ·  "+n.Level+"\r\n\r\n"+strings.ReplaceAll(strings.ReplaceAll(n.Body,"\r\n","\n"),"\n","\r\n"))
+		put(c.body, n.Title+"\r\n"+n.Received.Format("2006-01-02 15:04:05")+"  ·  "+n.Level+"\r\n\r\n"+strings.ReplaceAll(strings.ReplaceAll(n.Body, "\r\n", "\n"), "\n", "\r\n"))
 		if reportURL(n.URL) != "" {
 			call(user32, "EnableWindow", c.open, 1)
 		} else {
@@ -240,24 +239,24 @@ func (t *tray) showSettings() {
 			return
 		}
 		h := s.hwnd
-		s.info = t.control(h,"Static","",0x80,0,18,14,502,54)
-		t.control(h,"Static","网关主机名或 IP",0,0,18,76,330,22)
-		t.control(h,"Static","端口",0,0,412,76,110,22)
-		s.host = t.control(h,"Edit",t.cfg.Host,0x810080,0,18,99,380,28)
-		s.port = t.control(h,"Edit",strconv.Itoa(t.cfg.Port),0x812080,0,412,99,110,28)
-		t.control(h,"Static","普通通知时长（3–60 秒）",0,0,18,149,194,24)
-		s.duration = t.control(h,"Edit",strconv.Itoa(t.cfg.Duration),0x812080,0,212,144,75,28)
-		s.sound = t.control(h,"Button","提示音",0x10003,0,313,144,164,28)
+		s.info = t.control(h, "Static", "", 0x80, 0, 18, 14, 502, 54)
+		t.control(h, "Static", "网关主机名或 IP", 0, 0, 18, 76, 330, 22)
+		t.control(h, "Static", "端口", 0, 0, 412, 76, 110, 22)
+		s.host = t.control(h, "Edit", t.cfg.Host, 0x810080, 0, 18, 99, 380, 28)
+		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x812080, 0, 412, 99, 110, 28)
+		t.control(h, "Static", "普通通知时长（3–60 秒）", 0, 0, 18, 149, 194, 24)
+		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x812080, 0, 212, 144, 75, 28)
+		s.sound = t.control(h, "Button", "提示音", 0x10003, 0, 313, 144, 164, 28)
 		if t.cfg.Sound {
-			send(s.sound,0xf1,1,0)
+			send(s.sound, 0xf1, 1, 0)
 		}
 		if t.migrated() {
-			call(user32,"EnableWindow",s.host,0)
-			call(user32,"EnableWindow",s.port,0)
+			call(user32, "EnableWindow", s.host, 0)
+			call(user32, "EnableWindow", s.port, 0)
 		}
-		s.result = t.control(h,"Static","只连接可信局域网。更改地址时将先验证，再保存并重新连接。",0,0,18,195,504,60)
-		s.test = t.control(h,"Button","测试连接",0x10000,21,18,265,125,34)
-		s.save = t.control(h,"Button","保存设置",0x10000,22,397,265,125,34)
+		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 18, 195, 504, 60)
+		s.test = t.control(h, "Button", "测试连接", 0x10000, 21, 18, 265, 125, 34)
+		s.save = t.control(h, "Button", "保存设置", 0x10000, 22, 397, 265, 125, 34)
 	}
 	t.updateInfo()
 	raisePanel(s.hwnd)
@@ -294,12 +293,12 @@ func (t *tray) checkOptions(save bool) {
 		return
 	}
 	put(s.result, "正在验证地址和协议…")
-	for _, h := range []uintptr{s.host,s.port,s.duration,s.sound,s.test,s.save} {
-		call(user32,"EnableWindow",h,0)
+	for _, h := range []uintptr{s.host, s.port, s.duration, s.sound, s.test, s.save} {
+		call(user32, "EnableWindow", h, 0)
 	}
 	go func() {
 		out.err = provision.Probe(t.ctx, p)
-		t.post(t.ctx, uiEvent{probe:out})
+		t.post(t.ctx, uiEvent{probe: out})
 	}()
 }
 
@@ -309,39 +308,39 @@ func (t *tray) applyProbe(out *probeOutcome) {
 		return
 	}
 	s.pending = nil
-	for _, h := range []uintptr{s.duration,s.sound,s.test,s.save} {
-		call(user32,"EnableWindow",h,1)
+	for _, h := range []uintptr{s.duration, s.sound, s.test, s.save} {
+		call(user32, "EnableWindow", h, 1)
 	}
 	locked := t.migrated()
 	if !locked {
-		call(user32,"EnableWindow",s.host,1)
-		call(user32,"EnableWindow",s.port,1)
+		call(user32, "EnableWindow", s.host, 1)
+		call(user32, "EnableWindow", s.port, 1)
 	}
 	if out.err != nil {
 		put(s.result, out.err.Error()+"。未改变原配置。")
 		return
 	}
 	if !out.save {
-		put(s.result,"连接验证通过。点击保存设置后生效。")
+		put(s.result, "连接验证通过。点击保存设置后生效。")
 		return
 	}
 	changed := out.cfg.Host != t.cfg.Host || out.cfg.Port != t.cfg.Port
 	if changed && locked {
-		put(s.result,"管理员已迁移网关，地址未修改。")
+		put(s.result, "管理员已迁移网关，地址未修改。")
 		return
 	}
 	if err := savePreferences(t.prefsPath, out.cfg); err != nil {
-		put(s.result,"保存失败，未修改当前连接。请检查用户目录权限。")
+		put(s.result, "保存失败，未修改当前连接。请检查用户目录权限。")
 		return
 	}
 	t.cfg, t.source = out.cfg, "个人设置"
-	t.pref = settings{Duration:t.cfg.Duration, Sound:t.cfg.Sound}
+	t.pref = settings{Duration: t.cfg.Duration, Sound: t.cfg.Sound}
 	if changed {
 		t.queue = nil
 		t.connect()
 	}
 	t.updateInfo()
-	put(s.result,"设置已保存，时长和声音适用于新弹窗。")
+	put(s.result, "设置已保存，时长和声音适用于新弹窗。")
 }
 
 func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
@@ -356,13 +355,13 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 	case wmCommand:
 		id := int(w & 0xffff)
 		if id == 2 {
-			call(user32,"DestroyWindow",hwnd)
+			call(user32, "DestroyWindow", hwnd)
 		} else if hwnd == t.center.hwnd {
-			t.centerCommand(id,int(w>>16))
+			t.centerCommand(id, int(w>>16))
 		} else if id == 21 || id == 22 {
 			t.checkOptions(id == 22)
 		}
 		return 0
 	}
-	return call(user32,"DefWindowProcW",hwnd,msg,w,l)
+	return call(user32, "DefWindowProcW", hwnd, msg, w, l)
 }

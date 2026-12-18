@@ -55,9 +55,10 @@ def smoke(archive):
                 assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, relative
 
         config = {"host": "127.0.0.1", "port": 0,
-                  "apps": [{"id": "fixture", "key": "fixture-test-key"}]}
+                  "adminKey": "fixture-admin-key"}
         (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("DESKPING_") and k not in ("NODE_OPTIONS", "NODE_PATH")}
+        env["DESKPING_TEST_EPHEMERAL"] = "1"
         if windows:
             system32 = Path(os.environ["SystemRoot"]) / "System32"
             env["PATH"] = str(system32)
@@ -85,9 +86,15 @@ def smoke(archive):
                 base = "http://127.0.0.1:" + match.group(1)
                 with opener.open(base + "/healthz", timeout=5) as res:
                     assert json.load(res)["ok"] is True
+                create = urllib.request.Request(base + "/api/v1/admin/apps",
+                    data=b'{"action":"create","id":"fixture"}',
+                    headers={"Content-Type":"application/json","X-Admin-Key":"fixture-admin-key"})
+                with opener.open(create, timeout=5) as res:
+                    key = json.load(res)["key"]
+                    assert len(key) == 43
                 push = urllib.request.Request(base + "/api/v1/notify",
                     data=b'{"items":[{"receiverUid":"fixture","title":"fixture smoke"}]}',
-                    headers={"Content-Type":"application/json","X-API-Key":"fixture-test-key"})
+                    headers={"Content-Type":"application/json","X-API-Key":key})
                 with opener.open(push, timeout=5) as res:
                     assert json.load(res)["rejected"] == []
                 with closing(sqlite3.connect(root / "data" / "desk-ping.db")) as conn:
