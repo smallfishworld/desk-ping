@@ -618,7 +618,7 @@ tbody tr:last-child td{border-block-end:0}
         <div class="view-head">
           <div>
             <h1>客户端自动升级</h1>
-            <p>上传通用版 <code>DeskPingNative.exe</code>，向已登记信任码的 Windows 客户端静默下发并自动重启更新。</p>
+            <p>上传通用版 <code>DeskPingNative.exe</code>，向已登记信任码的 Windows 客户端（如配对生成的 <code>DeskPing.exe</code>）静默下发并原地替换重启。</p>
           </div>
         </div>
         <p id="upgradeState" class="muted">正在读取升级状态…</p>
@@ -626,7 +626,7 @@ tbody tr:last-child td{border-block-end:0}
         <div class="grid-2">
           <section class="panel">
             <h2 id="upgradeUploadTitle">上传客户端安装包</h2>
-            <p class="muted">请上传未配对的通用版 <code>DeskPingNative.exe</code>（x64 或 x86）。服务端会自动校验 PE 架构与 v3 配置槽；客户端升级时会保留各自的连接配置、信任码与通知记录。</p>
+            <p class="muted">请上传新版本未配对的通用模板 <code>DeskPingNative.exe</code>（x64 或 x86）。服务端会自动校验 PE 架构与空白 v3 配置槽；客户端静默升级时会自动迁移自身连接配置与信任码并原地替换（保持 <code>DeskPing.exe</code> 文件名与开机自启不变）。</p>
             <form id="upgradeUploadForm" class="stack" method="post">
               <div class="row">
                 <label for="upgradeVersion">版本号<input id="upgradeVersion" placeholder="0.1.0-preview.11" required maxlength="64"></label>

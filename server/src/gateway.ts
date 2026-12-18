@@ -395,7 +395,7 @@ export class Gateway {
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'content-length': String(stat.size),
-      'content-disposition': 'attachment; filename="DeskPingNative.exe"',
+      'content-disposition': 'attachment; filename="DeskPing.exe"',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
