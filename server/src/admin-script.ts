@@ -14,7 +14,7 @@ export const ADMIN_JS = String.raw`
 
   function status(id, text, tone = 'info') {
     const el = byId(id);
-    el.className = 'msg ' + tone;
+    el.className = 'msg' + (id === 'overviewMsg' ? ' console-status' : '') + ' ' + tone;
     el.textContent = text;
   }
 
@@ -81,7 +81,8 @@ export const ADMIN_JS = String.raw`
       byId('changeFields').disabled = false;
       byId('newPw').focus();
     }
-    if (view !== 'app') byId('ver').hidden = true;
+    if (view === 'app') byId('appTitle').focus();
+    else byId('ver').hidden = true;
   }
 
   function stopDashboard() {
@@ -201,12 +202,14 @@ export const ADMIN_JS = String.raw`
 
   function table(id, columns, rows, empty) {
     const root = byId(id);
+    const { scrollTop, scrollLeft } = root;
     root.textContent = '';
     if (!rows.length) {
       const node = document.createElement('p'); node.className = 'empty'; node.textContent = empty; root.appendChild(node);
       return;
     }
     const element = document.createElement('table');
+    element.setAttribute('aria-labelledby', id + 'Title');
     const head = document.createElement('thead');
     const headings = document.createElement('tr');
     columns.forEach(title => {
@@ -232,6 +235,8 @@ export const ADMIN_JS = String.raw`
       body.appendChild(row);
     });
     element.appendChild(body); root.appendChild(element);
+    root.scrollTop = scrollTop;
+    root.scrollLeft = scrollLeft;
   }
 
   async function refresh() {
@@ -243,7 +248,7 @@ export const ADMIN_JS = String.raw`
       byId('onlineNum').textContent = overview.agents.length;
       byId('queueNum').textContent = overview.queue.reduce((sum, row) => sum + row.count, 0);
       byId('userNum').textContent = overview.queue.length;
-      byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP · 开发模式';
+      byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP · 明文测试';
       byId('ver').hidden = false;
       table('agents', ['账号','设备','IP','平台','版本','通知设置','连接时间'], overview.agents.map(a => [
         a.username,a.machine,a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'},datetime(a.connectedAt)
