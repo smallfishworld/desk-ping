@@ -150,48 +150,59 @@ func validateUpgradePE(data []byte, expectedArch string, requireUnsigned bool) e
 	return nil
 }
 
-func resolveCurrentConfigSlot(currentSlot, currentBundle string) (string, error) {
-	if currentSlot != provision.DefaultSlot {
+// blankSlotMarker builds the blank v3 slot marker dynamically at runtime so it cannot
+// share .rdata storage with offlineSlot (which configurators patch in-place).
+func blankSlotMarker() []byte {
+	prefix := provision.Header + "////////"
+	out := make([]byte, 0, len(prefix)+1024)
+	out = append(out, prefix...)
+	out = append(out, bytes.Repeat([]byte{'.'}, 1024)...)
+	return out
+}
+
+func resolveCurrentConfigSlot(currentSlot, currentBundle string) (string, bool, error) {
+	if currentSlot != "" {
 		_, present, err := provision.Decode(currentSlot)
-		if err != nil || !present {
-			return "", errors.New("当前客户端内嵌 v3 配置无法校验")
+		if err != nil {
+			return "", false, errors.New("当前客户端内嵌 v3 配置无法校验")
 		}
-		return currentSlot, nil
+		if present {
+			return currentSlot, true, nil
+		}
 	}
 	if currentBundle != "" {
 		raw, err := base64.StdEncoding.DecodeString(currentBundle)
 		var params provision.Parameters
 		if err != nil || strictJSON(raw, &params) != nil {
-			return "", errors.New("当前客户端旧版内嵌配置无法解析")
+			return "", false, errors.New("当前客户端旧版内嵌配置无法解析")
 		}
 		encoded, err := provision.Encode(params)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		return encoded, nil
+		return encoded, true, nil
 	}
-	return provision.DefaultSlot, nil
+	return "", false, nil
 }
 
 func transplantConfigSlot(template []byte, currentSlot, currentBundle, expectedArch string) ([]byte, error) {
-	desiredSlot, err := resolveCurrentConfigSlot(currentSlot, currentBundle)
+	desiredSlot, needsWrite, err := resolveCurrentConfigSlot(currentSlot, currentBundle)
 	if err != nil {
 		return nil, err
 	}
-	needsWrite := desiredSlot != provision.DefaultSlot
 	if err := validateUpgradePE(template, expectedArch, needsWrite); err != nil {
 		return nil, err
 	}
-	empty := []byte(provision.DefaultSlot)
+	empty := blankSlotMarker()
 	offset := bytes.Index(template, empty)
 	if offset < 0 || bytes.Index(template[offset+len(empty):], empty) >= 0 {
 		return nil, errors.New("升级包中未找到唯一的空白 v3 配置槽")
 	}
-	if len(desiredSlot) != len(empty) {
-		return nil, errors.New("内嵌配置长度不符")
-	}
 	result := bytes.Clone(template)
 	if needsWrite {
+		if len(desiredSlot) != len(empty) {
+			return nil, errors.New("内嵌配置长度不符")
+		}
 		copy(result[offset:offset+len(empty)], desiredSlot)
 		if _, present, err := provision.Decode(string(result[offset : offset+len(empty)])); err != nil || !present {
 			return nil, errors.New("配置槽写入校验失败")

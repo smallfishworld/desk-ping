@@ -107,6 +107,9 @@ func TestNormalizeAndVerifyUpgradePlan(t *testing.T) {
 }
 
 func TestTransplantConfigSlot(t *testing.T) {
+	if !bytes.Equal(blankSlotMarker(), []byte(provision.DefaultSlot)) {
+		t.Fatal("blankSlotMarker does not match provision.DefaultSlot")
+	}
 	generic := buildSyntheticPEFixture(t, "amd64", false, false)
 	encodedSlot, err := provision.Encode(provision.Parameters{
 		Host:      "192.168.10.20",
