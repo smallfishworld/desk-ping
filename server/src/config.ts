@@ -13,13 +13,10 @@ export interface GatewayConfig {
   dataDir: string;
   apps: AppConfig[];
   adminKey: string;
-  tls?: { cert: string; key: string };
-  transport?: 'http' | 'https';
-  allowHttpLan?: boolean | 'trusted';
+  allowHttpLan?: false | 'trusted';
   queueTtlDays: number;
   maxQueuePerUser: number;
   heartbeatSec: number;
-  discoveryPort: number;
   logRetentionDays: number;
   historyRetentionDays: number;
   suppressSuccess: boolean;
@@ -34,7 +31,6 @@ const DEFAULTS: GatewayConfig = {
   queueTtlDays: 7,
   maxQueuePerUser: 200,
   heartbeatSec: 30,
-  discoveryPort: 0,
   logRetentionDays: 30,
   historyRetentionDays: 90,
   // 评审成功无缺陷（level=success）默认不弹窗，只记录不推送
@@ -46,6 +42,9 @@ export function loadConfig(configPath?: string): GatewayConfig {
   let fromFile: Partial<GatewayConfig> = {};
   if (configPath || process.env.DESKPING_CONFIG || fs.existsSync(file)) {
     fromFile = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<GatewayConfig>;
+    if (!fromFile || typeof fromFile !== 'object' || Array.isArray(fromFile))
+      throw new Error('配置文件必须是 JSON 对象');
+    rejectRetiredConfig(fromFile);
   }
   const cfg: GatewayConfig = { ...DEFAULTS, ...fromFile };
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
@@ -60,12 +59,11 @@ export function loadConfig(configPath?: string): GatewayConfig {
       new Set(cfg.apps.map((app) => app.key)).size !== cfg.apps.length)
     throw new Error('请为每个应用配置不同的 apps[].key，不能使用示例密钥');
   if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535 ||
-      !Number.isInteger(cfg.discoveryPort) || cfg.discoveryPort < 0 || cfg.discoveryPort > 65535 ||
       !Number.isSafeInteger(cfg.maxQueuePerUser) || cfg.maxQueuePerUser <= 0 ||
       !Number.isSafeInteger(cfg.heartbeatSec) || cfg.heartbeatSec < 1 || cfg.heartbeatSec > 86400 ||
       !Number.isSafeInteger(cfg.queueTtlDays) || cfg.queueTtlDays <= 0)
     throw new Error('请检查端口、心跳、队列上限及保留天数配置');
-  validateTransport(cfg);
+  validateLanBinding(cfg);
   return cfg;
 }
 
@@ -93,17 +91,24 @@ export function isPrivateLanAddress(address: string | undefined): boolean {
   return isLoopback(ip) || privateLan.check(ip, family === 4 ? 'ipv4' : 'ipv6');
 }
 
-export function validateTransport(cfg: GatewayConfig): boolean {
-  if (cfg.transport !== undefined && cfg.transport !== 'http' && cfg.transport !== 'https')
-    throw new Error('transport 必须是 http 或 https');
-  if (cfg.allowHttpLan !== undefined && cfg.allowHttpLan !== 'trusted' && typeof cfg.allowHttpLan !== 'boolean')
-    throw new Error('allowHttpLan 必须是 false、true（旧版纯文本联调）或 "trusted"（可信局域网完整 HTTP）');
-  if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
-  if (cfg.transport === 'https' && !cfg.tls)
-    throw new Error('HTTPS 需要 tls.cert 和 tls.key，不会自动降级');
-  if (cfg.transport === 'http' && cfg.tls)
-    throw new Error('HTTP 模式不能同时配置 tls；请明确选择一个协议');
-  if (!cfg.tls && !isLoopback(cfg.host) && !cfg.allowHttpLan)
+function rejectRetiredConfig(config: object): void {
+  const old = config as Record<string, unknown>;
+  if (Object.hasOwn(old, 'tls') || (Object.hasOwn(old, 'transport') && old.transport !== 'http'))
+    throw new Error('旧 TLS 或传输配置不会自动降级。请备份配置和数据目录，参照 config.example.json 明确改为 HTTP，再更换管理和发送地址。');
+  if (old.allowHttpLan === true)
+    throw new Error('旧版 allowHttpLan: true 不会自动扩大权限。需要跨设备使用时，请确认网络可信，并显式改为 allowHttpLan: "trusted"。');
+  if (Object.hasOwn(old, 'discoveryPort') && old.discoveryPort !== 0)
+    throw new Error('UDP 自动发现已停用，请移除旧配置的 discoveryPort，并为客户端配置固定网关地址。');
+}
+
+export function validateLanBinding(cfg: GatewayConfig): void {
+  rejectRetiredConfig(cfg);
+  if (cfg.allowHttpLan !== undefined && cfg.allowHttpLan !== false && cfg.allowHttpLan !== 'trusted')
+    throw new Error('allowHttpLan 必须是 false 或 "trusted"');
+  if (isLoopback(cfg.host)) return;
+  if (cfg.allowHttpLan !== 'trusted')
     throw new Error('HTTP 默认只监听本机；要在可信局域网使用，请设置 allowHttpLan: "trusted"');
-  return Boolean(cfg.tls);
+  const binding = cfg.host.split('%', 1)[0];
+  if (!['0.0.0.0', '::'].includes(binding) && !isPrivateLanAddress(binding))
+    throw new Error('HTTP 网关只能监听私网 IP 或受来源限制的通配地址 0.0.0.0 / ::');
 }

@@ -32,7 +32,7 @@ func fixture(signed bool, duplicate bool) []byte {
 }
 
 func parameters() provision.Parameters {
-	return provision.Parameters{Host: "127.0.0.1", Port: 18443, Fingerprint: fmt.Sprintf("%064x", 1), Duration: 8, Managed: true, Transport: "https"}
+	return provision.Parameters{Host: "127.0.0.1", Port: 18443, Duration: 8}
 }
 
 func TestPatchOnlyReservedRegion(t *testing.T) {
@@ -86,10 +86,10 @@ func TestPreserveFiles(t *testing.T) {
 		t.Fatal("overwrote input")
 	}
 	for _, bad := range []provision.Parameters{
-		{Host: "https://gateway.local", Port: 8443, Fingerprint: parameters().Fingerprint, Duration: 8},
-		{Host: "gateway.local", Port: 0, Fingerprint: parameters().Fingerprint, Duration: 8},
-		{Host: "gateway.local", Port: 8443, Fingerprint: "short", Duration: 8},
-		{Host: "gateway.local", Port: 8443, Fingerprint: parameters().Fingerprint, Duration: 61},
+		{Host: "https://gateway.local", Port: 8443, Duration: 8},
+		{Host: "gateway.local", Port: 0, Duration: 8},
+		{Host: "192.0.2.10", Port: 8443, Duration: 8},
+		{Host: "gateway.local", Port: 8443, Duration: 61},
 	} {
 		if _, err := generate(input, output, bad); err == nil {
 			t.Fatal("bad parameters accepted")

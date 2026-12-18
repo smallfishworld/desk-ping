@@ -1,23 +1,13 @@
 {
-  "adminKey": "请改成另一个随机长密钥",
-  "apps": [
-    {
-      "id": "code-review-hub",
-      "key": "请改成随机长密钥"
-    }
-  ],
-  "dataDir": "./data",
-  "discoveryPort": 49321,
-  "heartbeatSec": 30,
-  "host": "0.0.0.0",
-  "maxQueuePerUser": 200,
+  "host": "127.0.0.1",
   "port": 8443,
-  "transport": "https",
+  "allowHttpLan": false,
+  "dataDir": "./data",
+  "apps": [],
+  "adminKey": "",
+  "heartbeatSec": 30,
+  "maxQueuePerUser": 200,
   "queueTtlDays": 7,
-  "tls": {
-    "cert": "./cert.pem",
-    "key": "./key.pem"
-  },
   "logRetentionDays": 30,
   "historyRetentionDays": 90
 }

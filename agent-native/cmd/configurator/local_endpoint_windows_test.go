@@ -20,19 +20,17 @@ func TestLocalEndpointWindowPreservesManualSettings(t *testing.T) {
 	defer win(user, "DestroyWindow", f.root)
 	f.makeControls()
 	const manual = "gateway.example.internal"
-	const fingerprint = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
 	const cbSetCurSel = 0x014e
 	set(f.host, manual)
 	set(f.port, "18443")
-	set(f.pin, fingerprint)
-	f.localRead = true
+	set(f.duration, "12")
 	f.localSnapshot = localSnapshot{hostname: "LAB-PC", addresses: []localAddress{
 		{netip.MustParseAddr("192.168.20.5"), "Test LAN", adapterEthernet},
 		{netip.MustParseAddr("2001:db8::20"), "Test IPv6", adapterEthernet},
 	}}
 	f.refreshLocalChoices()
 	f.fillLocalSelection()
-	if len(f.localChoices) != 3 || get(f.host) != manual || win(user, "IsWindowEnabled", f.localApply) != 0 {
+	if len(f.localChoices) != 2 || get(f.host) != manual || win(user, "IsWindowEnabled", f.localApply) != 0 {
 		t.Fatal("refresh selected an address or changed manual input")
 	}
 	win(user, "SendMessageW", f.localList, cbSetCurSel, 0, 0)
@@ -41,13 +39,8 @@ func TestLocalEndpointWindowPreservesManualSettings(t *testing.T) {
 		t.Fatal("browsing selected an address prematurely or fill remains disabled")
 	}
 	f.fillLocalSelection()
-	if get(f.host) != "192.168.20.5" || get(f.port) != "18443" || get(f.pin) != fingerprint || f.httpMode() {
+	if get(f.host) != "192.168.20.5" || get(f.port) != "18443" || get(f.duration) != "12" {
 		t.Fatal("explicit fill did not change exactly the host")
-	}
-	win(user, "SendMessageW", f.mode, cbSetCurSel, 1, 0)
-	f.updateTransport()
-	if len(f.localChoices) != 2 || get(f.host) != "192.168.20.5" || get(f.pin) != fingerprint {
-		t.Fatal("transport change did not hide the non-private IP or preserve manual fields")
 	}
 	f.localSnapshot = localSnapshot{readIPError: true}
 	f.refreshLocalChoices()

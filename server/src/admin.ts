@@ -38,8 +38,6 @@ button:hover:not(:disabled){background:var(--action-hover)}
 button:disabled{opacity:.55;cursor:not-allowed}
 button.secondary{color:var(--text);background:var(--raised);border-color:var(--control)}
 button.secondary:hover:not(:disabled){background:#22314a}
-button.danger{color:var(--danger);background:var(--danger-bg);border-color:#9a6474}
-button.danger:hover:not(:disabled){background:#422833}
 fieldset{min-width:0;margin:0;padding:0;border:0}
 label{display:grid;gap:5px;font-size:.88rem;font-weight:600}
 .muted,small{color:var(--muted)}
@@ -195,14 +193,14 @@ tbody tr:last-child td{border-bottom:0}
 <header id="dashboardBar" class="topbar" hidden>
   <div class="topbar-inner">
     <div class="brand"><span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 16.5h13l-1.7-2.6V10a4.8 4.8 0 0 0-9.6 0v3.9zM10 19a2.1 2.1 0 0 0 4 0M4.6 8.2a7.6 7.6 0 0 1 2.2-3.5m12.6 3.5a7.6 7.6 0 0 0-2.2-3.5"/></svg></span><div>DeskPing<small>网关管理</small></div></div>
-    <div class="bar-actions"><span id="ver" class="protocol" hidden></span><button id="logout" class="secondary" type="button">退出登录</button></div>
+    <div class="bar-actions"><span id="ver" class="protocol">HTTP / WS · 未加密</span><button id="logout" class="secondary" type="button">退出登录</button></div>
   </div>
 </header>
 
 <main>
   <div id="entry" class="auth-wrap"><div class="auth-panel">
     <p class="auth-brand">DeskPing</p>
-    <p id="plainHttpNotice" class="muted" hidden>HTTP 未加密，登录密码和通知可能被监听。请确认当前网络可信。</p>
+    <p id="plainHttpNotice" class="muted">HTTP 未加密，登录密码和通知可能被监听。请确认当前网络可信。</p>
     <section id="login">
       <h1>登录网关</h1>
       <p class="muted">输入当前网关的管理员密码。</p>
@@ -287,20 +285,9 @@ tbody tr:last-child td{border-bottom:0}
     </div>
     </div>
     <div class="cards settings-grid">
-      <section class="panel" id="policyPanel">
-        <h2>客户端通知设置</h2>
-        <p class="muted">作用于启用了受管通知且验证了证书指纹的客户端。取消发布后，各客户端恢复本机通知设置。</p>
-        <form id="policyForm" class="row">
-          <label class="check" for="policyEnabled"><input id="policyEnabled" type="checkbox">发布更新</label>
-          <label for="policyDuration">普通弹窗时长（秒）<input id="policyDuration" type="number" min="3" max="60" step="1" value="8" required></label>
-          <label class="check" for="policySound"><input id="policySound" type="checkbox">提示音</label>
-          <button id="policySave" type="submit" disabled>保存并推送</button>
-        </form>
-        <p id="policyStatus" class="msg info"></p><p id="policyMessage" class="msg" role="status"></p>
-      </section>
-      <section class="panel">
+      <section class="panel full">
         <h2>自动清理</h2>
-        <p id="plainHttpSettings" class="muted" hidden>HTTP 下客户端通知时长和声音在本地配置，不会远程更改客户端设置或网关地址。</p>
+        <p class="muted">客户端声音、弹窗时长和网关地址均由客户端本地配置。</p>
         <p class="muted">0 表示不自动清理。保存后会立即清理过期记录。</p>
         <form id="settingsForm" class="row">
           <label for="logDays">日志保留天数<input id="logDays" type="number" min="0" required></label>
@@ -309,16 +296,6 @@ tbody tr:last-child td{border-bottom:0}
           <button id="settingsSave" type="submit" disabled>保存并立即清理</button>
         </form>
         <p id="setMsg" class="msg" role="status"></p>
-        <details id="migrationDetails" class="fold">
-          <summary>地址迁移</summary>
-        <p class="muted">先在新地址启动网关，再通知在线客户端切换。</p>
-        <form id="migrateForm" class="row">
-          <label class="grow" for="mHost">新主机名<input id="mHost" placeholder="deskping.example.internal" required></label>
-          <label for="mPort">新端口<input id="mPort" type="number" min="1" max="65535" value="8443" required></label>
-          <button class="danger" type="submit">下发迁移指令</button>
-        </form>
-        <p id="migMsg" class="msg" role="status"></p>
-        </details>
       </section>
       <section class="panel full">
         <div class="section-bar">

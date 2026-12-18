@@ -15,7 +15,7 @@ test('E2E 全链路（独立进程）', async () => {
   const port = 18500 + Math.floor(Math.random() * 400);
   const serverEntry = path.join(__dirname, '..', 'src', 'index.js');
   const config = path.join(dir, 'config.json');
-  fs.writeFileSync(config, JSON.stringify({ apps: [{ id: 'test', key: 'e2e-test-key' }], discoveryPort: 0 }));
+  fs.writeFileSync(config, JSON.stringify({ apps: [{ id: 'test', key: 'e2e-test-key' }] }));
   const proc: ChildProcess = spawn(process.execPath, [serverEntry], {
     env: {
       ...process.env,
@@ -96,6 +96,7 @@ test('E2E 全链路（独立进程）', async () => {
     const notifies = received.filter((m) => m.type === 'notify');
     assert.equal(notifies.length, 1, '只有警告弹窗，成功被抑制');
     assert.equal(notifies[0].title, '评审发现问题');
+    assert.equal(notifies[0].url, 'http://hub/r/9');
 
     // 历史核查
     const hist = await fetch(`${base}/api/v1/admin/history?receiver=e2euser`, {

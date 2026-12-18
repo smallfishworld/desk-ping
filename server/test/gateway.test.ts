@@ -22,7 +22,6 @@ before(async () => {
     queueTtlDays: 7,
     maxQueuePerUser: 3,
     heartbeatSec: 30,
-    discoveryPort: 0,
     logRetentionDays: 30,
     historyRetentionDays: 90,
     suppressSuccess: true,
@@ -90,6 +89,7 @@ test('在线投递 + ack 后不再补推', async () => {
   assert.equal(msg.title, '评审完成');
   assert.equal(msg.level, 'warning');
   assert.equal(msg.app, 'code-review-hub');
+  assert.equal(msg.url, 'http://hub/r/1');
   agent.ws.send(JSON.stringify({ type: 'ack', v: 1, id: msg.id }));
   await new Promise((r2) => setTimeout(r2, 100));
   agent.ws.close();
@@ -135,7 +135,7 @@ test('单用户队列上限', async () => {
   assert.equal(r.body.rejected[0].message, r.body.rejected[0].reason);
 });
 
-test('HTTP 拒绝远程迁移，也不会随通知带报告链接', async () => {
+test('停用远程迁移，原样保留通知中的普通报告链接', async () => {
   const agent = await connectAgent('http-text-user');
   await agent.waitFor('registered');
   try {
@@ -148,7 +148,7 @@ test('HTTP 拒绝远程迁移，也不会随通知带报告链接', async () => 
     const r = await notify([{receiverUid:'http-text-user',title:'demo', url:'https://report.example.test/1'}]);
     assert.deepEqual(r.body.rejected, []);
     const message = await agent.waitFor('notify');
-    assert.equal(message.url, null);
+    assert.equal(message.url, 'https://report.example.test/1');
     assert.equal(agent.messages.some((m) => m.type === 'migrate'), false);
   } finally { agent.ws.close(); }
 });
@@ -186,7 +186,7 @@ test('管理员初始密码：随机生成存 txt，强制改密后删除', asyn
   const cfg: GatewayConfig = {
     host: '127.0.0.1', port: 0, dataDir: dir,
     apps: [{ id: 'app', key: 'k' }], adminKey: '',
-    queueTtlDays: 7, maxQueuePerUser: 10, heartbeatSec: 30, discoveryPort: 0,
+    queueTtlDays: 7, maxQueuePerUser: 10, heartbeatSec: 30,
     logRetentionDays: 30, historyRetentionDays: 90, suppressSuccess: true,
   };
   const gw = new Gateway(cfg);
@@ -305,7 +305,7 @@ test('Hub v0.2.8 四字段契约：HTTP(S) 链接，缺省级别为 info，不�
     assert.deepEqual(result.body.rejected.map((m: any) => m.index), [1]);
     const msg = await agent.waitFor('notify');
     assert.equal(msg.level, 'info');
-    assert.equal(msg.url, null, 'HTTP tests do not carry report URLs');
+    assert.equal(msg.url, 'https://review.test/r/1', 'report protocol stays unchanged');
   } finally {
     agent.ws.close();
   }

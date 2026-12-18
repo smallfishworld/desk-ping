@@ -98,7 +98,6 @@ const (
 
 type uiEvent struct {
 	status *string
-	prefs  *settings
 	notice *notice
 }
 type card struct {
@@ -168,7 +167,6 @@ func main() {
 	// Only launched by the interactive user. Network I/O never runs on this Win32 thread.
 	runtime.LockOSThread()
 	flagNoAutostart := flag.Bool("no-autostart", false, "don't modify user startup; for testing")
-	stateDir := flag.String("state-dir", "", "use an isolated directory for local notification preferences")
 	flag.Parse()
 
 	exe, err := os.Executable()
@@ -176,11 +174,6 @@ func main() {
 		return
 	}
 	dir := filepath.Dir(exe)
-	if *stateDir == "" {
-		if appdata := os.Getenv("LOCALAPPDATA"); appdata != "" {
-			*stateDir = filepath.Join(appdata, "DeskPing")
-		}
-	}
 	mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
 	if mutex == 0 {
 		return
@@ -196,7 +189,7 @@ func main() {
 	defer cancel()
 	ui := &tray{
 		events: make(chan uiEvent, 512), shown: make(map[string]bool), status: "正在启动",
-		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel, pref: effectivePolicy(cfg, *stateDir), dpi: 96,
+		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel, pref: settings{Duration: cfg.Duration, Sound: cfg.Sound}, dpi: 96,
 	}
 	active = ui
 	if err := ui.setup(); err != nil {
@@ -211,10 +204,9 @@ func main() {
 		ui.setStatus("无法读取当前 Windows 用户")
 	} else {
 		machine, _ := os.Hostname()
-		conn := client{cfg: cfg, path: cfgPath, state: *stateDir, user: name, machine: machine}
+		conn := client{cfg: cfg, user: name, machine: machine}
 		conn.ui = hooks{
 			status: func(s string) { ui.post(ctx, uiEvent{status: &s}) },
-			prefs:  func(s settings) { ui.post(ctx, uiEvent{prefs: &s}) },
 			notify: func(n notice) { ui.post(ctx, uiEvent{notice: &n}) },
 		}
 		go conn.run(ctx)
@@ -365,9 +357,6 @@ func (t *tray) drain() {
 		case e := <-t.events:
 			if e.status != nil {
 				t.setStatus(*e.status)
-			}
-			if e.prefs != nil {
-				t.pref = *e.prefs
 			}
 			if e.notice != nil {
 				t.enqueue(*e.notice)

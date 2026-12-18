@@ -70,7 +70,6 @@ def copy_gateway(dest, platform, arch, work, cache):
     for source in (ws / "lib").glob("*.js"):
         shutil.copy2(source, ws_dest / "lib" / source.name)
     shutil.copy2(server / "config.example.json", dest)
-    shutil.copy2(server / "config.http.example.json", dest)
     shutil.copy2(ROOT / "docs" / "deploy.md", dest / "deploy.md")
     launcher = "start.cmd" if platform == "windows" else "start.sh"
     source_launcher = ROOT / "deploy" / "portable" / launcher
@@ -84,28 +83,19 @@ def copy_gateway(dest, platform, arch, work, cache):
 
 def package(args):
     platform, arch = args.platform.split("-")
-    component = args.component
-    if component == "agent" and (platform != "windows" or args.exe is None):
-        raise ValueError("Agent package requires Windows target and --exe")
+    component = "gateway"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     basename = f"DeskPing-v{BETA}-candidate-{component}-{args.platform}"
     with tempfile.TemporaryDirectory(prefix="deskping-package-") as temp:
         work = Path(temp)
         dest = work / basename
         dest.mkdir()
-        if component == "gateway":
-            copy_gateway(dest, platform, arch, work, args.node_cache)
-        else:
-            check_pe(args.exe, arch)
-            shutil.copyfile(args.exe, dest / "DeskPing.exe")
-            shutil.copy2(ROOT / "agent" / "config.example.json", dest)
-            shutil.copy2(ROOT / "docs" / "team-guide.md", dest)
+        copy_gateway(dest, platform, arch, work, args.node_cache)
         shutil.copy2(ROOT / "docs" / "portable-beta.md", dest / "README-portable-beta.md")
         manifest = {
             "version": BETA, "candidate": True, "sourceCommit": commit,
             "component": component, "os": platform, "arch": arch,
-            "runtime": (f"Node.js {NODE} (bundled)" if platform == "windows" else "Node.js 22.13+ (system)")
-                if component == "gateway" else ".NET Framework 4.8 (system; some Windows 10 versions lack it)",
+            "runtime": f"Node.js {NODE} (bundled)" if platform == "windows" else "Node.js 22.13+ (system)",
             "files": {f.relative_to(dest).as_posix(): digest(f)
                       for f in sorted(dest.rglob("*")) if f.is_file()},
         }
@@ -128,9 +118,8 @@ def package(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("component", choices=["gateway", "agent"])
+    parser.add_argument("component", choices=["gateway"])
     parser.add_argument("platform", choices=["windows-x86", "windows-x64", "linux-x64"])
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--exe", type=Path)
     parser.add_argument("--node-cache", type=Path, help="Directory containing the pinned upstream ZIPs for offline builds")
     package(parser.parse_args())

@@ -27,7 +27,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
-      - name: Network, TLS, policy and live gateway race tests
+      - name: Private-network WS, report links and live gateway race tests
         working-directory: agent-native
         env:
           DESKPING_GATEWAY_TEST_ENTRY: ${{ github.workspace }}/server/dist/src/index.js
@@ -60,13 +60,10 @@ jobs:
           go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o ../dist/generic/DeskPingNative.exe .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash ../dist/generic/DeskPingNative.exe -Algorithm SHA256 | Format-List
-      - name: Build a localhost-only fixture for the pinned TLS test
+      - name: Build an explicit localhost HTTP fixture
         shell: pwsh
         run: |
-          $pem = Get-Content server/test/fixtures-cert.pem -Raw
-          $der = [Convert]::FromBase64String(($pem -replace '-----[^-]+-----','' -replace '\s',''))
-          $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($der)).Replace('-','')
-          ./tools/build-native-agent.ps1 -GatewayHost '127.0.0.1' -GatewayPort 18443 -Fingerprint $pin -DiscoveryPort 0 -Architecture '${{ matrix.arch }}' -AllowManagedNotifications -OutputDirectory dist/fixture
+          ./tools/build-native-agent.ps1 -GatewayHost '127.0.0.1' -GatewayPort 18443 -AllowPlaintext -Architecture '${{ matrix.arch }}' -OutputDirectory dist/fixture
       - uses: actions/upload-artifact@v4
         with:
           name: native-win10-candidate-${{ matrix.arch }}

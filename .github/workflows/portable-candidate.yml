@@ -3,7 +3,6 @@ on:
   pull_request:
     paths:
       - 'server/**'
-      - 'agent/**'
       - 'deploy/portable/**'
       - 'docs/portable-beta.md'
       - 'tools/**'
@@ -56,35 +55,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: portable-candidate-gateway-${{ matrix.platform }}
-          path: dist/portable/*
-          if-no-files-found: error
-          compression-level: 0
-
-  agent:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86, x64]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-      - name: Build exact architecture net48 candidate
-        run: |
-          dotnet build agent/DeskPingAgent.csproj -c Release -p:PlatformTarget=${{ matrix.arch }} -o dist/agent
-          dotnet run --project agent-tests/DeskPingAgentTests.csproj -c Release -p:PlatformTarget=${{ matrix.arch }}
-      - name: Package current Agent (requires system Framework 4.8)
-        run: python tools/package-portable.py agent windows-${{ matrix.arch }} --exe dist/agent/DeskPing.exe --output dist/portable
-      - uses: actions/upload-artifact@v4
-        with:
-          name: portable-candidate-agent-net48-windows-${{ matrix.arch }}
           path: dist/portable/*
           if-no-files-found: error
           compression-level: 0

@@ -97,12 +97,13 @@ test('admin uses one dark console without sidebar and keeps all management secti
   assert.match(ADMIN_HTML, /class="monitor"[\s\S]*id="agentsCard"[\s\S]*id="historyCard"[\s\S]*id="testForm"/);
   assert.match(ADMIN_HTML, /id="historyRefresh"/);
   assert.match(ADMIN_HTML, /id="historyFreshness"/);
-  assert.match(ADMIN_HTML, /<details id="migrationDetails"/);
+  assert.doesNotMatch(ADMIN_HTML, /migrationDetails|migrateForm|policyForm|HTTPS|证书指纹/);
+  assert.match(ADMIN_HTML, /HTTP \/ WS · 未加密/);
   assert.match(ADMIN_HTML, /<details id="auditDetails"/);
   for (const id of ['agents', 'queue', 'history', 'logView', 'audit']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
   }
-  for (const id of ['testForm', 'historyForm', 'policyForm', 'settingsForm', 'migrateForm', 'logPauseBtn', 'logout']) {
+  for (const id of ['testForm', 'historyForm', 'settingsForm', 'logPauseBtn', 'logout']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"'));
   }
 });
@@ -185,9 +186,8 @@ test('delivery history uses committed filters, ignores late requests, and retain
       return new Promise<Response>(reply => pending.push({ query: url.searchParams, signal: options.signal, reply }));
     }
     if (route === 'session') return Response.json({ mustChange: false });
-    if (route === 'overview') return Response.json({ agents: [], queue: [], audit: [], tls: true });
+    if (route === 'overview') return Response.json({ agents: [], queue: [], audit: [] });
     if (route === 'settings') return Response.json({ logRetentionDays: 30, historyRetentionDays: 90 });
-    if (route === 'notification-policy') return Response.json({ revision: 1, supportedOnline: 0, appliedOnline: 0 });
     if (route === 'logout') return Response.json({ ok: true });
     throw new Error('unexpected route ' + route);
   }) as typeof fetch;
@@ -246,7 +246,7 @@ test('live gateway serves uncached admin assets and keeps access gated through s
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-admin-ui-'));
   const gateway = new Gateway({
     host: '127.0.0.1', port: 0, dataDir: dir, apps: [], adminKey: 'fixture-admin-key',
-    queueTtlDays: 7, maxQueuePerUser: 20, heartbeatSec: 30, discoveryPort: 0,
+    queueTtlDays: 7, maxQueuePerUser: 20, heartbeatSec: 30,
     logRetentionDays: 30, historyRetentionDays: 90, suppressSuccess: true,
   });
   const port = await gateway.start();

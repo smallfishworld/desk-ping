@@ -4,12 +4,10 @@ export const ADMIN_JS = String.raw`
   const byId = id => document.getElementById(id);
   const REQUEST_TIMEOUT = 12000;
   const STORE_KEY = 'deskpingToken';
-  const plainHttp = window.location?.protocol === 'http:';
   let token = '';
   let timer = null;
   let events = null;
   let logsPaused = false;
-  let policyLoaded = false;
   let appActive = false;
   let refreshing = false;
   let historyRequest = null;
@@ -70,7 +68,7 @@ export const ADMIN_JS = String.raw`
       return result;
     } catch (error) {
       if (controller.signal.aborted) throw new Error('网关响应超时。请确认地址和网络后重试。');
-      if (error instanceof TypeError) throw new Error('未能连接网关，请核对地址、HTTPS 证书及网络连接。');
+      if (error instanceof TypeError) throw new Error('未能连接网关，请核对地址及网络连接。');
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -93,14 +91,12 @@ export const ADMIN_JS = String.raw`
       byId('newPw').focus();
     }
     if (view === 'app') byId('appTitle').focus();
-    else byId('ver').hidden = true;
   }
 
   function stopDashboard() {
     appActive = false;
     if (timer !== null) { clearInterval(timer); timer = null; }
     if (events !== null) { events.close(); events = null; }
-    policyLoaded = false;
     logsPaused = false;
     historySequence++;
     historyRequest?.abort();
@@ -113,7 +109,7 @@ export const ADMIN_JS = String.raw`
     byId('historyFreshness').textContent = '尚未更新';
     byId('logPauseBtn').textContent = '暂停滚动';
     byId('logView').textContent = '';
-    for (const id of ['overviewMsg','historyMsg','policyMessage','testMsg','migMsg','setMsg','agents','queue','history','audit']) {
+    for (const id of ['overviewMsg','historyMsg','testMsg','setMsg','agents','queue','history','audit']) {
       byId(id).textContent = '';
     }
   }
@@ -288,10 +284,8 @@ export const ADMIN_JS = String.raw`
       byId('onlineNum').textContent = overview.agents.length;
       byId('queueNum').textContent = overview.queue.reduce((sum, row) => sum + row.count, 0);
       byId('userNum').textContent = overview.queue.length;
-      byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP / WS · 未加密';
-      byId('ver').hidden = false;
-      table('agents', ['账号','设备','连接时间','IP','平台','版本','通知设置'], overview.agents.map(a => [
-        a.username,a.machine,datetime(a.connectedAt),a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'}
+      table('agents', ['账号','设备','连接时间','IP','平台','版本'], overview.agents.map(a => [
+        a.username,a.machine,datetime(a.connectedAt),a.ip,a.platform,a.agentVersion
       ]), '暂无在线客户端。');
       table('queue', ['账号','待投递','最早一条'], overview.queue.map(q => [q.receiver,q.count,datetime(q.oldest)]), '暂无等待投递的通知。');
       table('audit', ['时间','事件','详情'], overview.audit.map(a => [datetime(a.ts),a.event,a.detail]), '暂无审计日志。');
@@ -371,28 +365,6 @@ export const ADMIN_JS = String.raw`
     } catch (e) { if (appActive) status('setMsg', e.message, 'err'); }
   }
 
-  async function loadPolicy(fill) {
-    if (!appActive) return;
-    try {
-      const p = await api('notification-policy');
-      if (!appActive) return;
-      status('policyStatus', '版本 ' + p.revision + ' · ' + (p.preferences ? '发布中' : '使用本地默认') +
-        ' · 在线已应用 ' + p.appliedOnline + ' / ' + p.supportedOnline + ' 台');
-      if (fill || !policyLoaded) {
-        byId('policyEnabled').checked = Boolean(p.preferences);
-        byId('policyDuration').value = p.preferences ? p.preferences.durationSec : 8;
-        byId('policySound').checked = Boolean(p.preferences && p.preferences.sound);
-      }
-      policyLoaded = true;
-      if (byId('policyForm').dataset.busy !== 'true') byId('policySave').disabled = false;
-    } catch (e) {
-      if (!appActive) return;
-      policyLoaded = false;
-      byId('policySave').disabled = true;
-      status('policyStatus', e.message, 'err');
-    }
-  }
-
   function startLogs() {
     const view = byId('logView');
     byId('logState').textContent = '连接中';
@@ -416,12 +388,11 @@ export const ADMIN_JS = String.raw`
     if (appActive) return;
     appActive = true;
     byId('settingsSave').disabled = true;
-    byId('policySave').disabled = true;
     show('app');
-    refresh(); history(); loadSettings(); loadPolicy(true); startLogs();
+    refresh(); history(); loadSettings(); startLogs();
     let ticks = 0;
     timer = setInterval(() => {
-      refresh(); loadPolicy(false);
+      refresh();
       if (++ticks % 3 === 0 && !document.hidden) history();
     }, 5000);
   }
@@ -443,7 +414,7 @@ export const ADMIN_JS = String.raw`
         if (appActive) status(message, e.message, 'err');
       } finally {
         form.dataset.busy = 'false';
-        button.disabled = id === 'policyForm' && !policyLoaded;
+        button.disabled = false;
       }
     });
   }
@@ -451,12 +422,6 @@ export const ADMIN_JS = String.raw`
   if (typeof fetch !== 'function' || typeof AbortController !== 'function') {
     status('loginMsg', '这个浏览器不支持网关登录，请使用当前版 Chrome、Edge 或 Firefox。','err');
     return;
-  }
-  if (plainHttp) {
-    byId('plainHttpNotice').hidden = false;
-    byId('plainHttpSettings').hidden = false;
-    byId('policyPanel').hidden = true;
-    byId('migrationDetails').hidden = true;
   }
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
@@ -484,21 +449,6 @@ export const ADMIN_JS = String.raw`
     }});
     history();
     return '已保存，清理已执行。';
-  });
-  bindForm('migrateForm', 'migMsg', '正在准备迁移指令…', async () => {
-    const host = byId('mHost').value.trim(), port = Number(byId('mPort').value);
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请输入主机名和 1–65535 的整数端口。');
-    if (!confirm('向所有在线客户端下发迁移指令到 ' + host + ':' + port + '？')) return '';
-    const data = await api('migrate', {method:'POST',body:{ host, port }});
-    return '已向 ' + data.sent + ' 个在线客户端下发迁移指令。';
-  });
-  bindForm('policyForm', 'policyMessage', '正在发布设置…', async () => {
-    const preferences = byId('policyEnabled').checked ? {
-      durationSec:Number(byId('policyDuration').value),sound:byId('policySound').checked
-    } : null;
-    await api('notification-policy', {method:'POST',body:preferences});
-    await loadPolicy(true);
-    return '已保存，等待客户端确认。';
   });
   restore();
 })();

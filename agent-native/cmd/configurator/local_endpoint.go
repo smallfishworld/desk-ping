@@ -66,25 +66,22 @@ type endpointChoice struct {
 	isIP        bool
 }
 
-func chooseLocalEndpoints(snapshot localSnapshot, plaintext bool) []endpointChoice {
+func chooseLocalEndpoints(snapshot localSnapshot) []endpointChoice {
 	choices := make([]endpointChoice, 0, len(snapshot.addresses)+1)
 	for _, address := range snapshot.addresses {
 		ip := address.ip.Unmap()
 		// Plain address configuration has no interface-zone field. Exclude all
 		// local-only or non-unicast addresses even when the OS reports them.
-		if ip.Zone() != "" || !ip.IsGlobalUnicast() || (plaintext && !ip.IsPrivate()) {
+		if ip.Zone() != "" || !ip.IsGlobalUnicast() || !ip.IsPrivate() {
 			continue
 		}
 		host, family := ip.String(), "IPv4"
 		if ip.Is6() {
 			family = "IPv6"
 		}
-		scope, rank := "仅 HTTPS", 6
-		if ip.IsPrivate() {
-			scope, rank = "内网", 0
-			if ip.Is6() {
-				rank = 3
-			}
+		rank := 0
+		if ip.Is6() {
+			rank = 3
 		}
 		// Favor physical-looking LAN interfaces within each address family,
 		// without implying that any candidate is reachable from a peer.
@@ -95,7 +92,7 @@ func chooseLocalEndpoints(snapshot localSnapshot, plaintext bool) []endpointChoi
 		default:
 			rank += 2
 		}
-		label := fmt.Sprintf("%s   ·   %s %s   ·   %s", host, scope, family, address.kind.label())
+		label := fmt.Sprintf("%s   ·   内网 %s   ·   %s", host, family, address.kind.label())
 		if name := strings.Join(strings.Fields(address.name), " "); name != "" {
 			label += " / " + name
 		}
