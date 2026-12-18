@@ -26,6 +26,11 @@ jobs:
       - name: Unit regressions
         working-directory: agent-native
         run: go test ./...
+      - name: Run 32-bit configurator regressions
+        working-directory: agent-native
+        env:
+          GOARCH: "386"
+        run: go test ./cmd/configurator
       - name: Build and run the exact native tools against both architectures
         run: python tools/build-configurator-pairs.py --output dist/configurator
       - uses: actions/upload-artifact@v4

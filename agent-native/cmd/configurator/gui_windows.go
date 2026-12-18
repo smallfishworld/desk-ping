@@ -80,6 +80,10 @@ type form struct {
 	root, instance                                                      uintptr
 	input, output, host, port, pin, duration, sound, manage, mode, hint uintptr
 	dpi                                                                 int
+	localList, localApply, localHint                                    uintptr
+	localSnapshot                                                       localSnapshot
+	localChoices                                                        []endpointChoice
+	localRead                                                           bool
 }
 
 var ui form
@@ -89,6 +93,9 @@ const (
 	selectOutput    = 102
 	generateOutput  = 103
 	selectTransport = 104
+	readLocal       = 105
+	selectLocal     = 106
+	applyLocal      = 107
 )
 
 func showGUI() {
@@ -142,32 +149,39 @@ func (f *form) button(value string, x, y, w int, style, id uintptr) uintptr {
 	return f.control("Button", value, x, y, w, 27, 0x00010000|style, id)
 }
 func (f *form) makeControls() {
-	f.label("选择同批未签名的通用客户端。配置只保存在新 EXE，工具不联网。", 20, 20, 620, 24)
-	f.label("通用模板", 20, 65, 100, 24)
-	f.input = f.edit("", 135, 59, 415)
-	f.button("浏览…", 560, 59, 90, 0, selectInput)
-	f.label("新 EXE", 20, 103, 100, 24)
-	f.output = f.edit("", 135, 97, 415)
-	f.button("另存为…", 560, 97, 90, 0, selectOutput)
-	f.label("连接模式", 20, 146, 100, 24)
-	f.mode = f.control("ComboBox", "", 135, 140, 515, 100, 0x00010003, selectTransport)
+	f.label("选择同批未签名的通用客户端。配置只保存在新 EXE，工具不联网。", 20, 20, 630, 24)
+	f.label("通用模板", 20, 61, 100, 24)
+	f.input = f.edit("", 135, 56, 415)
+	f.button("浏览…", 560, 56, 90, 0, selectInput)
+	f.label("新 EXE", 20, 96, 100, 24)
+	f.output = f.edit("", 135, 91, 415)
+	f.button("另存为…", 560, 91, 90, 0, selectOutput)
+	f.label("连接模式", 20, 131, 100, 24)
+	f.mode = f.control("ComboBox", "", 135, 126, 515, 100, 0x00010003, selectTransport)
 	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTPS / WSS · 固定证书指纹（推荐）"))
 	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTP / WS · 仅用于局域网明文测试"))
 	win(user, "SendMessageW", f.mode, 0x014e, 0, 0)
-	f.label("网关主机 / IP", 20, 185, 100, 24)
-	f.host = f.edit("", 135, 180, 365)
-	f.label("端口", 515, 185, 45, 24)
-	f.port = f.edit("8443", 559, 180, 91)
-	f.label("证书 SHA-256", 20, 224, 113, 24)
-	f.pin = f.edit("", 135, 218, 515)
-	f.hint = f.control("Static", "", 135, 252, 515, 34, 0, 0)
-	f.label("显示时长（秒）", 20, 296, 111, 24)
-	f.duration = f.edit("8", 135, 290, 84)
-	f.sound = f.button("通知提示音", 235, 290, 130, 3, 0)
-	f.manage = f.button("允许网关调整通知偏好", 375, 290, 240, 3, 0)
+	f.label("网关主机 / IP", 20, 166, 100, 24)
+	f.host = f.edit("", 135, 161, 279)
+	f.button("读取本机地址", 422, 161, 117, 0, readLocal)
+	f.label("端口", 551, 166, 45, 24)
+	f.port = f.edit("8443", 592, 161, 58)
+	f.label("本机候选", 20, 201, 100, 24)
+	f.localList = f.control("ComboBox", "", 135, 196, 401, 180, 0x00210003, selectLocal)
+	f.localApply = f.button("填入主机", 546, 196, 104, 0, applyLocal)
+	f.localHint = f.control("Static", "仅在网关也运行在这台电脑时使用；请选择其他客户端能访问的地址。", 135, 229, 515, 35, 0, 0)
+	win(user, "EnableWindow", f.localList, 0)
+	win(user, "EnableWindow", f.localApply, 0)
+	f.label("证书 SHA-256", 20, 272, 113, 24)
+	f.pin = f.edit("", 135, 267, 515)
+	f.hint = f.control("Static", "", 135, 300, 515, 31, 0, 0)
+	f.label("显示时长（秒）", 20, 343, 111, 24)
+	f.duration = f.edit("8", 135, 338, 84)
+	f.sound = f.button("通知提示音", 235, 338, 130, 3, 0)
+	f.manage = f.button("允许网关调整通知偏好", 375, 338, 240, 3, 0)
 	f.updateTransport()
-	f.label("将创建独立的新文件，原模板不改动。需要代码签名时，请配置后再签名。", 20, 350, 630, 24)
-	f.button("生成预配置 EXE", 467, 397, 184, 1, generateOutput)
+	f.label("将创建独立的新文件，原模板不改动。需要代码签名时，请配置后再签名。", 20, 386, 630, 24)
+	f.button("生成预配置 EXE", 467, 422, 184, 1, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
 		if _, err := os.Stat(source); err == nil {
@@ -223,7 +237,73 @@ func (f *form) updateTransport() {
 		win(user, "EnableWindow", f.manage, 1)
 		set(f.hint, "填写已核实的 HTTPS 网关叶证书指纹（64 位十六进制）。")
 	}
+	if f.localRead {
+		f.refreshLocalChoices()
+	}
 }
+
+func (f *form) refreshLocalChoices() {
+	const (
+		cbResetContent = 0x014b
+		cbAddString    = 0x0143
+	)
+	win(user, "SendMessageW", f.localList, cbResetContent, 0, 0)
+	f.localChoices = nil
+	ips := 0
+	for _, candidate := range chooseLocalEndpoints(f.localSnapshot, f.httpMode()) {
+		if int32(win(user, "SendMessageW", f.localList, cbAddString, 0, text(candidate.label))) >= 0 {
+			f.localChoices = append(f.localChoices, candidate)
+			if candidate.isIP {
+				ips++
+			}
+		}
+	}
+	win(user, "SendMessageW", f.localList, 0x014e, ^uintptr(0), 0) // CB_SETCURSEL: leave all rows unselected.
+
+	win(user, "EnableWindow", f.localList, boolParam(len(f.localChoices) != 0))
+	f.updateLocalSelection()
+	switch {
+	case f.localSnapshot.readIPError && len(f.localChoices) > 0:
+		set(f.localHint, "未能读取网卡 IP。若网关在本机，可选主机名或手工输入。")
+	case f.localSnapshot.readIPError:
+		set(f.localHint, "未能读取本机地址，请手工输入实际网关地址。")
+	case ips == 0 && len(f.localChoices) > 0:
+		set(f.localHint, "没有适合当前模式的网卡 IP。同机网关可选主机名，或手工输入。")
+	case ips == 0:
+		set(f.localHint, "没有适合当前模式的本机地址，请手工输入实际网关地址。")
+	default:
+		set(f.localHint, "仅在网关也运行在本机时使用；先选一项，再点「填入主机」。")
+	}
+}
+
+func boolParam(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func (f *form) selectedLocal() (endpointChoice, bool) {
+	const cbGetCurSel = 0x0147
+	selected := int32(win(user, "SendMessageW", f.localList, cbGetCurSel, 0, 0))
+	if selected >= 0 && int(selected) < len(f.localChoices) {
+		return f.localChoices[selected], true
+	}
+	return endpointChoice{}, false
+}
+
+func (f *form) updateLocalSelection() {
+	_, ok := f.selectedLocal()
+	win(user, "EnableWindow", f.localApply, boolParam(ok))
+}
+
+func (f *form) fillLocalSelection() {
+	if candidate, ok := f.selectedLocal(); ok {
+		set(f.host, candidate.host)
+		set(f.localHint, "已填入本机地址。请确认其他客户端能访问；端口和连接设置不变。")
+	}
+}
+
 func (f *form) run() {
 	port, err := strconv.Atoi(strings.TrimSpace(get(f.port)))
 	if err != nil {
@@ -259,6 +339,19 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 			if (w>>16)&0xffff == 1 {
 				ui.updateTransport()
 			}
+			return 0
+		case readLocal:
+			ui.localSnapshot = readLocalEndpoints()
+			ui.localRead = true
+			ui.refreshLocalChoices()
+			return 0
+		case selectLocal:
+			if (w>>16)&0xffff == 1 { // CBN_SELCHANGE
+				ui.updateLocalSelection()
+			}
+			return 0
+		case applyLocal:
+			ui.fillLocalSelection()
 			return 0
 		case selectInput:
 			if path := ui.choose(false); path != "" {
