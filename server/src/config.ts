@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { BlockList, isIP } from 'node:net';
+import { networkInterfaces } from 'node:os';
 
 export interface AppConfig {
   id: string;
@@ -14,6 +15,7 @@ export interface GatewayConfig {
   apps: AppConfig[];
   adminKey: string;
   allowHttpLan?: false | 'trusted';
+  routing?: { advertiseHost: string; discoveryPort: number };
   queueTtlDays: number;
   maxQueuePerUser: number;
   heartbeatSec: number;
@@ -64,6 +66,7 @@ export function loadConfig(configPath?: string): GatewayConfig {
       !Number.isSafeInteger(cfg.queueTtlDays) || cfg.queueTtlDays <= 0)
     throw new Error('请检查端口、心跳、队列上限及保留天数配置');
   validateLanBinding(cfg);
+  validateRoutingBinding(cfg);
   return cfg;
 }
 
@@ -98,7 +101,7 @@ function rejectRetiredConfig(config: object): void {
   if (old.allowHttpLan === true)
     throw new Error('旧版 allowHttpLan: true 不会自动扩大权限。需要跨设备使用时，请确认网络可信，并显式改为 allowHttpLan: "trusted"。');
   if (Object.hasOwn(old, 'discoveryPort') && old.discoveryPort !== 0)
-    throw new Error('UDP 自动发现已停用，请移除旧配置的 discoveryPort，并为客户端配置固定网关地址。');
+    throw new Error('旧版无签名 UDP 自动发现已停用，请移除顶层 discoveryPort；如需签名发现，请参照 routing 配置。');
 }
 
 export function validateLanBinding(cfg: GatewayConfig): void {
@@ -111,4 +114,38 @@ export function validateLanBinding(cfg: GatewayConfig): void {
   const binding = cfg.host.split('%', 1)[0];
   if (!['0.0.0.0', '::'].includes(binding) && !isPrivateLanAddress(binding))
     throw new Error('HTTP 网关只能监听私网 IP 或受来源限制的通配地址 0.0.0.0 / ::');
+}
+
+export function isRoutingIPv4(address: unknown): address is string {
+  if (typeof address !== 'string' || isIP(address) !== 4) return false;
+  const [a, b] = address.split('.').map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+export function routingSocketIPv4(address?: string): string {
+  return (address ?? '').replace(/^::ffff:/i, '');
+}
+
+export function validateRoutingBinding(cfg: GatewayConfig): void {
+  if (cfg.routing === undefined) return;
+  const routing = cfg.routing;
+  if (!routing || typeof routing !== 'object' || Array.isArray(routing) ||
+      Object.keys(routing).some(k => k !== 'advertiseHost' && k !== 'discoveryPort') ||
+      !isRoutingIPv4(routing.advertiseHost) || !Number.isInteger(routing.discoveryPort) ||
+      routing.discoveryPort < 0 || routing.discoveryPort > 65535) {
+    throw new Error('routing 需要本机私网 IPv4 advertiseHost 和 0–65535 的 discoveryPort；0 关闭 UDP 发现');
+  }
+  if (cfg.allowHttpLan !== 'trusted' ||
+      !['0.0.0.0', '::', routing.advertiseHost].includes(cfg.host)) {
+    throw new Error('签名路由需要 allowHttpLan: "trusted"，并监听 advertiseHost 或通配地址');
+  }
+  const nic = routingInterface(routing.advertiseHost);
+  if (!nic) throw new Error('routing.advertiseHost 必须是本机非回环网卡的 IPv4 地址');
+  if (routing.discoveryPort && (!nic.cidr || Number(nic.cidr.split('/')[1]) > 30))
+    throw new Error('签名 UDP 发现需要可用的 IPv4 子网广播；仅需迁移时请将 discoveryPort 设置为 0');
+}
+
+export function routingInterface(host: string) {
+  return Object.values(networkInterfaces()).flatMap(group => group ?? [])
+    .find(nic => !nic.internal && nic.family === 'IPv4' && nic.address === host);
 }

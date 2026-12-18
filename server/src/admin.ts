@@ -105,6 +105,25 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .panel h2{font-size:1rem;line-height:1.35;margin-bottom:8px}
 .panel>.muted{font-size:.85rem;margin-bottom:8px}
 .settings-grid{margin-top:12px}
+.routing-card>summary{min-height:32px;font-weight:690;padding-block:4px}
+.routing-card[open]>summary{margin-bottom:8px}
+.routing-controls{display:grid;gap:12px;margin-block:12px}
+.routing-controls .muted{font-size:.85rem}
+.routing-trust{display:grid;grid-template-columns:minmax(0,380px) auto}
+.routing-trust input{font-family:ui-monospace,Consolas,monospace}
+.routing-scope,.routing-targets{margin-block:7px}
+.routing-scope label{min-height:38px}
+.routing-form [aria-invalid=true]{border-color:var(--danger)}
+.routing-history{max-block-size:min(36vh,280px)}
+.routing-history table{min-width:460px}
+.routing-dialog{inline-size:min(92vw,420px);max-block-size:85vh;overflow:auto;border:1px solid var(--control);border-radius:12px;padding:18px;color:var(--text);background:var(--surface)}
+.routing-dialog:modal{overscroll-behavior:contain}
+.routing-dialog::backdrop{background:#05090ecc;overflow:hidden;overscroll-behavior:contain}
+.routing-dialog h2{margin-bottom:6px}
+.routing-dialog p{overflow-wrap:anywhere}
+.routing-dialog .section-actions{justify-content:flex-end;margin-top:13px}
+@media(max-width:440px){.routing-trust{grid-template-columns:minmax(0,1fr)}.routing-trust button{width:fit-content}}
+
 .section-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
 .section-bar h2{margin-bottom:0}
 .section-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px}
@@ -285,9 +304,65 @@ tbody tr:last-child td{border-bottom:0}
     </div>
     </div>
     <div class="cards settings-grid">
+
+      <details class="panel full routing-card" id="routingDetails">
+        <summary id="routingTitle">受信发现与地址迁移</summary>
+        <p id="routingState" class="muted">展开后读取受信路由状态。</p>
+        <div id="routingControls" class="routing-controls" hidden>
+          <div>
+            <div class="row routing-trust">
+              <label for="routingTrust">公开信任码<input id="routingTrust" readonly spellcheck="false" aria-describedby="routingTrustHint"></label>
+              <button id="routingCopy" class="secondary" type="button">复制信任码</button>
+            </div>
+            <p id="routingTrustHint" class="muted">首次登记请在网关本机启动控制台核对，或通过已验证渠道比对后再粘贴到配置工具。签名只验证路由身份；HTTP/WS 仍然不加密。</p>
+            <p id="routingCopyMsg" class="msg" role="status"></p>
+          </div>
+          <div>
+            <h2 id="routingFormTitle">下发网关地址</h2>
+            <p class="muted">先为一台电脑验证通知与回执，再全量下发。目标验签或注册失败时客户端保留原地址。回滚也应从当前网关发出新的迁移。</p>
+            <form id="routingForm" class="routing-form" action="/api/v1/admin/routing/preflight" method="post" aria-labelledby="routingFormTitle">
+              <div class="row">
+                <label for="routingHost">目标 IPv4 地址<input id="routingHost" name="host" placeholder="192.168.1.20" inputmode="decimal" maxlength="15" autocomplete="off" required></label>
+                <label for="routingPort">目标 HTTP 端口<input id="routingPort" name="port" type="number" min="1" max="65535" value="8443" required></label>
+              </div>
+              <fieldset class="routing-scope">
+                <legend>范围</legend>
+                <div class="row">
+                  <label class="check"><input name="scope" type="radio" value="pilot" checked>指定用户或设备</label>
+                  <label class="check"><input name="scope" type="radio" value="all">全部已登记客户端</label>
+                </div>
+              </fieldset>
+              <div class="row routing-targets" id="routingTargets">
+                <label for="routingUid">Windows 用户名<input id="routingUid" aria-describedby="routingScopeHint" name="targetUid" maxlength="120" autocomplete="off" spellcheck="false"></label>
+                <label for="routingMachine">Windows 机器名<input id="routingMachine" aria-describedby="routingScopeHint" name="targetMachine" maxlength="120" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <p class="muted" id="routingScopeHint">至少填一个条件；都填写时须同时匹配。</p>
+              <button id="routingPreflight" type="submit">验证目标并继续</button>
+            </form>
+            <p id="routingMsg" class="msg" role="status"></p>
+          </div>
+          <div>
+            <div class="section-bar">
+              <h2 id="routingReportsTitle">迁移反馈</h2>
+              <div class="section-actions"><button id="routingRefresh" class="secondary" type="button">刷新迁移状态</button></div>
+            </div>
+            <p id="routingLatest" class="muted"></p>
+            <p class="muted">已尝试投递不代表客户端已切换；反馈供运维参考，仍需验证目标网关的实际通知与回执。</p>
+            <div id="routingReports" class="table-scroll routing-history" tabindex="0" role="region" aria-labelledby="routingReportsTitle"></div>
+          </div>
+        </div>
+        <dialog id="routingConfirm" class="routing-dialog" aria-labelledby="routingConfirmTitle">
+          <h2 id="routingConfirmTitle">确认签发地址迁移</h2>
+          <p id="routingConfirmText"></p>
+          <form method="dialog" class="section-actions">
+            <button value="cancel" type="submit" class="secondary" autofocus>取消</button>
+            <button value="confirm" type="submit">签发并下发</button>
+          </form>
+        </dialog>
+      </details>
       <section class="panel full">
         <h2>自动清理</h2>
-        <p class="muted">客户端声音、弹窗时长和网关地址均由客户端本地配置。</p>
+        <p class="muted">客户端声音和弹窗时长仍由本地配置，不会远程下发。</p>
         <p class="muted">0 表示不自动清理。保存后会立即清理过期记录。</p>
         <form id="settingsForm" class="row">
           <label for="logDays">日志保留天数<input id="logDays" type="number" min="0" required></label>

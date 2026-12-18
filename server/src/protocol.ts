@@ -46,7 +46,24 @@ export interface PongMessage {
   v: number;
 }
 
-export type AgentMessage = RegisterMessage | AckMessage | PongMessage;
+export interface RoutingVerify {
+  type: 'routing_verify';
+  v: 1;
+  nonce: string;
+  migration?: RoutingMigration;
+}
+
+export const ROUTING_STATUSES = ['applied', 'unavailable', 'save_failed', 'expired', 'already_applied'] as const;
+export type RoutingStatus = typeof ROUTING_STATUSES[number];
+
+export interface RoutingResult {
+  type: 'routing_result';
+  v: 1;
+  sequence: number;
+  status: RoutingStatus;
+}
+
+export type AgentMessage = RegisterMessage | AckMessage | PongMessage | RoutingVerify | RoutingResult;
 
 // ---- gateway -> agent ----
 export interface RegisteredMessage {
@@ -75,7 +92,32 @@ export interface PingMessage {
   v: number;
 }
 
-export type GatewayMessage = RegisteredMessage | NotifyMessage | PingMessage;
+export interface RoutingProof {
+  type: 'routing_proof';
+  v: 1;
+  purpose: 'discovery' | 'identity';
+  nonce: string;
+  host: string;
+  port: number;
+  issuedAt: number;
+  expiresAt: number;
+  sig: string;
+}
+
+export interface RoutingMigration {
+  type: 'routing_migration';
+  v: 1;
+  host: string;
+  port: number;
+  sequence: number;
+  issuedAt: number;
+  expiresAt: number;
+  targetUid: string;
+  targetMachine: string;
+  sig: string;
+}
+
+export type GatewayMessage = RegisteredMessage | NotifyMessage | PingMessage | RoutingProof | RoutingMigration;
 
 export function toNotifyMessage(m: StoredMessage): NotifyMessage {
   return {

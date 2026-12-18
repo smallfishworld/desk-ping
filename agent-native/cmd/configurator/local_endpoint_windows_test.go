@@ -3,7 +3,7 @@ package main
 import (
 	"net/netip"
 	"runtime"
-
+	"strings"
 	"testing"
 )
 
@@ -24,6 +24,8 @@ func TestLocalEndpointWindowPreservesManualSettings(t *testing.T) {
 	set(f.host, manual)
 	set(f.port, "18443")
 	set(f.duration, "12")
+	code := "DP1." + strings.Repeat("A", 43) + ".49321"
+	set(f.trustCode, "  "+code+"  ")
 	f.localSnapshot = localSnapshot{hostname: "LAB-PC", addresses: []localAddress{
 		{netip.MustParseAddr("192.168.20.5"), "Test LAN", adapterEthernet},
 		{netip.MustParseAddr("2001:db8::20"), "Test IPv6", adapterEthernet},
@@ -39,7 +41,7 @@ func TestLocalEndpointWindowPreservesManualSettings(t *testing.T) {
 		t.Fatal("browsing selected an address prematurely or fill remains disabled")
 	}
 	f.fillLocalSelection()
-	if get(f.host) != "192.168.20.5" || get(f.port) != "18443" || get(f.duration) != "12" {
+	if get(f.host) != "192.168.20.5" || get(f.port) != "18443" || get(f.duration) != "12" || f.parameters().TrustCode != code {
 		t.Fatal("explicit fill did not change exactly the host")
 	}
 	f.localSnapshot = localSnapshot{readIPError: true}
@@ -47,6 +49,14 @@ func TestLocalEndpointWindowPreservesManualSettings(t *testing.T) {
 	if len(f.localChoices) != 0 || get(f.localHint) == "" || get(f.host) != "192.168.20.5" ||
 		win(user, "IsWindowEnabled", f.localApply) != 0 {
 		t.Fatal("empty or failed snapshot should not apply a candidate")
+	}
+	set(f.host, "")
+	if params, err := f.parameters().Validate(); err != nil || params.Host != "" || params.TrustCode != code {
+		t.Fatalf("could not prepare discovery-only client from GUI: %+v, %v", params, err)
+	}
+	set(f.trustCode, "")
+	if _, err := f.parameters().Validate(); err == nil {
+		t.Fatal("GUI accepted a missing host and empty trust code")
 	}
 }
 

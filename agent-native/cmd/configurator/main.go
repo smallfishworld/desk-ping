@@ -148,8 +148,9 @@ func main() {
 	source := flags.String("input", "", "matching generic DeskPingNative.exe")
 	target := flags.String("output", "", "new output .exe; cannot overwrite")
 	params := provision.Parameters{}
-	flags.StringVar(&params.Host, "host", "", "gateway hostname or IP without scheme")
+	flags.StringVar(&params.Host, "host", "", "gateway hostname or IP (optional when trust code enables discovery)")
 	flags.IntVar(&params.Port, "port", 8443, "gateway HTTP port")
+	flags.StringVar(&params.TrustCode, "trust-code", "", "optional DP1 trust code obtained through a trusted channel")
 	flags.IntVar(&params.Duration, "duration", 8, "popup seconds (3–60)")
 	flags.BoolVar(&params.Sound, "sound", false, "enable notification sounds by default")
 	consent := flags.Bool("allow-plaintext", false, "explicitly confirm unencrypted HTTP/WS for a trusted LAN")

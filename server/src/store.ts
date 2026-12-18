@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { StoredMessage } from './protocol';
+import type { RoutingMigration, RoutingStatus, StoredMessage } from './protocol';
 
 export class Store {
   private db: DatabaseSync;
@@ -42,6 +42,22 @@ export class Store {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS routing_plans (
+        target_uid TEXT NOT NULL,
+        target_machine TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        envelope TEXT NOT NULL,
+        PRIMARY KEY (target_uid, target_machine)
+      );
+      CREATE TABLE IF NOT EXISTS routing_reports (
+        sequence INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        status TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (sequence, username, machine)
+      );
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         ts INTEGER NOT NULL,
@@ -61,6 +77,66 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  private routingFloor(): number {
+    const floor = Number(this.getSetting('routingSequence') ?? 0);
+    if (!Number.isSafeInteger(floor) || floor < 0) throw new Error('invalid stored routing floor');
+    return floor;
+  }
+
+  raiseRoutingFloor(sequence: number): void {
+    this.transaction(() => {
+      if (sequence > this.routingFloor()) this.setSetting('routingSequence', String(sequence));
+    });
+  }
+
+  publishRoutingPlan(make: (sequence: number) => RoutingMigration, now: number): RoutingMigration | null {
+    return this.transaction(() => {
+      const sequence = Math.max(now, this.routingFloor() + 1);
+      if (!Number.isSafeInteger(sequence)) throw new Error('invalid next routing sequence');
+      const plan = make(sequence);
+      // Keep expired tombstones for one more validity window so a superseded plan cannot reappear.
+      this.db.prepare('DELETE FROM routing_plans WHERE expires_at < ?').run(now - 86_400_000);
+      const existing = this.db.prepare('SELECT 1 FROM routing_plans WHERE target_uid = ? AND target_machine = ?')
+        .get(plan.targetUid, plan.targetMachine);
+      if (!existing && Number(this.db.prepare('SELECT COUNT(*) AS n FROM routing_plans').get()?.n) >= 512) return null;
+      this.db.prepare(
+        'INSERT INTO routing_plans (target_uid, target_machine, sequence, expires_at, envelope) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT (target_uid, target_machine) DO UPDATE SET sequence=excluded.sequence, expires_at=excluded.expires_at, envelope=excluded.envelope',
+      ).run(plan.targetUid, plan.targetMachine, plan.sequence, plan.expiresAt, JSON.stringify(plan));
+      this.setSetting('routingSequence', String(sequence));
+      return plan;
+    });
+  }
+
+  activeRoutingPlans(now = Date.now()): RoutingMigration[] {
+    return this.db.prepare('SELECT envelope FROM routing_plans WHERE expires_at >= ? ORDER BY sequence DESC LIMIT 512')
+      .all(now).map(row => JSON.parse(String(row.envelope)) as RoutingMigration);
+  }
+
+  nextRoutingPlan(uid: string, machine: string, now = Date.now()): RoutingMigration | null {
+    const row = this.db.prepare(
+      "SELECT expires_at, envelope FROM routing_plans WHERE (target_uid = '' OR target_uid = ?) AND " +
+      "(target_machine = '' OR target_machine = ?) ORDER BY sequence DESC LIMIT 1",
+    ).get(uid, machine);
+    return row && Number(row.expires_at) >= now ? JSON.parse(String(row.envelope)) as RoutingMigration : null;
+  }
+
+  recordRoutingReport(sequence: number, username: string, machine: string, status: RoutingStatus): void {
+    this.transaction(() => {
+      this.db.prepare(
+        'INSERT INTO routing_reports (sequence, username, machine, status, at) VALUES (?, ?, ?, ?, ?) ' +
+        "ON CONFLICT (sequence, username, machine) DO UPDATE SET status=excluded.status, at=excluded.at WHERE routing_reports.status != 'applied'",
+      ).run(sequence, username, machine, status, Date.now());
+      this.db.exec('DELETE FROM routing_reports WHERE rowid NOT IN (SELECT rowid FROM routing_reports ORDER BY at DESC, rowid DESC LIMIT 300)');
+    });
+  }
+
+  recentRoutingReports() {
+    return this.db.prepare(
+      'SELECT sequence, username, machine, status, at FROM routing_reports ORDER BY at DESC, rowid DESC LIMIT 50',
+    ).all();
   }
 
   /** 历史与队列必须同步提交；被抑制的消息不占队列名额。 */
