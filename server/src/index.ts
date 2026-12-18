@@ -6,7 +6,7 @@ async function main(): Promise<void> {
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
   gateway.logger.info(
-    `网关启动 ${cfg.host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS - 仅开发模式，生产请配置 TLS'})，管理界面 /admin`,
+    `网关启动 ${cfg.host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS - 仅限合成测试；管理员及发送仅网关本机'})，管理界面 /admin`,
   );
   if (gateway.certFingerprint) {
     gateway.logger.info(`证书指纹（写入 agent 配置 fingerprint）: ${gateway.certFingerprint}`);

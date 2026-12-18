@@ -224,3 +224,27 @@ func TestOfflineSlotAndSecureOverride(t *testing.T) {
 		t.Fatal("corrupt slot was accepted")
 	}
 }
+
+func TestExplicitHTTPProvisioningOnlyAllowsLabFeatures(t *testing.T) {
+	prior := offlineSlot
+	t.Cleanup(func() { offlineSlot = prior })
+	params := provision.Parameters{Host: "192.168.1.7", Port: 18443, Transport: "http", Duration: 8}
+	var err error
+	offlineSlot, err = provision.Encode(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadConfigFile(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil || got.TLS || !got.AllowHTTP || got.canManage() || got.wsURL() != "ws://192.168.1.7:18443/ws" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	params.Host = "8.8.8.8"
+	if _, err := provision.Encode(params); err == nil {
+		t.Fatal("HTTP accepted public target")
+	}
+	params.Host = "192.168.1.7"
+	params.Managed = true
+	if _, err := provision.Encode(params); err == nil {
+		t.Fatal("HTTP accepted TLS-only feature flags")
+	}
+}

@@ -36,7 +36,10 @@ def build(destination):
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags", "-H=windowsgui " + flags,
                         "-o", str(out / TOOL), "./cmd/configurator"], cwd=SRC, env=env, check=True)
         shutil.copyfile(ROOT / "docs" / "portable-configurator.md", out / "README-Configurator.md")
-        sums = {file: sha(out / file) for file in (TOOL, BASENAME, "README-Configurator.md")}
+        notices = out / "THIRD-PARTY-NOTICES.txt"
+        sections = [entry.name + "\n\n" + entry.read_text(encoding="utf-8") for entry in sorted((SRC / "licenses").glob("*.txt"))]
+        notices.write_text("\n\n".join(sections), encoding="utf-8")
+        sums = {file: sha(out / file) for file in (TOOL, BASENAME, "README-Configurator.md", notices.name)}
         manifest = {"sourceCommit": commit, "arch": name, "sha256": sums}
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (out / "SHA256SUMS.txt").write_text("".join(f"{digest}  {file}\n" for file, digest in sums.items()), encoding="ascii")
@@ -69,7 +72,17 @@ def build(destination):
             denied = subprocess.run(tool + args, cwd=SRC, capture_output=True, timeout=60)
             if denied.returncode == 0 or same_before != sha(new_file):
                 raise ValueError("Configurator overwrote an existing output")
-            print(f"{name}: native/exact CLI accepts paired template, changes only reserved region, rejects overwrite", flush=True)
+            lab_file = work / f"plain lab {name}.exe"
+            lab_args = ["--input", str(input_file), "--output", str(lab_file), "--host", "127.0.0.1",
+                        "--port", "18443", "--transport", "http"]
+            denied = subprocess.run(tool + lab_args, cwd=SRC, capture_output=True, timeout=60)
+            if denied.returncode == 0 or lab_file.exists():
+                raise ValueError("HTTP mode accepted without explicit consent")
+            subprocess.run(tool + lab_args + ["--allow-plaintext"], cwd=SRC, check=True, timeout=60)
+            lab = lab_file.read_bytes()
+            if first[:marker] != lab[:marker] or first[stop:] != lab[stop:] or lab == second:
+                raise ValueError("Invalid HTTP configuration")
+            print(f"{name}: fixed-region HTTPS and opt-in HTTP, refuses overwrite and insecure mode without consent", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

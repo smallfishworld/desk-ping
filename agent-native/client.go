@@ -139,7 +139,11 @@ func (c *client) session(ctx context.Context) error {
 		return errors.New("invalid gateway registration")
 	}
 	c.ui.prefs(effectivePolicy(c.cfg, c.state))
-	c.ui.status("已连接 " + c.cfg.Host)
+	suffix := ""
+	if !c.cfg.TLS {
+		suffix = "（HTTP 明文测试）"
+	}
+	c.ui.status("已连接 " + c.cfg.Host + suffix)
 
 	type frame struct {
 		data []byte
@@ -199,7 +203,11 @@ func (c *client) session(ctx context.Context) error {
 				if n.ID == "" || n.Title == "" || n.expired() {
 					continue
 				}
-				n.URL = reportURL(n.URL)
+				if c.cfg.TLS {
+					n.URL = reportURL(n.URL)
+				} else {
+					n.URL = ""
+				}
 				n.Received = time.Now()
 				n.Displayed = func() {
 					select {

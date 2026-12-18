@@ -15,6 +15,12 @@ npm start
 
 未提供配置文件时，仅监听回环地址，关闭 UDP 发现，不接受应用推送。显式指定的 DESKPING_CONFIG 文件必须存在。复制示例后，为每个应用设置独立的随机密钥；使用默认或示例应用密钥会阻止启动。adminKey 仅供独立的管理脚本使用，不需要时置空。请保护 config.json 与 data 目录，只允许服务账号与授权管理员访问。
 
+### 选择传输协议
+
+- **HTTPS/WSS（真实内网部署）**：从 config.example.json 生成 config.json，保留 transport=https 并配置有效的 tls.cert、tls.key。没有公司 CA 时，可以使用自签证书并通过可靠渠道核验、向 DeskPing 客户端分发叶证书 SHA-256 指纹。浏览器和 Hub 的 HTTPS 客户端不是 DeskPing agent；需要单独信任签发 CA 或经核实的证书。不要绕过证书验证。
+- **HTTP/WS（仅用于合成测试）**：复制 config.http.example.json 到新测试目录的 config.json；不要带上 tls，使用独立空 dataDir。allowHttpLan 默认关闭，示例为跨设备试收而显式启用。服务器端只在自己的浏览器打开 http://127.0.0.1:8443/admin，或从本机发送合成数据；不从其他电脑传密码、发送密钥、真实报告或内部摘要。客户端选择明确的 HTTP 测试模式。远端无登录页面、发送接口、报告链接、受管配置、迁移或发现。
+- 两种模式在当前监听器中二选一，不会从 HTTPS 故障自动切到 HTTP，也不会因为指纹为空跳过生产证书校验。不同端口独立测试实例请分别设置数据目录。
+
 ### 证书准备（生产必备）
 
 - **有内网 CA**：为网关主机名签发证书，`cert.pem`/`key.pem` 放入 server 目录，agent 配置可不填指纹（走系统校验）。

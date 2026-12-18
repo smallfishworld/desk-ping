@@ -115,7 +115,9 @@ test('心跳超时判定离线，正常 pong 保持在线', async () => {
 test('UDP 广播探测响应', async (t) => {
   const dir = tmpDir();
   const discoveryPort = 49400 + Math.floor(Math.random() * 500);
-  const gw = new Gateway(baseCfg(dir, { discoveryPort }));
+  const cert = path.join(__dirname, '..', '..', 'test', 'fixtures-cert.pem');
+  const key = path.join(__dirname, '..', '..', 'test', 'fixtures-key.pem');
+  const gw = new Gateway(baseCfg(dir, { discoveryPort, tls: { cert, key } }));
   const port = await gw.start();
   try {
     const reply = await new Promise<any>((resolve, reject) => {
@@ -152,6 +154,7 @@ test('UDP 广播探测响应', async (t) => {
     }
     assert.equal(reply.service, 'desk-ping');
     assert.equal(reply.port, port);
+    assert.equal(reply.tls, true);
   } finally {
     await gw.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -348,4 +351,49 @@ test('Windows PowerShell 生成的 UTF-8 BOM 配置可直接读取', () => {
     fs.writeFileSync(config, '\uFEFF' + JSON.stringify({ apps: [{ id: 'local', key: 'test-token' }] }));
     assert.equal(loadConfig(config).apps[0].id, 'local');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('显式协议配置：HTTPS 无证书拒绝，非回环明文需另行允许', () => {
+  const dir = tmpDir();
+  try {
+    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'https' })), /不会自动降级/);
+    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'http', host: '0.0.0.0' })), /allowHttpLan/);
+    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'http', tls: { cert: 'stub', key: 'stub' } })), /不能同时配置/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP 局域网不接收密码或发送密钥；同机路径正常', async () => {
+  const dir = tmpDir();
+  const gw = new Gateway(baseCfg(dir, {transport:'http',allowHttpLan:true}));
+  // Use a fixture request address while sending through the live loopback HTTP server.
+  let remote = true;
+  const server = (gw as unknown as {server: import('node:http').Server}).server;
+  server.prependListener('request',(req) => {
+    if (remote) Object.defineProperty(req.socket, 'remoteAddress', { value: '192.168.5.5', configurable: true });
+  });
+  const port = await gw.start();
+  const url = 'http://127.0.0.1:' + port;
+  try {
+    const view = await fetch(url + '/admin');
+    assert.equal(view.status,403);
+    assert.match(await view.text(), /HTTP 管理仅限网关本机/);
+    const request = (route: string) => fetch(url + route,{
+      method:'POST',headers:{'content-type':'application/json','x-api-key':'k'},
+      body: JSON.stringify({items:[{receiverUid:'demo',title:'synthetic'}]}),
+    });
+    assert.equal((await request('/api/v1/admin/login')).status,403);
+    assert.equal((await request('/api/v1/notify')).status,403);
+    assert.equal((await fetch(url + '/healthz')).status,200);
+    remote = false;
+    // Do not reuse a socket whose address was overridden for the synthetic remote case.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    server.closeIdleConnections();
+    const local=await fetch(url + '/admin',{headers:{connection:'close'}});
+    assert.equal(local.status,200);
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
 });

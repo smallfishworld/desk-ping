@@ -32,7 +32,7 @@ func fixture(signed bool, duplicate bool) []byte {
 }
 
 func parameters() provision.Parameters {
-	return provision.Parameters{Host: "127.0.0.1", Port: 18443, Fingerprint: fmt.Sprintf("%064x", 1), Duration: 8, Managed: true}
+	return provision.Parameters{Host: "127.0.0.1", Port: 18443, Fingerprint: fmt.Sprintf("%064x", 1), Duration: 8, Managed: true, Transport: "https"}
 }
 
 func TestPatchOnlyReservedRegion(t *testing.T) {

@@ -36,6 +36,12 @@ type Parameters struct {
 	Duration    int    `json:"durationSec"`
 	Sound       bool   `json:"sound"`
 	Managed     bool   `json:"allowManagedNotifications"`
+	Transport   string `json:"transport,omitempty"`
+}
+
+// Plaintext is only for the local lab. DNS names are checked again at dial time.
+func PrivateIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
 var dns = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9.])?$`)
@@ -55,10 +61,26 @@ func (p Parameters) Validate() (Parameters, error) {
 	if p.Port < 1 || p.Port > 65535 {
 		return p, errors.New("端口必须是 1–65535 的整数")
 	}
-	p.Fingerprint = strings.ToUpper(strings.NewReplacer(":", "", "-", "", " ", "").Replace(p.Fingerprint))
-	pin, err := hex.DecodeString(p.Fingerprint)
-	if err != nil || len(pin) != sha256.Size {
-		return p, errors.New("必须输入网关叶证书的 64 位十六进制 SHA-256 指纹")
+	if p.Transport == "" {
+		p.Transport = "https"
+	} // v1 records without a mode stay pinned TLS.
+	if p.Transport != "https" && p.Transport != "http" {
+		return p, errors.New("连接模式必须是 https 或 http")
+	}
+	if p.Transport == "http" {
+		if strings.TrimSpace(p.Fingerprint) != "" || p.Managed {
+			return p, errors.New("HTTP 测试不携带指纹或受管设置")
+		}
+		if ip := net.ParseIP(p.Host); ip != nil && !PrivateIP(ip) {
+			return p, errors.New("HTTP 测试只允许回环或内网地址")
+		}
+		p.Fingerprint = ""
+	} else {
+		p.Fingerprint = strings.ToUpper(strings.NewReplacer(":", "", "-", "", " ", "").Replace(p.Fingerprint))
+		pin, err := hex.DecodeString(p.Fingerprint)
+		if err != nil || len(pin) != sha256.Size {
+			return p, errors.New("必须输入网关叶证书的 64 位十六进制 SHA-256 指纹")
+		}
 	}
 	if p.Duration < 3 || p.Duration > 60 {
 		return p, errors.New("普通卡片时长必须是 3–60 秒")

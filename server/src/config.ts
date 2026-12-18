@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isIP } from 'node:net';
 
 export interface AppConfig {
   id: string;
@@ -13,6 +14,8 @@ export interface GatewayConfig {
   apps: AppConfig[];
   adminKey: string;
   tls?: { cert: string; key: string };
+  transport?: 'http' | 'https';
+  allowHttpLan?: boolean;
   queueTtlDays: number;
   maxQueuePerUser: number;
   heartbeatSec: number;
@@ -62,5 +65,28 @@ export function loadConfig(configPath?: string): GatewayConfig {
       !Number.isSafeInteger(cfg.heartbeatSec) || cfg.heartbeatSec < 1 || cfg.heartbeatSec > 86400 ||
       !Number.isSafeInteger(cfg.queueTtlDays) || cfg.queueTtlDays <= 0)
     throw new Error('请检查端口、心跳、队列上限及保留天数配置');
+  validateTransport(cfg);
   return cfg;
+}
+
+export function isLoopback(address: string): boolean {
+  const name = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (name === 'localhost' || name === '::1' || name === '0:0:0:0:0:0:0:1') return true;
+  const ipv4 = name.startsWith('::ffff:') ? name.slice(7) : name;
+  return isIP(ipv4) === 4 && ipv4.startsWith('127.');
+}
+
+export function validateTransport(cfg: GatewayConfig): boolean {
+  if (cfg.transport !== undefined && cfg.transport !== 'http' && cfg.transport !== 'https')
+    throw new Error('transport 必须是 http 或 https');
+  if (cfg.allowHttpLan !== undefined && typeof cfg.allowHttpLan !== 'boolean')
+    throw new Error('allowHttpLan 必须是布尔值');
+  if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
+  if (cfg.transport === 'https' && !cfg.tls)
+    throw new Error('HTTPS 需要 tls.cert 和 tls.key，不会自动降级');
+  if (cfg.transport === 'http' && cfg.tls)
+    throw new Error('HTTP 模式不能同时配置 tls；请明确选择一个协议');
+  if (!cfg.tls && !isLoopback(cfg.host) && cfg.allowHttpLan !== true)
+    throw new Error('HTTP 默认仅允许回环监听；局域网合成测试必须显式设置 allowHttpLan: true');
+  return Boolean(cfg.tls);
 }
