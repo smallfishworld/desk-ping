@@ -88,6 +88,11 @@ test('admin uses one dark console without sidebar and keeps all management secti
   assert.equal((ADMIN_HTML.match(/<main\b/g) ?? []).length, 1);
   assert.doesNotMatch(ADMIN_HTML, /<nav\b|<aside\b|role="tablist"|prefers-color-scheme|今日已送达|今日送达/);
   assert.match(ADMIN_HTML, /id="appTitle" tabindex="-1" role="group"/);
+  assert.match(ADMIN_HTML, /id="dashboardBar" class="topbar" hidden/);
+  assert.match(ADMIN_HTML, /id="authLogout"/);
+  assert.doesNotMatch(ADMIN_HTML, /id="logout"[^>]+hidden/);
+  assert.match(ADMIN_HTML, /grid-template-rows:auto minmax\(0,1fr\) auto/);
+  assert.match(ADMIN_HTML, /class="workspace"[\s\S]*class="monitor"[\s\S]*class="cards task-pair"[\s\S]*class="cards settings-grid"/);
   assert.match(ADMIN_HTML, /class="monitor"[\s\S]*id="agentsCard"[\s\S]*id="historyCard"[\s\S]*id="testForm"/);
   assert.match(ADMIN_HTML, /id="historyRefresh"/);
   assert.match(ADMIN_HTML, /id="historyFreshness"/);

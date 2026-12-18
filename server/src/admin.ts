@@ -12,6 +12,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   --line:#304258;--control:#718198;--text:#e9eef7;--muted:#adbbce;
   --accent:#78a7f0;--action:#294d85;--action-hover:#365c93;
   --danger:#ffb3bf;--danger-bg:#30202a;--success:#99e0c0;--waiting:#c5d0e0;
+  --desktop-gutter:clamp(12px,1.05vw,20px);--desktop-bar:58px;--desktop-gap:9px;
   font:15px/1.55 "Microsoft YaHei UI",system-ui,sans-serif;
   color:var(--text);background:var(--backdrop);accent-color:var(--accent)
 }
@@ -55,9 +56,15 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .bar-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 12px;min-width:0}
 .bar-actions button{min-height:36px;padding:5px 9px;font-size:.85rem}
 .protocol{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere}
-.auth-wrap{max-width:460px;margin:clamp(22px,9vh,96px) auto;padding-inline:14px}
+.auth-wrap{
+  inline-size:min(100%,460px);min-block-size:100vh;min-block-size:100dvh;margin-inline:auto;
+  padding:14px;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;align-items:safe center
+}
+.auth-brand{color:var(--accent);font-size:.88rem;font-weight:700;margin-bottom:10px}
+.auth-exit{width:100%;margin-top:8px;min-height:36px}
+#plainHttpNotice{font-size:.84rem;padding-block:3px 9px}
 .auth-panel,.panel{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:12px}
-.auth-panel{padding:clamp(17px,5vw,30px)}
+.auth-panel{min-width:0;padding:clamp(17px,5vw,30px)}
 .auth-panel h1{font-size:1.6rem;margin-bottom:4px}
 .auth-form{margin-top:18px}
 .auth-form fieldset{display:grid;gap:12px}
@@ -78,7 +85,9 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .monitor{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:11px;margin-bottom:11px}
 .monitor>.panel{grid-column:auto;align-self:stretch}
 .monitor .table-scroll{max-height:min(43vh,295px)}
-#agents table{min-width:510px}
+#agents table{min-width:620px}
+#agents td:nth-child(n+3){white-space:nowrap}
+#agents td:nth-child(-n+2){min-width:92px;max-width:175px}
 #history table{min-width:640px}
 #history{overflow-anchor:none}
 .card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:3px 10px}
@@ -97,6 +106,7 @@ code{font-size:.89em;background:var(--raised);color:#c8dcff;border-radius:4px;pa
 .panel.full{grid-column:1/-1}.panel.span-4{grid-column:span 4}.panel.span-2{grid-column:span 2}
 .panel h2{font-size:1rem;line-height:1.35;margin-bottom:8px}
 .panel>.muted{font-size:.85rem;margin-bottom:8px}
+.settings-grid{margin-top:12px}
 .section-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
 .section-bar h2{margin-bottom:0}
 .section-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px}
@@ -122,6 +132,35 @@ tbody tr:last-child td{border-bottom:0}
 .empty{padding:9px 10px;color:var(--muted);font-size:.86rem}
 .log{padding:9px 11px;height:224px;max-height:48vh;color:#dce7f8;font:12px/1.55 ui-monospace,"SFMono-Regular",Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .log .warn{color:var(--waiting)}.log .error{color:var(--danger)}
+@media(min-width:1000px){
+  .topbar-inner,.console{max-width:none;padding-inline:var(--desktop-gutter)}
+  .topbar-inner{min-height:calc(var(--desktop-bar) - 1px);padding-block:7px}
+  .console{padding-block:var(--desktop-gap) 15px}
+}
+@media(min-width:1000px) and (min-height:660px){
+  .workspace{
+    block-size:calc(100vh - var(--desktop-bar) - 2 * var(--desktop-gap));
+    block-size:calc(100dvh - var(--desktop-bar) - 2 * var(--desktop-gap));
+    display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:var(--desktop-gap)
+  }
+  .workspace .console-heading,.workspace .monitor{margin-bottom:0}
+  .workspace .console-status:not(:empty){margin-bottom:0}
+  .monitor{min-block-size:0;gap:var(--desktop-gap)}
+  .monitor>.panel{min-block-size:0;min-inline-size:0;display:flex;flex-direction:column;padding:11px 12px}
+  .monitor>.panel>:not(.table-scroll){flex:0 0 auto}
+  .monitor .table-scroll{flex:1 1 0;min-block-size:0;max-block-size:none}
+  .monitor .card-head{min-block-size:30px}
+  .task-pair{gap:var(--desktop-gap);align-items:stretch}
+  .task-pair>.panel{padding:9px 11px}
+  .task-pair .table-scroll{max-block-size:94px}
+  .task-pair .row{gap:7px 8px}
+  .task-pair .row label:not(.check){flex-basis:88px}
+  .task-pair .row label.grow:not(.check){flex-basis:130px}
+  .settings-grid{margin-top:var(--desktop-gap)}
+}
+@media(pointer:coarse){
+  .refresh-tools button,.section-actions button,.bar-actions button,.auth-exit{min-height:44px}
+}
 @media(max-width:850px){
   .monitor,.cards{grid-template-columns:minmax(0,1fr)}
   .panel,.panel.span-4,.panel.span-2{grid-column:1}
@@ -144,15 +183,16 @@ tbody tr:last-child td{border-bottom:0}
 <script src="/admin/app.js" defer></script>
 </head>
 <body>
-<header class="topbar">
+<header id="dashboardBar" class="topbar" hidden>
   <div class="topbar-inner">
     <div class="brand"><span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 16.5h13l-1.7-2.6V10a4.8 4.8 0 0 0-9.6 0v3.9zM10 19a2.1 2.1 0 0 0 4 0M4.6 8.2a7.6 7.6 0 0 1 2.2-3.5m12.6 3.5a7.6 7.6 0 0 0-2.2-3.5"/></svg></span><div>DeskPing<small>网关管理</small></div></div>
-    <div class="bar-actions"><span id="ver" class="protocol" hidden></span><button id="logout" class="secondary" type="button" hidden>退出登录</button></div>
+    <div class="bar-actions"><span id="ver" class="protocol" hidden></span><button id="logout" class="secondary" type="button">退出登录</button></div>
   </div>
 </header>
 
 <main>
   <div id="entry" class="auth-wrap"><div class="auth-panel">
+    <p class="auth-brand">DeskPing</p>
     <p id="plainHttpNotice" class="muted" hidden>HTTP 未加密，登录密码和通知可能被监听。请确认当前网络可信。</p>
     <section id="login">
       <h1>登录网关</h1>
@@ -177,10 +217,13 @@ tbody tr:last-child td{border-bottom:0}
         </fieldset>
       </form>
       <p id="changeMsg" class="msg info" role="status" aria-live="polite"></p>
+      <button id="authLogout" class="secondary auth-exit" type="button">退出登录</button>
     </section>
   </div></div>
 
   <div id="app" class="console" hidden>
+    <div class="workspace">
+    <div class="summary-block">
     <div class="console-heading" id="appTitle" tabindex="-1" role="group" aria-label="网关状态摘要">
       <dl class="metrics">
         <div><dt>在线客户端</dt><dd id="onlineNum">—</dd></div>
@@ -189,6 +232,7 @@ tbody tr:last-child td{border-bottom:0}
       </dl>
     </div>
     <p id="overviewMsg" class="msg console-status" role="status"></p>
+    </div>
     <div class="monitor">
       <section class="panel" id="agentsCard">
         <div class="card-head"><h2 id="agentsTitle">在线客户端</h2></div>
@@ -214,7 +258,7 @@ tbody tr:last-child td{border-bottom:0}
         <div id="history" class="table-scroll" tabindex="0" role="region" aria-labelledby="historyTitle"></div>
       </section>
     </div>
-    <div class="cards">
+    <div class="cards task-pair">
       <section class="panel span-4">
         <h2>发送测试通知</h2>
         <form id="testForm" class="row">
@@ -231,6 +275,9 @@ tbody tr:last-child td{border-bottom:0}
         <h2 id="queueTitle">离线队列</h2>
         <div id="queue" class="table-scroll" tabindex="0" role="region" aria-labelledby="queueTitle"></div>
       </section>
+    </div>
+    </div>
+    <div class="cards settings-grid">
       <section class="panel" id="policyPanel">
         <h2>客户端通知设置</h2>
         <p class="muted">作用于启用了受管通知且验证了证书指纹的客户端。取消发布后，各客户端恢复本机通知设置。</p>

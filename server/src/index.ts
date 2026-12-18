@@ -1,4 +1,5 @@
-import { loadConfig } from './config';
+import { networkInterfaces } from 'node:os';
+import { isPrivateLanAddress, loadConfig } from './config';
 import { Gateway } from './gateway';
 
 async function main(): Promise<void> {
@@ -7,10 +8,18 @@ async function main(): Promise<void> {
   const port = await gateway.start();
   const scheme = gateway.tlsEnabled ? 'https' : 'http';
   const host = cfg.host.includes(':') ? '[' + cfg.host + ']' : cfg.host;
-  const displayHost = cfg.host === '0.0.0.0' || cfg.host === '::'
-    ? (cfg.allowHttpLan === 'trusted' || gateway.tlsEnabled ? '<网关实际局域网 IP>' : '127.0.0.1')
-    : host;
-  gateway.logger.info(`网关启动 ${host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS'})，管理界面 ${scheme}://${displayHost}:${port}/admin`);
+  const wildcard = cfg.host === '0.0.0.0' || cfg.host === '::';
+  const addresses = wildcard && !gateway.tlsEnabled && cfg.allowHttpLan === 'trusted'
+    ? [...new Set(Object.values(networkInterfaces()).flatMap(group => (group ?? [])
+      .filter(i => !i.internal && isPrivateLanAddress(i.address) &&
+        (i.family === 'IPv4' || (cfg.host === '::' && !i.address.toLowerCase().startsWith('fe80:'))))
+      .map(i => i.family === 'IPv6' ? '[' + i.address + ']' : i.address)))]
+    : [];
+  const displayHosts = addresses.length ? addresses : [wildcard
+    ? (gateway.tlsEnabled || cfg.allowHttpLan === 'trusted' ? '<网关实际局域网 IP>' : '127.0.0.1')
+    : host];
+  const managementUrls = displayHosts.map(h => `${scheme}://${h}:${port}/admin`).join('、');
+  gateway.logger.info(`网关启动 ${host}:${port} (${gateway.tlsEnabled ? 'HTTPS/WSS' : 'HTTP/WS'})，管理界面 ${managementUrls}`);
   if (!gateway.tlsEnabled)
     gateway.logger.warn(cfg.allowHttpLan === 'trusted'
       ? 'HTTP/WS 未加密：管理与发送仅允许直接可信局域网。不要对公网或不可信网络开放。'

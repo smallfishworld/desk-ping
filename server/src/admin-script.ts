@@ -83,7 +83,7 @@ export const ADMIN_JS = String.raw`
     byId('login').hidden = view !== 'login';
     byId('changePw').hidden = view !== 'change';
     byId('app').hidden = view !== 'app';
-    byId('logout').hidden = view === 'login';
+    byId('dashboardBar').hidden = view !== 'app';
     if (view === 'login') {
       byId('loginFields').disabled = false;
       byId('key').focus();
@@ -461,6 +461,7 @@ export const ADMIN_JS = String.raw`
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
   byId('logout').addEventListener('click', signOut);
+  byId('authLogout').addEventListener('click', signOut);
   byId('historyForm').addEventListener('submit', ev => { ev.preventDefault(); return applyHistoryFilters(); });
   byId('historyRefresh').addEventListener('click', () => history(true));
   byId('logPauseBtn').addEventListener('click', () => {
