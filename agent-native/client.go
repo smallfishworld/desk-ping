@@ -27,6 +27,24 @@ type notice struct {
 func (n notice) sticky() bool {
 	return n.Level == "error" || n.Priority == "high" || n.Priority == "critical"
 }
+// Keep important cards visible until there is demand for their slot.
+func yieldCard(active []notice, waiting int, now time.Time) int {
+	if waiting == 0 || len(active) < 3 {
+		return -1
+	}
+	for _, n := range active {
+		if !n.sticky() {
+			return -1
+		}
+	}
+	for i, n := range active {
+		if now.Sub(n.Received) >= 30*time.Second {
+			return i
+		}
+	}
+	return -1
+}
+
 func (n notice) expired() bool { return n.ExpiresAt > 0 && time.Now().UnixMilli() >= n.ExpiresAt }
 
 type hooks struct {

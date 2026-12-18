@@ -213,7 +213,7 @@ test('管理员初始密码：随机生成存 txt，强制改密后删除', asyn
 
     const restricted = await fetch(`${b}/api/v1/admin/overview`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal(restricted.status, 403);
-    const otherSession = gw.adminAuth.login(password)!;
+    const otherSession = (await gw.adminAuth.login(password))!;
 
     const change = await fetch(`${b}/api/v1/admin/change-password`, {
       method: 'POST',

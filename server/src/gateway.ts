@@ -41,6 +41,7 @@ interface AgentConn {
   ip: string;
   connectedAt: number;
   lastSeen: number;
+  retry: Map<string, { due: number; delay: number }>;
   routingSent: Set<number> | null;
 }
 
@@ -53,8 +54,11 @@ export class Gateway {
   private wsServer: WebSocketServer;
   private agents = new Map<string, Set<AgentConn>>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
   private purgeTimer: NodeJS.Timeout | null = null;
   private readonly streams = new Set<http.ServerResponse>();
+  private readonly attempts = new Map<string, { until: number; count: number }>();
+  private activeLogins = 0;
   private stopping = false;
   private readonly routing: RoutingIdentity | null = null;
   private routingPort = 0;
@@ -119,6 +123,7 @@ export class Gateway {
       }
     }
     this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
+    this.retryTimer = setInterval(() => this.retryPending(), 5000);
     this.purgeTimer = setInterval(() => this.retentionTick(), 3600_000);
     this.retentionTick();
     if (this.adminAuth.generatedInitialPassword) {
@@ -133,6 +138,7 @@ export class Gateway {
     this.stopDiscovery?.();
     for (const res of this.streams) res.end();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.retryTimer) clearInterval(this.retryTimer);
     if (this.purgeTimer) clearInterval(this.purgeTimer);
     for (const set of this.agents.values()) for (const a of set) a.ws.terminate();
     for (const client of this.wsServer.clients) client.terminate();
@@ -143,6 +149,8 @@ export class Gateway {
 
   private retentionTick(): void {
     const purged = this.store.purgeExpired(Date.now());
+    for (const [ip, a] of this.attempts) if (a.until <= Date.now()) this.attempts.delete(ip);
+    this.store.cleanupAudit();
     const histRemoved = this.store.cleanupHistory(this.cfg.historyRetentionDays);
     const logRemoved = this.logger.cleanup(this.cfg.logRetentionDays);
     if (purged || histRemoved || logRemoved) {
@@ -285,7 +293,7 @@ export class Gateway {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/login') {
-      return readBody(req, (err, body) => {
+      return readBody(req, async (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let password = '';
         try {
@@ -294,7 +302,26 @@ export class Gateway {
           return json(res, 400, { error: 'bad json' });
         }
         if (typeof password !== 'string') return json(res, 400, { error: 'invalid password' });
-        const result = this.adminAuth.login(password);
+        const ip = req.socket.remoteAddress ?? '';
+        const now = Date.now();
+        let bucket = this.attempts.get(ip);
+        if (!bucket || bucket.until <= now) {
+          bucket = { until: now + 60_000, count: 0 };
+          this.attempts.set(ip, bucket);
+        }
+        if (bucket.count >= 10 || this.activeLogins >= 4)
+          return json(res, 429, { error: '登录频繁，请稍后重试' });
+        bucket.count++;
+        this.activeLogins++;
+        let result;
+        try {
+          result = await this.adminAuth.login(password);
+          if (result) this.attempts.delete(ip);
+        } catch {
+          return json(res, 503, { error: '暂时无法验证密码' });
+        } finally {
+          this.activeLogins--;
+        }
         if (!result) {
           this.logger.warn(`管理员登录失败 ip=${req.socket.remoteAddress ?? ''}`);
           this.store.audit('admin_login_failed', req.socket.remoteAddress ?? '');
@@ -319,7 +346,7 @@ export class Gateway {
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/change-password') {
       if (!this.checkAdmin(req, res, true)) return;
-      return readBody(req, (err, body) => {
+      return readBody(req, async (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let newPassword = '';
         try {
@@ -329,8 +356,15 @@ export class Gateway {
         }
         if (!this.checkAdmin(req, res, true)) return;
         if (typeof newPassword !== 'string' || newPassword.length < 8) return json(res, 400, { error: '新密码至少 8 位' });
-        if (this.adminAuth.verify(newPassword)) return json(res, 400, { error: '新密码须不同于原密码' });
-        this.adminAuth.changePassword(newPassword, req.headers.authorization?.slice(7));
+        try {
+          const auth = req.headers.authorization;
+          const token = auth?.startsWith('Bearer ') && this.adminAuth.checkToken(auth.slice(7)) ? auth.slice(7) : undefined;
+          const result = await this.adminAuth.changePassword(newPassword, token);
+          if (result === 'same') return json(res, 400, { error: '新密码须不同于原密码' });
+          if (result === 'stale') return json(res, 401, { error: '请重新登录' });
+        } catch {
+          return json(res, 503, { error: '暂时无法修改密码' });
+        }
         for (const stream of this.streams) stream.end();
         this.logger.info('管理员密码已修改，初始密码文件已删除');
         this.store.audit('admin_password_changed', '');
@@ -468,6 +502,7 @@ export class Gateway {
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
+        if (frameTooLarge(msg)) return json(res, 400, { error: 'notification exceeds 64 KiB' });
         if (!this.store.accept(msg, this.cfg.maxQueuePerUser, false))
           return json(res, 409, { error: 'queue full for receiver' });
         this.deliver(msg);
@@ -523,6 +558,10 @@ export class Gateway {
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
         };
+        if (frameTooLarge(msg)) {
+          rejected.push({ index, reason: 'notification exceeds 64 KiB' });
+          return;
+        }
         const suppress = this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal';
         if (!this.store.accept(msg, this.cfg.maxQueuePerUser, suppress)) {
           rejected.push({ index, reason: 'queue full for receiver' });
@@ -625,6 +664,7 @@ export class Gateway {
           ip: req.socket.remoteAddress ?? '',
           connectedAt: Date.now(),
           lastSeen: Date.now(),
+          retry: new Map(),
           routingSent: routingVerified ? new Set<number>() : null,
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
@@ -650,13 +690,15 @@ export class Gateway {
         }
         // offline flush, in order
         for (const m of this.store.listForUser(username)) {
-          if (m.expiresAt > Date.now()) send(ws, toNotifyMessage(m));
+          this.sendNotice(conn, m);
         }
         return;
       }
       conn.lastSeen = Date.now();
       if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
-        this.store.acknowledge(conn.username, msg.id);
+        if (this.store.acknowledge(conn.username, msg.id)) {
+          for (const peer of this.agents.get(conn.username) ?? []) peer.retry.delete(msg.id);
+        }
       }
       if (msg.type === 'routing_result' && conn.routingSent?.has(msg.sequence) && ROUTING_STATUSES.includes(msg.status)) {
         const uid = normalizeRoutingLabel(conn.username);
@@ -681,7 +723,34 @@ export class Gateway {
   private deliver(msg: StoredMessage): void {
     const set = this.agents.get(msg.receiver);
     if (!set) return;
-    for (const a of set) send(a.ws, toNotifyMessage(msg));
+    for (const a of set) this.sendNotice(a, msg);
+  }
+
+  private sendNotice(agent: AgentConn, m: StoredMessage, now = Date.now()): void {
+    if (m.expiresAt <= now || agent.ws.readyState !== WebSocket.OPEN) return;
+    const frame = toNotifyMessage(m);
+    if (frameTooLarge(m)) {
+      this.store.rejectOversize(m.id);
+      return;
+    }
+    const delay = Math.min(300_000, (agent.retry.get(m.id)?.delay ?? 15_000) * 2);
+    agent.retry.set(m.id, { due: now + delay, delay });
+    if (agent.ws.bufferedAmount < 1024 * 1024) send(agent.ws, frame);
+  }
+
+  private retryPending(now = Date.now()): void {
+    for (const [uid, peers] of this.agents) {
+      let pending: Map<string, StoredMessage> | undefined;
+      for (const peer of peers) {
+        for (const [id, state] of peer.retry) {
+          if (state.due > now) continue;
+          pending ??= new Map(this.store.listForUser(uid).map(m => [m.id, m]));
+          const m = pending.get(id);
+          if (!m || m.expiresAt <= now) peer.retry.delete(id);
+          else this.sendNotice(peer, m, now);
+        }
+      }
+    }
   }
 
   private heartbeatTick(): void {
@@ -700,6 +769,10 @@ export class Gateway {
 
 }
 
+function frameTooLarge(m: StoredMessage): boolean {
+  return Buffer.byteLength(JSON.stringify(toNotifyMessage(m))) > 64 * 1024;
+}
+
 function validateItem(item: NotifyItem): string | null {
   if (!item || typeof item.receiverUid !== 'string' || !item.receiverUid.trim()) return 'receiverUid required';
   if (typeof item.title !== 'string' || !item.title.trim()) return 'title required';
@@ -707,6 +780,7 @@ function validateItem(item: NotifyItem): string | null {
   if (item.body !== undefined && (typeof item.body !== 'string' || item.body.length > MAX_BODY))
     return 'body too long';
   if (item.url !== undefined && item.url !== '') {
+    if (typeof item.url === 'string' && Buffer.byteLength(item.url) > 4096) return 'url too long';
     const url = typeof item.url === 'string' && URL.parse(item.url);
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
       return 'url must be an HTTP(S) link';

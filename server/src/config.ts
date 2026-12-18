@@ -123,3 +123,14 @@ export function routingInterface(host: string) {
   return Object.values(networkInterfaces()).flatMap(group => group ?? [])
     .find(nic => !nic.internal && nic.family === 'IPv4' && nic.address === host);
 }
+
+export function managementHosts(host: string, interfaces = networkInterfaces): string[] {
+  if (host !== '0.0.0.0') return [host];
+  try {
+    return ['127.0.0.1', ...new Set(Object.values(interfaces()).flatMap(group => (group ?? [])
+      .filter(i => !i.internal && isRoutingIPv4(i.address)).map(i => i.address)))];
+  } catch {
+    console.warn('无法枚举网卡，仅显示本机管理地址；监听范围不变');
+    return ['127.0.0.1'];
+  }
+}
