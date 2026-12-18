@@ -293,3 +293,34 @@ test('live gateway serves uncached admin assets and keeps access gated through s
     fs.rmSync(dir, {recursive:true,force:true});
   }
 });
+
+test('应用接入显示一次密钥，关闭或退出时清除，策略读取统一配置', async () => {
+  let created = '';
+  const f = (async (u: string, options: RequestInit) => {
+    const route = new URL(u, 'http://localhost').pathname.split('/').pop();
+    if (route === 'session') return Response.json({mustChange:false});
+    if (route === 'overview') return Response.json({agents:[],queue:[],audit:[]});
+    if (route === 'history') return Response.json({history:[]});
+    if (route === 'settings') return Response.json({apps:[],heartbeatSec:22,queueTtlDays:8,maxQueuePerUser:60,auditRetentionDays:120});
+    if (route === 'apps') {
+      created = JSON.parse(String(options.body)).id;
+      return Response.json({ apps:[{id:created,enabled:true}],key:'fixture-secret' });
+    }
+    return Response.json({ok:true});
+  }) as typeof fetch;
+  const el = browser({ stored:'test-token', scriptedFetch:f });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(Number(el('queueLimit').value),60);
+  assert.equal(Number(el('heartbeat').value),22);
+  for (const action of ['hideKey','logout']) {
+    el('senderId').value = 'hub-' + action;
+    await el('senderForm').invoke('submit');
+    assert.equal(created, 'hub-' + action);
+    assert.equal(el('senderKey').value, 'fixture-secret');
+    assert.equal(el('keyBox').hidden,false);
+    assert.doesNotMatch(el('senders').textContent,/fixture-secret/);
+    await el(action).invoke('click');
+    assert.equal(el('senderKey').value,'');
+    assert.equal(el('keyBox').hidden,true);
+  }
+});

@@ -107,7 +107,7 @@ func (t *tray) showCenter() {
 		t.control(h, "Button", "清空记录", 0x10000, 13, 548, 8, 96, 30)
 		c.list = t.control(h, "ListBox", "", 0x00a10101, 10, 16, 48, 628, 186)
 		c.body = t.control(h, "Edit", "", 0x00a10844, 0, 16, 246, 628, 132)
-		t.control(h, "Button", "标为已读", 0x10000, 14, 16, 390, 110, 30)
+		t.control(h, "Button", "标为未读", 0x10000, 14, 16, 390, 110, 30)
 		c.open = t.control(h, "Button", "打开报告", 0x10000, 11, 518, 390, 126, 30)
 	}
 	t.renderHistory()
@@ -206,7 +206,10 @@ func (t *tray) centerCommand(id, event int) {
 			t.renderHistory()
 		}
 	case 14:
-		t.markRead(c.selected)
+		if i := t.history.index(c.selected); i >= 0 && t.history[i].Read {
+			t.history[i].Read = false
+			t.historyChanged()
+		}
 	}
 }
 
@@ -221,8 +224,17 @@ func (t *tray) updateInfo() {
 		return
 	}
 	source := t.source
-	if t.migrated() {
+	machine, _ := os.Hostname()
+	r, err := loadTrustedRoutes(t.cfg.TrustCode, "", windowsUsername(), machine)
+	if err != nil || (r != nil && r.latest.Sequence > 0) {
 		source = "受信迁移（地址由管理员管理）"
+		if err == nil {
+			put(t.options.host, r.latest.Host)
+			put(t.options.port, strconv.Itoa(r.latest.Port))
+		}
+		for _, h := range []uintptr{t.options.host, t.options.port, t.options.test} {
+			call(user32, "EnableWindow", h, 0)
+		}
 	}
 	last := "尚未连接"
 	if !t.connectedAt.IsZero() {
@@ -250,10 +262,6 @@ func (t *tray) showSettings() {
 		if t.cfg.Sound {
 			send(s.sound, 0xf1, 1, 0)
 		}
-		if t.migrated() {
-			call(user32, "EnableWindow", s.host, 0)
-			call(user32, "EnableWindow", s.port, 0)
-		}
 		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 18, 195, 504, 60)
 		s.test = t.control(h, "Button", "测试连接", 0x10000, 21, 18, 265, 125, 34)
 		s.save = t.control(h, "Button", "保存设置", 0x10000, 22, 397, 265, 125, 34)
@@ -272,8 +280,10 @@ func (t *tray) checkOptions(save bool) {
 		return
 	}
 	next := t.cfg
-	next.Host = value(s.host)
-	next.Port, _ = strconv.Atoi(value(s.port))
+	if call(user32, "IsWindowEnabled", s.host) != 0 {
+		next.Host = value(s.host)
+		next.Port, _ = strconv.Atoi(value(s.port))
+	}
 	next.Duration, _ = strconv.Atoi(value(s.duration))
 	next.Sound = send(s.sound, 0xf0, 0, 0) == 1
 	p := provision.Parameters{Host: next.Host, Port: next.Port, Duration: next.Duration, Sound: next.Sound, TrustCode: next.TrustCode}
@@ -308,11 +318,12 @@ func (t *tray) applyProbe(out *probeOutcome) {
 		return
 	}
 	s.pending = nil
-	for _, h := range []uintptr{s.duration, s.sound, s.test, s.save} {
+	for _, h := range []uintptr{s.duration, s.sound, s.save} {
 		call(user32, "EnableWindow", h, 1)
 	}
 	locked := t.migrated()
 	if !locked {
+		call(user32, "EnableWindow", s.test, 1)
 		call(user32, "EnableWindow", s.host, 1)
 		call(user32, "EnableWindow", s.port, 1)
 	}

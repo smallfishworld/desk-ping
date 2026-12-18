@@ -64,6 +64,14 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 		call(user32, "IsWindowEnabled", ui.center.open) == 0 {
 		t.Fatal("selection failed")
 	}
+	send(ui.center.hwnd, wmCommand, 14, 0)
+	if ui.history.unread() != 1 {
+		t.Fatal("mark unread failed")
+	}
+	send(ui.center.hwnd, wmCommand, 12, 0)
+	if ui.history.unread() != 0 {
+		t.Fatal("mark all read failed")
+	}
 	ui.showSettings()
 	defer call(user32, "DestroyWindow", ui.options.hwnd)
 	if ui.options.hwnd == 0 || value(ui.options.port) != "8443" {
