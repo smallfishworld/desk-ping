@@ -1,0 +1,84 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { GatewayConfig } from './config';
+import type { Store } from './store';
+
+const limits = {
+  logRetentionDays: [0, 36500], historyRetentionDays: [0, 36500], auditRetentionDays: [1, 36500],
+  queueTtlDays: [1, 36500], maxQueuePerUser: [1, 100000], heartbeatSec: [1, 86400],
+} as const;
+type Policy = Record<keyof typeof limits, number> & { suppressSuccess: boolean };
+type Sender = { id: string; enabled: boolean; digest: string };
+const digest = (key: string) => createHash('sha256').update(key).digest('hex');
+
+export class Management {
+  policy: Policy;
+  private managed: Sender[];
+  private store: Store;
+
+  constructor(store: Store, cfg: GatewayConfig) {
+    this.store = store;
+    const initial = cfg.apps.map(a => ({ id:a.id, digest:digest(a.key), enabled:true }));
+    this.managed = JSON.parse(store.getSetting('senders.v1') ?? JSON.stringify(initial));
+    const saved = store.getSetting('policy.v1');
+    this.policy = saved ? JSON.parse(saved) : {
+      logRetentionDays: cfg.logRetentionDays,
+      historyRetentionDays: cfg.historyRetentionDays,
+      suppressSuccess: cfg.suppressSuccess,
+      queueTtlDays: cfg.queueTtlDays, maxQueuePerUser: cfg.maxQueuePerUser,
+      heartbeatSec: cfg.heartbeatSec, auditRetentionDays: 90,
+    };
+    if (!saved) store.setSetting('policy.v1', JSON.stringify(this.policy));
+    this.apply(cfg, true);
+  }
+
+  private apply(cfg: GatewayConfig, startup: boolean) {
+    const { auditRetentionDays, heartbeatSec, ...live } = this.policy;
+    Object.assign(cfg, live);
+    if (startup) cfg.heartbeatSec = heartbeatSec;
+  }
+
+  update(input: unknown, cfg: GatewayConfig): boolean {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+    for (const [k, v] of Object.entries(input)) {
+      if (k === 'suppressSuccess') {
+        if (typeof v !== 'boolean') return false;
+      } else {
+        if (!Object.hasOwn(limits, k)) return false;
+        const [min, max] = limits[k as keyof typeof limits];
+        if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) return false;
+      }
+    }
+    const next = { ...this.policy, ...input };
+    this.store.setSetting('policy.v1', JSON.stringify(next));
+    this.policy = next;
+    this.apply(cfg, false);
+    return true;
+  }
+
+  list() {
+    return this.managed.map(({id, enabled}) => ({ id, enabled }));
+  }
+
+  identify(key: string): string | null {
+    const hash = digest(key);
+    return this.managed.find(a => a.enabled && a.digest === hash)?.id ?? null;
+  }
+
+  change(input: unknown) {
+    if (!input || typeof input !== 'object') return null;
+    const { id, action } = input as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof action !== 'string') return null;
+    const current = this.list().find(a => a.id === id);
+    if (action === 'create') {
+      if (current || !/^[a-zA-Z0-9._-]{1,64}$/.test(id) || this.managed.length >= 512) return null;
+    } else if (!current || !['rotate','enable','disable'].includes(action)) return null;
+    const key = action === 'create' || action === 'rotate' ? randomBytes(32).toString('base64url') : undefined;
+    const entry = { id, enabled: action === 'enable' || (action !== 'disable' && (current?.enabled ?? true)),
+      digest: key ? digest(key) : this.managed.find(a => a.id === id)!.digest };
+    const next = [...this.managed.filter(a => a.id !== id), entry];
+    this.store.setSetting('senders.v1', JSON.stringify(next));
+    this.managed = next;
+    this.store.audit('app_' + action, id);
+    return { apps: this.list(), key };
+  }
+}

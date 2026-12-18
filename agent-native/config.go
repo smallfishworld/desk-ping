@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -87,6 +86,9 @@ func loadConfigFile(path string) (config, error) {
 		}
 		base = configFromProvision(embedded)
 	}
+	if path == "" {
+		return base, nil
+	}
 	raw, err := readLimited(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return base, nil
@@ -133,37 +135,7 @@ func loadConfigFile(path string) (config, error) {
 	return local, nil
 }
 
-func httpClient() *http.Client {
-	// Deliberately omit Proxy; environment proxies could forward plaintext.
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-			if err != nil {
-				return nil, err
-			}
-			dialer := &net.Dialer{}
-			for _, addr := range ips {
-				if provision.PrivateIPv4(addr) {
-					conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(addr.String(), port))
-					if err == nil {
-						return conn, nil
-					}
-				}
-			}
-			return nil, errors.New("无法连接内网或本机网关；请核对网关地址和端口")
-		},
-	}
-	return &http.Client{
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("网关重定向已拒绝")
-		},
-	}
-}
+func httpClient() *http.Client { return provision.HTTPClient() }
 
 // Report URLs are external links, not a DeskPing transport switch.
 func reportURL(value string) string {

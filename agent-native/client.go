@@ -21,7 +21,7 @@ type notice struct {
 	Priority  string
 	ExpiresAt int64
 	Received  time.Time
-	Displayed func()
+	Displayed func() `json:"-"`
 }
 
 func (n notice) sticky() bool {

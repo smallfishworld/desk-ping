@@ -22,6 +22,7 @@ import (
 type signedGatewayProcess struct {
 	routeEndpoint
 	trustCode string
+	sendKey   string
 	stop      func()
 }
 
@@ -30,7 +31,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 	filename := filepath.Join(dir, "gateway.json")
 	config := map[string]any{"host": host, "port": port,
 		"routing":  map[string]any{"advertiseHost": host, "discoveryPort": udp},
-		"adminKey": "fixture-only-signed-admin-key", "apps": []map[string]string{{"id": "test", "key": "fixture-only-signed-notify-key"}}}
+		"adminKey": "fixture-only-signed-admin-key"}
 	listenHost := host
 	if defaultListener {
 		delete(config, "host")
@@ -48,7 +49,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT="+strconv.Itoa(port))
+	cmd.Env = append(cmd.Env, "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT="+strconv.Itoa(port))
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -87,6 +88,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 	}()
 	select {
 	case g := <-ready:
+		g.sendKey = fixtureKey(t, ctx, "http://"+net.JoinHostPort(g.Host, strconv.Itoa(g.Port)), "fixture-only-signed-admin-key")
 		return g
 	case <-finished:
 		t.Fatal("signed gateway exited before becoming ready")
@@ -116,7 +118,7 @@ func (g signedGatewayProcess) request(ctx context.Context, t *testing.T, method,
 	case "admin":
 		req.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
 	case "notify":
-		req.Header.Set("x-api-key", "fixture-only-signed-notify-key")
+		req.Header.Set("x-api-key", g.sendKey)
 	}
 	cli := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	defer cli.CloseIdleConnections()

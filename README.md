@@ -14,9 +14,15 @@
 - **只分发一个客户端 EXE。** 用[离线配置工具](docs/portable-configurator.md)写入主机名或 IP、端口、显示时长与声音。无需安装运行库或配置证书。报告链接本身可用 HTTP 或 HTTPS，DeskPing 不改写。
 - **可选的受信发现与迁移。** 可用公开信任码登记客户端，启用同子网广播和分批改址；手填模式照常。声音和显示时长仍只在客户端设置。
 
+## 快速上手
+
+1. 启动网关，打开 `http://网关内网IP:8443/admin`，使用数据目录中的初始密码登录并改密。默认无须创建配置文件。
+2. 在「应用接入」创建应用，复制一次性展示的密钥，填入 Hub 的 DeskPing 发送配置。通知策略、队列和保留天数在管理台修改。
+3. 配置器可选测试连接，生成单个 EXE。客户端左键托盘打开通知中心，右键修改地址、端口、时长与声音。最近 100 条已展示通知按 Windows 用户加密保存。
+
 ## 文档
 
-- [部署、Hub 接入与从旧版迁移](docs/deploy.md)
+- [部署和 Hub 接入](docs/deploy.md)
 - [离线配置工具](docs/portable-configurator.md) · [团队使用指南](docs/team-guide.md)
 - [验收候选包](docs/portable-beta.md) · [发布前测试清单](docs/release-checklist.md)
 - [当前内网接入规范](openspec/changes/default-lan-access/) · [受信路由规范](openspec/changes/restore-signed-lan-routing/) · [项目进度](PROGRESS.md)

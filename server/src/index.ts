@@ -15,8 +15,8 @@ async function main(): Promise<void> {
   if (gateway.routingTrustCode) {
     console.info('签名路由公开信任码（请通过可信渠道核对）: ' + gateway.routingTrustCode);
   }
-  if (!cfg.apps.length) {
-    gateway.logger.warn('未配置发送方，推送接口已禁用；请在 config.json 中设置 apps');
+  if (!gateway.management.list().some(app => app.enabled)) {
+    gateway.logger.warn('未配置发送方，推送接口已禁用；请在管理后台添加或启用应用');
   }
   const shutdown = async (): Promise<void> => {
     gateway.logger.info('网关关闭');

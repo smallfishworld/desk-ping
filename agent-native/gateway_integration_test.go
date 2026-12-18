@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"deskping/nativeagent/internal/provision"
 )
 
 // Gated real-process test uses only a synthetic localhost HTTP gateway.
@@ -26,7 +28,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0,
-		"apps": []map[string]string{{"id": "fixture", "key": "fixture-send-test-key"}}, "adminKey": "fixture-admin-test-key"}
+		"adminKey": "fixture-admin-test-key"}
 	raw, _ := json.Marshal(jsonConfig)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -34,7 +36,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", entry)
-	cmd.Env = append(os.Environ(), "DESKPING_CONFIG="+path, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT=0", "DESKPING_HOST=127.0.0.1")
+	cmd.Env = append(os.Environ(), "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+path, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT=0", "DESKPING_HOST=127.0.0.1")
 	read, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +67,9 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		t.Fatal("gateway start timeout")
 	}
 	cfg := config{Host: "127.0.0.1", Port: port, Duration: 8}
+	if err := provision.Probe(ctx, provision.Parameters{Host: cfg.Host, Port: cfg.Port, Duration: cfg.Duration}); err != nil {
+		t.Fatal(err)
+	}
 	httpc := httpClient()
 	base := "http://" + net.JoinHostPort(cfg.Host, strconv.Itoa(port))
 	report := "http://example.test/r/1"
@@ -74,7 +79,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("content-type", "application/json")
-	req.Header.Set("x-api-key", "fixture-send-test-key")
+	req.Header.Set("x-api-key", fixtureKey(t, ctx, base, "fixture-admin-test-key"))
 	res, err := httpc.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -129,4 +134,24 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatal("actual gateway did not record delivered")
+}
+
+func fixtureKey(t *testing.T, ctx context.Context, base, admin string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/admin/apps",
+		strings.NewReader(`{"id":"fixture-`+strconv.FormatInt(time.Now().UnixNano(), 10)+`","action":"create"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-admin-key", admin)
+	res, err := httpClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var reply struct{ Key string }
+	if json.NewDecoder(res.Body).Decode(&reply) != nil || reply.Key == "" {
+		t.Fatal("missing generated key")
+	}
+	return reply.Key
 }

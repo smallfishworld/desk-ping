@@ -16,7 +16,7 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
   const port = 18500 + Math.floor(Math.random() * 400);
   const serverEntry = path.join(__dirname, '..', 'src', 'index.js');
   const config = path.join(dir, 'config.json');
-  fs.writeFileSync(config, JSON.stringify({ apps: [{ id: 'test', key: 'e2e-test-key' }] }));
+  fs.writeFileSync(config, JSON.stringify({}));
   const proc: ChildProcess = spawn(process.execPath, [serverEntry], {
     env: {
       ...process.env,
@@ -64,6 +64,11 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     assert.equal(change.status, 200);
     assert.ok(!fs.existsSync(txtPath), '改密后 txt 删除');
 
+    const { key } = await (await fetch(base + '/api/v1/admin/apps', {
+      method: 'POST', headers: { authorization: 'Bearer ' + token },
+      body: JSON.stringify({ action: 'create', id: 'test' }),
+    })).json();
+    assert.ok(key);
     // agent 注册
     const ws = new WebSocket(`ws://${ip}:${port}/ws`);
     const received: any[] = [];
@@ -86,7 +91,7 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     // hub 推送：警告应弹窗，成功应抑制
     const push = await fetch(`${base}/api/v1/notify`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': 'e2e-test-key' },
+      headers: { 'content-type': 'application/json', 'x-api-key': key },
       body: JSON.stringify({
         items: [
           { receiverUid: 'e2euser', title: '评审发现问题', body: '2 个缺陷', level: 'warning', url: 'http://hub/r/9' },

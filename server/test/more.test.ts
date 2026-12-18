@@ -254,8 +254,8 @@ test('Windows PowerShell 生成的 UTF-8 BOM 配置可直接读取', () => {
   const dir = tmpDir();
   try {
     const config = path.join(dir, 'config.json');
-    fs.writeFileSync(config, '\uFEFF' + JSON.stringify({ apps: [{ id: 'local', key: 'test-token' }] }));
-    assert.equal(loadConfig(config).apps[0].id, 'local');
+    fs.writeFileSync(config, '\uFEFF' + JSON.stringify({ port: 18443 }));
+    assert.equal(loadConfig(config).port, 18443);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -516,4 +516,53 @@ test('登录并发受限，改密时注销的令牌无法提交新密码', async
   gw['attempts'].set('127.0.0.1', { count: 10, until: Date.now() - 1 });
   assert.equal((await login()).status, 200);
   assert.equal(gw['attempts'].size, 0);
+});
+
+test('启动文件仅允许网络和存储参数，拒绝动态端口与拼写错误', () => {
+  const file = path.join(tmpDir(), 'config.json');
+  for (const input of [{ port:0 }, { heartbeatSecs:15 }, { apps:[] }, { queueTtlDays:7 }, { dataDir:'' }]) {
+    fs.writeFileSync(file, JSON.stringify(input));
+    assert.throws(() => loadConfig(file));
+  }
+});
+
+test('新部署后台管理密钥和策略：重置、停用、重启及原子校验', async t => {
+  const dir = tmpDir();
+  let gw = new Gateway(baseCfg(dir, { apps: [] }));
+  let port = await gw.start();
+  t.after(() => gw.stop());
+  const request = (route: string, data?: object, headers: Record<string,string> = {'x-admin-key':'admin-k'}) =>
+    fetch('http://127.0.0.1:' + port + '/api/v1/' + route, {
+      method: data ? 'POST' : 'GET', headers, body: data ? JSON.stringify(data) : undefined,
+    });
+  const change = (action:string) => request('admin/apps', {id:'hub', action});
+  const send = (key:string) => request('notify', {items:[{receiverUid:'demo',title:'hi'}]}, {'x-api-key':key});
+  assert.equal((await request('admin/apps', {action:'create',id:'hub'}, {})).status, 401);
+  const created = await (await change('create')).json();
+  assert.equal(created.key.length,43);
+  assert.equal((await change('create')).status,400);
+  assert.equal((await send(created.key)).status,200);
+  const rotated = await (await change('rotate')).json();
+  assert.equal((await send(created.key)).status,401);
+  assert.equal((await send(rotated.key)).status,200);
+  await change('disable');
+  assert.equal((await send(rotated.key)).status,401);
+  assert.equal((await request('admin/settings', {queueTtlDays:2, heartbeatSec:10, auditRetentionDays:8, maxQueuePerUser:3})).status,200);
+  assert.equal((await request('admin/settings', {queueTtlDays:4, maxQueuePerUser:0})).status,400);
+  assert.equal((await request('admin/settings', {heartbeatSecs:2})).status,400);
+  assert.equal((await (await request('admin/settings')).json()).activeHeartbeatSec,30);
+  assert.ok(!gw['store'].getSetting('senders.v1')!.includes(rotated.key));
+  await gw.stop();
+  gw = new Gateway(baseCfg(dir, {apps:[]}));
+  port = await gw.start();
+  const saved = await (await request('admin/settings')).json();
+  assert.equal(saved.activeHeartbeatSec,10);
+  assert.equal(saved.queueTtlDays,2);
+  assert.equal(saved.auditRetentionDays,8);
+  assert.deepEqual(saved.apps,[{id:'hub',enabled:false}]);
+  assert.equal((await send(rotated.key)).status,401);
+  await change('enable');
+  assert.equal((await send(rotated.key)).status,200);
+  assert.equal((await (await send(rotated.key)).json()).rejected.length,1);
+  assert.equal((await send(created.key)).status,401);
 });
