@@ -13,7 +13,15 @@ class MockElement {
   hidden = false;
   disabled = false;
   value = '';
-  textContent = '';
+  private ownText = '';
+  children: MockElement[] = [];
+  dataset: Record<string, string> = {};
+  scrollTop = 0;
+  scrollLeft = 0;
+  get textContent(): string { return this.ownText + this.children.map(el => el.textContent).join(''); }
+  set textContent(text: string) { this.ownText = text; this.children = []; }
+  replaceChildren(...children: MockElement[]): void { this.ownText = ''; this.children = children; }
+  appendChild(el: MockElement): void { this.children.push(el); }
   className = '';
   attributes: Record<string, string> = {};
   events: Record<string, EventHandler> = {};
@@ -29,7 +37,7 @@ class MockElement {
   }
 }
 
-function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingStorage?: boolean } = {}) {
+function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingStorage?: boolean; setTick?: (tick: () => void) => void } = {}) {
   const elements = new Map<string, MockElement>();
   for (const match of ADMIN_HTML.matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)) {
     const el = new MockElement();
@@ -48,10 +56,16 @@ function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingS
     removeItem: () => { if (opts.denyingStorage) throw new Error('Storage disabled'); },
   };
   runInNewContext(ADMIN_JS, {
-    document: { getElementById: element }, window: { sessionStorage: storage },
+    document: { getElementById: element, createElement: () => new MockElement(), hidden: false }, window: { sessionStorage: storage },
     fetch: opts.scriptedFetch,
     setTimeout: (callback: () => void, period: number) => setTimeout(callback, Math.min(30, period)),
     clearTimeout, AbortController, TypeError, URLSearchParams,
+    setInterval: (callback: () => void, period: number) => {
+      assert.equal(period, 5000);
+      opts.setTick?.(callback);
+      return 1;
+    },
+    clearInterval: () => {},
   });
   return element;
 }
@@ -72,8 +86,13 @@ test('admin uses one dark console without sidebar and keeps all management secti
   assert.match(ADMIN_HTML, /name="color-scheme" content="dark"/);
   assert.match(ADMIN_HTML, /color-scheme:only dark/);
   assert.equal((ADMIN_HTML.match(/<main\b/g) ?? []).length, 1);
-  assert.doesNotMatch(ADMIN_HTML, /<nav\b|<aside\b|role="tablist"|prefers-color-scheme|gradient\(/);
-  assert.match(ADMIN_HTML, /id="appTitle" tabindex="-1"/);
+  assert.doesNotMatch(ADMIN_HTML, /<nav\b|<aside\b|role="tablist"|prefers-color-scheme|今日已送达|今日送达/);
+  assert.match(ADMIN_HTML, /id="appTitle" tabindex="-1" role="group"/);
+  assert.match(ADMIN_HTML, /class="monitor"[\s\S]*id="agentsCard"[\s\S]*id="historyCard"[\s\S]*id="testForm"/);
+  assert.match(ADMIN_HTML, /id="historyRefresh"/);
+  assert.match(ADMIN_HTML, /id="historyFreshness"/);
+  assert.match(ADMIN_HTML, /<details id="migrationDetails"/);
+  assert.match(ADMIN_HTML, /<details id="auditDetails"/);
   for (const id of ['agents', 'queue', 'history', 'logView', 'audit']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
   }
@@ -142,6 +161,79 @@ test('login controller: refresh restores the forced change screen without exposi
   assert.equal(el('login').hidden, true);
   assert.equal(el('changePw').hidden, false);
   assert.equal(el('app').hidden, true);
+});
+
+test('delivery history uses committed filters, ignores late requests, and retains the same table', async () => {
+  type Pending = { query: URLSearchParams; signal: AbortSignal | null | undefined; reply: (result: Response) => void };
+  const pending: Pending[] = [];
+  let tick: () => void = () => { throw new Error('overview cadence not started'); };
+  const historyRows = (title: string) => Response.json({ history: [{
+    id: 'fixture-delivery-1', createdAt: 10, deliveredAt: 20, title, receiver: 'fixture', app: 'lab', level: 'info', status: 'delivered',
+  }] });
+  const f = (async (u: string, options: RequestInit) => {
+    const url = new URL(u, 'http://127.0.0.1');
+    const route = url.pathname.split('/').pop();
+    if (route === 'history') {
+      // Deliberately reply to cancelled requests: guards must also cover late
+      // responses when transport cannot cancel them in time.
+      return new Promise<Response>(reply => pending.push({ query: url.searchParams, signal: options.signal, reply }));
+    }
+    if (route === 'session') return Response.json({ mustChange: false });
+    if (route === 'overview') return Response.json({ agents: [], queue: [], audit: [], tls: true });
+    if (route === 'settings') return Response.json({ logRetentionDays: 30, historyRetentionDays: 90 });
+    if (route === 'notification-policy') return Response.json({ revision: 1, supportedOnline: 0, appliedOnline: 0 });
+    if (route === 'logout') return Response.json({ ok: true });
+    throw new Error('unexpected route ' + route);
+  }) as typeof fetch;
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const el = browser({ stored: 'fixture-session-token', scriptedFetch: f, setTick: value => { tick = value; } });
+  await flush();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].query.get('limit'), '100');
+  el('hUser').value = 'old-selection';
+  const a = el('historyForm').invoke('submit');
+  el('hUser').value = 'new-selection';
+  const b = el('historyForm').invoke('submit');
+  assert.equal(pending[0].signal?.aborted, true);
+  assert.equal(pending[1].signal?.aborted, true);
+  assert.equal(pending[2].query.get('receiver'), 'new-selection');
+  tick(); tick(); tick();
+  assert.equal(pending.length, 3, 'periodic refresh does not preempt a manual request');
+  pending[2].reply(historyRows('Newest filtered data'));
+  await b;
+  const table = el('history').children[0];
+  assert.deepEqual(table.children[0].children[0].children.slice(0, 3).map(cell => cell.textContent), ['时间', '状态', '通知']);
+  const freshness = el('historyFreshness').textContent;
+  assert.match(freshness, /更新于/);
+  pending[1].reply(Response.json({ error: 'late failure must not affect UI' }, { status: 401 }));
+  pending[0].reply(historyRows('Obsolete initial data'));
+  await a; await flush();
+  assert.match(el('history').textContent, /Newest filtered data/);
+  assert.equal(el('history').children[0], table);
+  assert.equal(el('historyFreshness').textContent, freshness);
+  assert.equal(el('historyMsg').textContent, '');
+  assert.equal(el('app').hidden, false, 'late 401 did not invalidate the active session');
+
+  el('hUser').value = 'unsaved draft';
+  const refresh = el('historyRefresh').invoke('click');
+  assert.equal(pending[3].query.get('receiver'), 'new-selection');
+  pending[3].reply(historyRows('Newest filtered data'));
+  await refresh;
+  assert.equal(el('history').children[0], table, 'identical list is not rebuilt');
+  assert.equal(el('hUser').value, 'unsaved draft');
+  tick(); tick(); tick();
+  assert.equal(pending[4].query.get('receiver'), 'new-selection');
+  pending[4].reply(Response.json({ error: 'offline fixture' }, { status: 503 }));
+  await flush();
+  assert.match(el('historyFreshness').textContent, /未更新 · 上次/);
+  assert.equal(el('history').children[0], table, 'background failure preserves last successful result');
+
+  const afterLogout = el('historyRefresh').invoke('click');
+  await el('logout').invoke('click');
+  pending[5].reply(historyRows('Should never render after logout'));
+  await afterLogout;
+  assert.equal(el('history').textContent, '');
+  assert.equal(el('historyFreshness').textContent, '尚未更新');
 });
 
 test('live gateway serves uncached admin assets and keeps access gated through setup/logout', async () => {

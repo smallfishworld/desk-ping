@@ -11,6 +11,11 @@ export const ADMIN_JS = String.raw`
   let policyLoaded = false;
   let appActive = false;
   let refreshing = false;
+  let historyRequest = null;
+  let historySequence = 0;
+  let historyQuery = '';
+  let historyRenderKey = '';
+  let historyUpdated = '';
 
   function status(id, text, tone = 'info') {
     const el = byId(id);
@@ -34,6 +39,9 @@ export const ADMIN_JS = String.raw`
     const current = options.token === undefined ? token : options.token;
     const auth = options.auth !== false;
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (options.signal?.aborted) cancel();
+    else options.signal?.addEventListener('abort', cancel, { once: true });
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
     try {
       const headers = {};
@@ -49,6 +57,7 @@ export const ADMIN_JS = String.raw`
         if (controller.signal.aborted) throw _;
         if (response.ok) throw new Error('收到无法识别的网关响应，请确认打开的是 DeskPing 网关地址。');
       }
+      if (controller.signal.aborted) throw new Error('request aborted');
       if (!response.ok) {
         const failure = new Error(result && typeof result.error === 'string' ? result.error : '网关返回 HTTP ' + response.status);
         failure.status = response.status;
@@ -64,6 +73,7 @@ export const ADMIN_JS = String.raw`
       throw error;
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', cancel);
     }
   }
 
@@ -91,6 +101,15 @@ export const ADMIN_JS = String.raw`
     if (events !== null) { events.close(); events = null; }
     policyLoaded = false;
     logsPaused = false;
+    historySequence++;
+    historyRequest?.abort();
+    historyRequest = null;
+    historyQuery = '';
+    historyRenderKey = '';
+    historyUpdated = '';
+    byId('hUser').value = '';
+    byId('hStatus').value = '';
+    byId('historyFreshness').textContent = '尚未更新';
     byId('logPauseBtn').textContent = '暂停滚动';
     byId('logView').textContent = '';
     for (const id of ['overviewMsg','historyMsg','policyMessage','testMsg','migMsg','setMsg','agents','queue','history','audit']) {
@@ -200,12 +219,25 @@ export const ADMIN_JS = String.raw`
     return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—';
   }
 
-  function table(id, columns, rows, empty) {
+  function viewAnchor(root, scrollTop) {
+    if (scrollTop < 1) return null;
+    const edge = root.getBoundingClientRect().top + (root.querySelector('thead')?.offsetHeight || 0);
+    for (const row of root.querySelectorAll('tbody tr[data-history-id]')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > edge) return { id: row.dataset.historyId, top: rect.top };
+    }
+    return null;
+  }
+
+  function table(id, columns, rows, empty, keys) {
     const root = byId(id);
     const { scrollTop, scrollLeft } = root;
-    root.textContent = '';
+    const anchor = keys && viewAnchor(root, scrollTop);
     if (!rows.length) {
-      const node = document.createElement('p'); node.className = 'empty'; node.textContent = empty; root.appendChild(node);
+      const node = document.createElement('p');
+      node.className = 'empty';
+      node.textContent = empty;
+      root.replaceChildren(node);
       return;
     }
     const element = document.createElement('table');
@@ -218,8 +250,13 @@ export const ADMIN_JS = String.raw`
     head.appendChild(headings);
     element.appendChild(head);
     const body = document.createElement('tbody');
-    rows.forEach(values => {
+    let anchoredRow = null;
+    rows.forEach((values, index) => {
       const row = document.createElement('tr');
+      if (keys && keys[index]) {
+        row.dataset.historyId = keys[index];
+        if (anchor && anchor.id === keys[index]) anchoredRow = row;
+      }
       values.forEach(value => {
         const cell = document.createElement('td');
         if (value && typeof value === 'object' && typeof value.label === 'string') {
@@ -234,9 +271,11 @@ export const ADMIN_JS = String.raw`
       });
       body.appendChild(row);
     });
-    element.appendChild(body); root.appendChild(element);
+    element.appendChild(body);
+    root.replaceChildren(element);
     root.scrollTop = scrollTop;
     root.scrollLeft = scrollLeft;
+    if (anchoredRow) root.scrollTop += anchoredRow.getBoundingClientRect().top - anchor.top;
   }
 
   async function refresh() {
@@ -250,8 +289,8 @@ export const ADMIN_JS = String.raw`
       byId('userNum').textContent = overview.queue.length;
       byId('ver').textContent = overview.tls ? 'HTTPS / WSS' : 'HTTP · 明文测试';
       byId('ver').hidden = false;
-      table('agents', ['账号','设备','IP','平台','版本','通知设置','连接时间'], overview.agents.map(a => [
-        a.username,a.machine,a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'},datetime(a.connectedAt)
+      table('agents', ['账号','设备','连接时间','IP','平台','版本','通知设置'], overview.agents.map(a => [
+        a.username,a.machine,datetime(a.connectedAt),a.ip,a.platform,a.agentVersion,a.supportsPolicy ? (a.policyApplied ? {label:'已应用',tone:'good'} : {label:'等待确认',tone:'waiting'}) : {label:'本地',tone:'quiet'}
       ]), '暂无在线客户端。');
       table('queue', ['账号','待投递','最早一条'], overview.queue.map(q => [q.receiver,q.count,datetime(q.oldest)]), '暂无等待投递的通知。');
       table('audit', ['时间','事件','详情'], overview.audit.map(a => [datetime(a.ts),a.event,a.detail]), '暂无审计日志。');
@@ -263,23 +302,61 @@ export const ADMIN_JS = String.raw`
     }
   }
 
-  async function history() {
-    if (!appActive) return;
-    try {
-      const q = new URLSearchParams();
-      const receiver = byId('hUser').value.trim();
-      const state = byId('hStatus').value;
-      if (receiver) q.set('receiver', receiver);
-      if (state) q.set('status', state);
-      q.set('limit', '100');
-      const result = await api('history?' + q);
-      if (!appActive) return;
-      const names = new Map([['delivered','已送达'],['queued','排队中'],['expired','已过期'],['suppressed','已抑制']]);
-      table('history', ['时间','收件账号','来源','标题','级别','状态','送达时间'], result.history.map(h => [
-        datetime(h.createdAt),h.receiver,h.app,h.title,h.level,{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},datetime(h.deliveredAt)
-      ]), '没有匹配的推送记录。');
+  function applyHistoryFilters() {
+    const q = new URLSearchParams();
+    const receiver = byId('hUser').value.trim();
+    const state = byId('hStatus').value;
+    if (receiver) q.set('receiver', receiver);
+    if (state) q.set('status', state);
+    const next = q.toString();
+    if (historyQuery !== next) {
+      historyQuery = next;
+      historyRenderKey = '';
+      historyUpdated = '';
+      table('history', [], [], '正在查询当前筛选…');
+      byId('historyFreshness').textContent = '尚未更新';
+    }
+    return history(true);
+  }
+
+  async function history(manual = false) {
+    if (!appActive || (!manual && historyRequest)) return;
+    const sequence = ++historySequence;
+    historyRequest?.abort();
+    const controller = new AbortController();
+    historyRequest = controller;
+    const isCurrent = () => appActive && historySequence === sequence && !controller.signal.aborted;
+    const freshness = byId('historyFreshness');
+    const q = new URLSearchParams(historyQuery);
+    q.set('limit', '100');
+    if (manual) {
       status('historyMsg', '');
-    } catch (e) { if (appActive) status('historyMsg', e.message, 'err'); }
+      freshness.textContent = historyUpdated ? '刷新中 · 上次 ' + historyUpdated : '正在查询…';
+    }
+    try {
+      const result = await api('history?' + q, { signal: controller.signal });
+      if (!isCurrent()) return;
+      const names = new Map([['delivered','已送达'],['queued','待投递'],['expired','已过期'],['suppressed','已抑制']]);
+      const keys = result.history.map(h => String(h.id || ''));
+      const rows = result.history.map(h => [
+        datetime(h.createdAt),{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},h.title,h.receiver,h.app,h.level,datetime(h.deliveredAt)
+      ]);
+      const renderKey = JSON.stringify([keys, rows]);
+      if (renderKey !== historyRenderKey) {
+        table('history', ['时间','状态','通知','收件账号','来源','级别','送达时间'], rows, '没有匹配的投递记录。', keys);
+        historyRenderKey = renderKey;
+      }
+      historyUpdated = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      freshness.textContent = '更新于 ' + historyUpdated;
+      status('historyMsg', '');
+    } catch (e) {
+      if (!isCurrent()) return;
+      freshness.textContent = historyUpdated ? '未更新 · 上次 ' + historyUpdated : '无法更新';
+      if (!historyRenderKey) table('history', [], [], '未能读取记录，请刷新重试。');
+      if (manual) status('historyMsg', e.message, 'err');
+    } finally {
+      if (historySequence === sequence) historyRequest = null;
+    }
   }
 
   async function loadSettings() {
@@ -341,7 +418,11 @@ export const ADMIN_JS = String.raw`
     byId('policySave').disabled = true;
     show('app');
     refresh(); history(); loadSettings(); loadPolicy(true); startLogs();
-    timer = setInterval(() => { refresh(); loadPolicy(false); }, 5000);
+    let ticks = 0;
+    timer = setInterval(() => {
+      refresh(); loadPolicy(false);
+      if (++ticks % 3 === 0 && !document.hidden) history();
+    }, 5000);
   }
 
   function bindForm(id, message, busy, submit) {
@@ -373,7 +454,8 @@ export const ADMIN_JS = String.raw`
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
   byId('logout').addEventListener('click', signOut);
-  byId('historyForm').addEventListener('submit', ev => { ev.preventDefault(); history(); });
+  byId('historyForm').addEventListener('submit', ev => { ev.preventDefault(); return applyHistoryFilters(); });
+  byId('historyRefresh').addEventListener('click', () => history(true));
   byId('logPauseBtn').addEventListener('click', () => {
     logsPaused = !logsPaused;
     byId('logPauseBtn').textContent = logsPaused ? '恢复滚动' : '暂停滚动';
