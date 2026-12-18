@@ -38,6 +38,7 @@ export class Store {
         delivered_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_history_receiver ON message_history(receiver, created_at);
+      CREATE INDEX IF NOT EXISTS idx_history_created ON message_history(created_at);
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -64,6 +65,7 @@ export class Store {
         event TEXT NOT NULL,
         detail TEXT NOT NULL DEFAULT ''
       );
+      CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
     `);
   }
 
@@ -247,7 +249,7 @@ export class Store {
     if (opts.status) { where.push('status = ?'); params.push(opts.status); }
     const sql = `SELECT id, app, receiver, title, body, url, level, priority, status, created_at AS createdAt, delivered_at AS deliveredAt
                  FROM message_history ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-                 ORDER BY created_at DESC LIMIT ?`;
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?`;
     const limit = opts.limit ?? 100;
     params.push(Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 100);
     return this.db.prepare(sql).all(...(params as never[])) as Record<string, unknown>[];
@@ -257,7 +259,7 @@ export class Store {
   cleanupHistory(retentionDays: number): number {
     if (!retentionDays || retentionDays <= 0) return 0;
     const cutoff = Date.now() - retentionDays * 86400_000;
-    const res = this.db.prepare(`DELETE FROM message_history WHERE created_at < ?`).run(cutoff);
+    const res = this.db.prepare(`DELETE FROM message_history WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = message_history.id)`).run(cutoff);
     return Number(res.changes);
   }
 
@@ -268,6 +270,18 @@ export class Store {
 
   setSetting(key: string, value: string): void {
     this.db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`).run(key, value);
+  }
+
+  cleanupAudit(days = 90): number {
+    return Number(this.db.prepare('DELETE FROM audit_log WHERE ts < ?').run(Date.now() - days * 86400_000).changes);
+  }
+
+  rejectOversize(id: string): void {
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+      this.db.prepare("UPDATE message_history SET status = 'oversize' WHERE id = ?").run(id);
+      this.audit('oversize', id);
+    });
   }
 
   audit(event: string, detail: string): void {

@@ -472,6 +472,19 @@ func (t *tray) tick() {
 			call(user32, "InvalidateRect", c.wnd, 0, 0)
 		}
 	}
+	for len(t.queue) > 0 && t.queue[0].expired() {
+		t.queue = t.queue[1:]
+	}
+	if len(t.queue) > 0 && len(t.cards) == 3 {
+		var active [3]notice
+		for i, c := range t.cards {
+			active[i] = c.n
+			active[i].Received = c.sample // Sticky cards keep their initial display timestamp.
+		}
+		if i := yieldCard(active[:], len(t.queue), now); i >= 0 {
+			t.closeCard(t.cards[i])
+		}
+	}
 	t.displayPending()
 }
 

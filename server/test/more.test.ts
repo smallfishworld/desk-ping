@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { isPrivateLanAddress, loadConfig, type GatewayConfig } from '../src/config';
+import { managementHosts, isPrivateLanAddress, loadConfig, type GatewayConfig } from '../src/config';
 import { Gateway } from '../src/gateway';
 import { Logger } from '../src/logger';
 import { Store } from '../src/store';
@@ -221,8 +221,8 @@ test('管理员改密关闭旧日志流，重新连接后关闭网关不阻塞',
   const gw = new Gateway(baseCfg(dir));
   const port = await gw.start();
   const initial = fs.readFileSync(gw.adminAuth.initialPasswordPath, 'utf8').match(/初始密码：(\S+)/)![1];
-  const token = gw.adminAuth.login(initial)!.token;
-  gw.adminAuth.changePassword('changed-password', token);
+  const token = (await gw.adminAuth.login(initial))!.token;
+  await gw.adminAuth.changePassword('changed-password', token);
   const base = 'http://127.0.0.1:' + port;
   const url = base + '/api/v1/admin/logs/stream?token=' + token;
   const oldStream = await fetch(url);
@@ -432,4 +432,88 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     await gw.stop();
     fs.rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('网卡枚举受限仅影响地址展示', () => {
+  const unavailable = (): never => { throw new Error('restricted'); };
+  assert.deepEqual(managementHosts('0.0.0.0', unavailable), ['127.0.0.1']);
+  assert.deepEqual(managementHosts('192.168.1.2', unavailable), ['192.168.1.2']);
+});
+
+test('历史保留不删待投递记录，同批按倒序展示，审计独立清理', t => {
+  const store = new Store(tmpDir());
+  t.after(() => store.close());
+  const now = Date.now();
+  const item = { app: 'app', receiver: 'u', title: 'test', body: '', url: null,
+    level: 'info', priority: 'normal', createdAt: now - 2 * 86400_000, expiresAt: now + 86400_000 } as const;
+  for (let i = 0; i < 105; i++) assert.ok(store.accept({ ...item, id: String(i) }, 200, false));
+  assert.equal(store.listHistory({})[0].id, '104');
+  assert.equal(store.listHistory({ receiver: 'u' })[0].id, '104');
+  assert.equal(store.cleanupHistory(1), 0);
+  assert.ok(store.acknowledge('u', '104'));
+  assert.equal(store.listHistory({})[0].status, 'delivered');
+  assert.equal(store.cleanupHistory(1), 1);
+  store.audit('test', 'recent');
+  store['db'].prepare('UPDATE audit_log SET ts = ?').run(now - 91 * 86400_000);
+  store.audit('test', 'new');
+  assert.equal(store.cleanupAudit(), 1);
+  assert.equal(store.recentAudit()[0].detail, 'new');
+});
+
+test('跨端大小限制、旧消息隔离、在线重试退避和 ACK 停止重试', async t => {
+  const gw = new Gateway(baseCfg(tmpDir()));
+  const base = 'http://127.0.0.1:' + await gw.start();
+  t.after(() => gw.stop());
+  const store = gw['store'];
+  const now = Date.now();
+  const url = 'https://example.org/' + 'a'.repeat(66000);
+  store.accept({ id: 'legacy', app: 'app', receiver: 'u', title: 'old', body: '', url,
+    level: 'info', priority: 'normal', createdAt: now, expiresAt: now + 86400_000 }, 200, false);
+  const item = { receiverUid: 'u', title: 'valid' };
+  const response = await notify(base, [{ ...item, url }, { ...item, url: 'https://example.org/' + '字'.repeat(1500) }, item]);
+  assert.deepEqual(response.rejected.map((r: any) => r.index), [0, 1]);
+  const a = await connectAgent(base, 'u');
+  async function until(ok: () => boolean) {
+    for (let i = 0; i < 200 && !ok(); i++) await sleep(10);
+    assert.ok(ok());
+  }
+  const frames = () => a.messages.filter(m => m.type === 'notify');
+  await until(() => frames().length === 1);
+  assert.equal(frames()[0].title, 'valid');
+  assert.equal(store.listHistory({status:'oversize'})[0].id, 'legacy');
+  const id = frames()[0].id;
+  const peer = [...gw['agents'].get('u')!][0];
+  const due = peer.retry.get(id)!.due;
+  gw['retryPending'](due - 1);
+  gw['retryPending'](due);
+  await until(() => frames().length === 2);
+  assert.equal(frames()[1].id, id);
+  assert.equal(peer.retry.get(id)!.due, due + 60000);
+  a.ws.send(JSON.stringify({v:1, type:'ack', id}));
+  await until(() => !peer.retry.has(id));
+  gw['retryPending'](due + 60000);
+  assert.equal(store.listForUser('u').length, 0);
+  assert.equal(peer.retry.size, 0);
+});
+
+test('登录并发受限，改密时注销的令牌无法提交新密码', async t => {
+  const gw = new Gateway(baseCfg(tmpDir()));
+  const base = 'http://127.0.0.1:' + await gw.start();
+  t.after(() => gw.stop());
+  const auth = gw.adminAuth;
+  const password = fs.readFileSync(auth.initialPasswordPath, 'utf8').match(/初始密码：(\S+)/)![1];
+  const session = (await auth.login(password))!;
+  const pending = auth.changePassword('another-password', session.token);
+  auth.logout(session.token);
+  assert.equal(await pending, 'stale');
+  assert.ok(await auth.login(password));
+  gw['activeLogins'] = 4;
+  const login = () => fetch(base + '/api/v1/admin/login', { method:'POST', body: JSON.stringify({ password }) });
+  assert.equal((await login()).status, 429);
+  gw['activeLogins'] = 0;
+  gw['attempts'].set('127.0.0.1', { count: 10, until: Date.now() + 60000 });
+  assert.equal((await login()).status, 429);
+  gw['attempts'].set('127.0.0.1', { count: 10, until: Date.now() - 1 });
+  assert.equal((await login()).status, 200);
+  assert.equal(gw['attempts'].size, 0);
 });

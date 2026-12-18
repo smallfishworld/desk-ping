@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
-import { isRoutingIPv4 } from '../src/config';
+import { managementHosts } from '../src/config';
 
 /**
  * 端到端实机模拟：以独立进程启动真实网关，走完整链路
@@ -27,8 +27,7 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const ip = Object.values(os.networkInterfaces()).flatMap(interfaces => interfaces ?? [])
-    .find(nic => !nic.internal && isRoutingIPv4(nic.address))?.address ?? '127.0.0.1';
+  const ip = managementHosts('0.0.0.0')[1] ?? '127.0.0.1';
   const base = `http://${ip}:${port}`;
   try {
     // 等待启动

@@ -1,5 +1,4 @@
-import { networkInterfaces } from 'node:os';
-import { isRoutingIPv4, loadConfig } from './config';
+import { managementHosts, loadConfig } from './config';
 import { Gateway } from './gateway';
 
 async function main(): Promise<void> {
@@ -7,11 +6,7 @@ async function main(): Promise<void> {
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
   const host = cfg.host;
-  const addresses = host === '0.0.0.0'
-    ? [...new Set(Object.values(networkInterfaces()).flatMap(group => (group ?? [])
-      .filter(i => !i.internal && isRoutingIPv4(i.address)).map(i => i.address)))]
-    : [host];
-  if (host === '0.0.0.0') addresses.unshift('127.0.0.1');
+  const addresses = managementHosts(host);
   const managementUrls = addresses.map(h => `http://${h}:${port}/admin`).join('、');
   gateway.logger.info(`网关启动 ${host}:${port} (HTTP/WS)，管理界面 ${managementUrls}`);
   gateway.logger.warn(host === '127.0.0.1'

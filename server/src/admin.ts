@@ -275,7 +275,7 @@ tbody tr:last-child td{border-bottom:0}
             <summary>筛选记录</summary>
             <form id="historyForm" class="row">
             <label for="hUser">收件账号<input id="hUser" placeholder="留空查全部"></label>
-            <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="suppressed">已抑制</option></select></label>
+            <label for="hStatus">状态<select id="hStatus"><option value="">全部</option><option value="delivered">已送达</option><option value="queued">排队中</option><option value="expired">已过期</option><option value="oversize">超出大小限制</option><option value="suppressed">已抑制</option></select></label>
             <button class="secondary" type="submit">查询</button>
           </form>
           </details>

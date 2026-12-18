@@ -1,6 +1,9 @@
+import { promisify } from 'node:util';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+
+const derive = promisify(crypto.scrypt);
 
 interface AdminRecord {
   salt: string;
@@ -53,19 +56,20 @@ export class AdminAuth {
     return this.txtPath;
   }
 
-  private save(): void {
-    fs.writeFileSync(this.file, JSON.stringify(this.record, null, 2), { encoding: 'utf8', mode: 0o600 });
+  private save(record = this.record): void {
+    fs.writeFileSync(this.file, JSON.stringify(record, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
-  verify(password: string): boolean {
-    const { hash } = hashPassword(password, this.record.salt);
-    const a = Buffer.from(hash);
-    const b = Buffer.from(this.record.hash);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  private async matches(password: string, record: AdminRecord): Promise<boolean> {
+    const hash = await derive(password, record.salt, 64) as Buffer;
+    const expected = Buffer.from(record.hash, 'hex');
+    return hash.length === expected.length && crypto.timingSafeEqual(hash, expected);
   }
 
-  login(password: string): { token: string; mustChange: boolean } | null {
-    if (!this.verify(password)) return null;
+  async login(password: string): Promise<{ token: string; mustChange: boolean } | null> {
+    const record = this.record;
+    if (!await this.matches(password, record) || record !== this.record) return null;
+    for (const [key, expiry] of this.sessions) if (expiry <= Date.now()) this.sessions.delete(key);
     const token = crypto.randomBytes(32).toString('base64url');
     this.sessions.set(token, Date.now() + 12 * 3600_000);
     return { token, mustChange: this.record.mustChange };
@@ -85,9 +89,15 @@ export class AdminAuth {
     this.sessions.delete(token);
   }
 
-  changePassword(newPassword: string, activeToken?: string): void {
-    this.record = { ...hashPassword(newPassword), mustChange: false };
-    this.save();
+  async changePassword(newPassword: string, activeToken?: string): Promise<'same' | 'stale' | 'ok'> {
+    const record = this.record;
+    if (await this.matches(newPassword, record)) return 'same';
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = (await derive(newPassword, salt, 64) as Buffer).toString('hex');
+    if (record !== this.record || (activeToken !== undefined && !this.checkToken(activeToken))) return 'stale';
+    const next = { salt, hash, mustChange: false };
+    this.save(next);
+    this.record = next;
     for (const token of this.sessions.keys()) {
       if (token !== activeToken) this.sessions.delete(token);
     }
@@ -96,6 +106,7 @@ export class AdminAuth {
     } catch {
       /* 删除失败不阻塞改密，日志由调用方记录 */
     }
+    return 'ok';
   }
 }
 

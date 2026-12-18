@@ -347,7 +347,7 @@ export const ADMIN_JS = String.raw`
     try {
       const result = await api('history?' + q, { signal: controller.signal });
       if (!isCurrent()) return;
-      const names = new Map([['delivered','已送达'],['queued','待投递'],['expired','已过期'],['suppressed','已抑制']]);
+      const names = new Map([['delivered','已送达'],['queued','待投递'],['expired','已过期'],['oversize','超出大小限制'],['suppressed','已抑制']]);
       const keys = result.history.map(h => String(h.id || ''));
       const rows = result.history.map(h => [
         datetime(h.createdAt),{label:names.get(h.status) || h.status,tone:h.status==='delivered'?'good':h.status==='queued'?'waiting':'quiet'},h.title,h.receiver,h.app,h.level,datetime(h.deliveredAt)
