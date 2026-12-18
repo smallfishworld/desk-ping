@@ -238,7 +238,7 @@ namespace DeskPing
             n.Displayed = null;
             History.Insert(0, n);
             if (History.Count > 20) History.RemoveAt(History.Count - 1);
-            if (_cfg.Sound) SystemSounds.Asterisk.Play();
+            if (_cfg.EffectiveNotifications.Sound) SystemSounds.Asterisk.Play();
 
             if (_visible.Count >= MaxVisible) { _queue.Enqueue(n); return; }
             ShowNow(n);
@@ -246,7 +246,7 @@ namespace DeskPing
 
         private void ShowNow(Notification n)
         {
-            var form = new PopupForm(n, _cfg.DurationSec);
+            var form = new PopupForm(n, _cfg.EffectiveNotifications.DurationSec);
             form.OnClosed2 += f =>
             {
                 _visible.Remove(f);

@@ -9,6 +9,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <ItemGroup Condition="'$(DeskPingGatewayDefaults)' != ''">
+    <EmbeddedResource Include="$(DeskPingGatewayDefaults)" LogicalName="DeskPing.GatewayDefaults.json" />
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="System.Net.WebSockets.Client" />
   </ItemGroup>

@@ -116,6 +116,28 @@ curl --cacert ./ca.pem -X POST https://<旧网关>:8443/api/v1/admin/migrate \
 
 ## Agent 分发
 
+### 内部版：只分发 DeskPing.exe
+
+在 Windows 的仓库目录，安装 .NET SDK 后用 PowerShell 生成内部 EXE。Fingerprint 来源是可信渠道核实的网关叶证书 SHA-256 指纹，不是签名证书。
+
+```powershell
+.\tools\build-agent.ps1 -GatewayHost deskping.example.internal -GatewayPort 8443 -Fingerprint $VerifiedGatewayFingerprint -AllowManagedNotifications
+```
+
+构建器只注入网关地址、端口、公开指纹、默认声音和时长等非秘密值；不要把 API Key、私钥或口令交给构建工具。产物默认在 dist/deskping-agent/DeskPing.exe。构建后按组织要求验签/签名，不更改现有签名要求。默认仅启用预配置连接；-AllowManagedNotifications 才同意该网关集中设置通知偏好。Windows 域身份仍不是经验证的接收方身份。
+
+同目录 config.json 可覆盖本地声音、普通卡片时长和是否接受远程设置。需要覆盖内部版连接地址时，请在 config.json 一次给出 host、port、useTls=true 和有效的 fingerprint，不允许以明文地址或无指纹配置覆盖已打包的可信连接。既有独立地址迁移仍然可用。更换网关证书时应重新核验指纹、打包或手工更新本地连接组，不通过远程通知设置更换。
+
+### 服务端管理通知偏好
+
+从可信的 HTTPS 管理界面以完成初始改密的管理员登录，在「客户端通知设置」选择是否发布、普通弹窗时长（3–60 秒）和提示音，然后保存。支持的在线客户端应用后确认；离线客户端重连补收。管理页的数字只表示当前连接的应用状态。失败、高优先级卡片仍常驻；正在显示的卡片维持原设置。
+
+上次策略保存在当前 Windows 用户的本地应用数据，按地址和指纹分开，不覆盖连接文件或发布时默认。取消发布即让已联机客户端回退本地默认；离线客户端在下次连接时更新。紧急本地取消可在同目录 config.json 填写 {"allowManagedNotifications":false} 并重启。
+
+API：以管理员 Bearer 会话访问 HTTPS /api/v1/admin/notification-policy，GET 查当前版本与确认数；POST {"durationSec":11,"sound":false} 发布；POST null 撤销。发送方密钥和脚本 adminKey 不可用。没有固定证书指纹的客户端仍可接收通知，但不应用该策略。
+
+### 通用版：EXE + config.json
+
 1. 从 GitHub Actions 的 `DeskPing-agent` 构建产物下载 `DeskPing.exe`（或本地 `dotnet build agent -c Release`）。
 2. 把 `DeskPing.exe` 与填好网关主机名、指纹的 `config.json` 一起打包发给团队（共享目录/hub 下载页）。
 3. 团队成员解压双击一次即可，见 [team-guide.md](team-guide.md)。

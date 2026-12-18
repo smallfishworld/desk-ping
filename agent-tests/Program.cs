@@ -34,6 +34,47 @@ internal static class Program
             NotificationRules.ReportUrl("relative") == null && NotificationRules.ReportUrl("file:///example") == null);
         Check("迁移地址检查", NotificationRules.ValidAddress("example.local", 443) && !NotificationRules.ValidAddress("", 0));
 
+        string pin = new string('A', 64);
+        string bundled = "{\"host\":\"deskping.example.test\",\"port\":18443,\"useTls\":true," +
+            "\"fingerprint\":\"" + pin + "\",\"durationSec\":9,\"allowManagedNotifications\":true}";
+        string managedDir = Path.Combine(Path.GetTempPath(), "deskping-policy-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var preset = AgentConfig.FromSources(bundled, null, managedDir);
+            Check("内嵌默认、固定指纹及显式管理开启", preset.Host == "deskping.example.test" &&
+                preset.Port == 18443 && preset.Fingerprint == pin && preset.CanManageNotifications &&
+                preset.EffectiveNotifications.DurationSec == 9);
+            var overrideConnection = AgentConfig.FromSources(bundled,
+                "{\"host\":\"other.example.test\",\"port\":9443,\"fingerprint\":\"" + pin + "\"}", managedDir);
+            Check("内置版完整本地 TLS 连接优先", overrideConnection.Host == "other.example.test" && overrideConnection.Port == 9443);
+            var invalid = AgentConfig.FromSources(bundled,
+                "{\"host\":\"override.example.test\",\"useTls\":false,\"durationSec\":12}", managedDir);
+            Check("无效本地连接不改变 TLS 或指纹；偏好独立覆盖", invalid.Host == preset.Host && invalid.UseTls &&
+                invalid.Fingerprint == pin && invalid.EffectiveNotifications.DurationSec == 12);
+            Check("通用版支持原旁置配置；明文没有管理权限", !AgentConfig.FromSources(null,
+                "{\"host\":\"127.0.0.1\",\"useTls\":false,\"allowManagedNotifications\":true}", managedDir).CanManageNotifications);
+            var policyMessage = Json.ParseObject("{\"type\":\"notificationPolicy\",\"v\":1,\"revision\":4,\"durationSec\":11,\"sound\":true}");
+            Check("有效通知设置可应用", NotificationPreferences.TryParseMessage(policyMessage, out int revision, out var preferences)
+                && revision == 4 && preset.TryApplyManagedNotifications(preferences)
+                && preset.EffectiveNotifications.Sound && preset.EffectiveNotifications.DurationSec == 11);
+            var restarted = AgentConfig.FromSources(bundled, null, managedDir);
+            Check("应用后重启可恢复", restarted.EffectiveNotifications.Sound && restarted.EffectiveNotifications.DurationSec == 11);
+            overrideConnection.ReloadManagedNotifications();
+            Check("不同网关不共享偏好", !overrideConnection.EffectiveNotifications.Sound);
+            Check("本地可关闭受管设置", !AgentConfig.FromSources(bundled,
+                "{\"allowManagedNotifications\":false}", managedDir).EffectiveNotifications.Sound);
+            string invalidPolicy = "{\"type\":\"notificationPolicy\",\"v\":1,\"revision\":5,\"durationSec\":999,\"sound\":true}";
+            Check("拒绝越界设置", !NotificationPreferences.TryParseMessage(Json.ParseObject(invalidPolicy), out _, out _));
+            var extraField = new System.Collections.Generic.Dictionary<string, object>(policyMessage) { ["other"] = true };
+            Check("策略不接受未知字段", !NotificationPreferences.TryParseMessage(extraField, out _, out _));
+            Check("撤销后恢复内置默认", restarted.TryApplyManagedNotifications(null) &&
+                AgentConfig.FromSources(bundled, null, managedDir).EffectiveNotifications.DurationSec == 9);
+        }
+        finally
+        {
+            if (Directory.Exists(managedDir)) Directory.Delete(managedDir, true);
+        }
+
         // 协议 notify 消息解析
         var obj = Json.ParseObject(
             "{\"type\":\"notify\",\"v\":1,\"id\":\"abc-123\",\"app\":\"code-review-hub\"," +
@@ -73,7 +114,7 @@ internal static class Program
                 Host = "deskping.corp.local",
                 Port = 9443,
                 UseTls = true,
-                Fingerprint = "AB12CD",
+                Fingerprint = pin,
                 DurationSec = 10,
                 Sound = true,
                 DiscoveryPort = 49321,
@@ -82,7 +123,7 @@ internal static class Program
             var loaded = AgentConfig.Load();
             Check("配置往返 host", loaded.Host == "deskping.corp.local");
             Check("配置往返 port", loaded.Port == 9443);
-            Check("配置往返 fingerprint", loaded.Fingerprint == "AB12CD");
+            Check("配置往返 fingerprint", loaded.Fingerprint == pin);
             Check("配置往返 duration", loaded.DurationSec == 10);
             Check("配置往返 sound", loaded.Sound);
             Check("IsConfigured", loaded.IsConfigured);

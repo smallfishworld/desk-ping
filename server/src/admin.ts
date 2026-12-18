@@ -115,6 +115,19 @@ export const ADMIN_HTML = `<!DOCTYPE html>
     <pre id="logView" style="background:#141a24;color:#c9d4e3;border-radius:8px;padding:12px;height:300px;overflow:auto;font-size:12.5px;line-height:1.55;margin:0;white-space:pre-wrap"></pre>
   </section>
 
+  <section id="policy">
+    <h2>客户端通知设置</h2>
+    <p class="msg">只适用于已启用远程通知设置且固定网关指纹的 Windows 客户端。关闭发布可恢复客户端默认。</p>
+    <form id="policyForm" class="row">
+      <label>发布更新 <input id="policyEnabled" type="checkbox"></label>
+      <label>普通弹窗秒数<input id="policyDuration" type="number" min="3" max="60" step="1" value="8"></label>
+      <label>提示音<input id="policySound" type="checkbox"></label>
+      <button id="policySave" type="submit" disabled>保存并推送</button>
+    </form>
+    <div id="policyStatus" class="msg" aria-live="polite"></div>
+    <div id="policyMessage" class="msg" aria-live="polite"></div>
+  </section>
+
   <section>
     <h2>自动清理设置</h2>
     <div class="row">
@@ -169,10 +182,49 @@ async function changePassword() {
     showApp();
   } catch (e) { el.textContent = '修改失败：' + e.message; }
 }
+let policyEditable = false;
+const policyElement = (id) => document.getElementById(id);
+async function loadPolicy(fill = false) {
+  try {
+    const r = await api('/api/v1/admin/notification-policy');
+    const el = policyElement('policyStatus');
+    el.textContent = '版本 ' + r.revision + '，' + (r.preferences ? '发布中' : '使用客户端默认') +
+      '。在线已应用 ' + r.appliedOnline + ' / ' + r.supportedOnline + ' 台';
+    if (fill || !policyEditable) {
+      policyElement('policyEnabled').checked = !!r.preferences;
+      policyElement('policyDuration').value = r.preferences ? r.preferences.durationSec : 8;
+      policyElement('policySound').checked = !!(r.preferences && r.preferences.sound);
+    }
+    policyEditable = true;
+    policyElement('policySave').disabled = false;
+  } catch (err) {
+    policyEditable = false;
+    policyElement('policySave').disabled = true;
+    policyElement('policyStatus').textContent = err.message;
+  }
+}
+policyElement('policyForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const message = policyElement('policyMessage');
+  const save = policyElement('policySave');
+  save.disabled = true;
+  message.textContent = '';
+  try {
+    const body = policyElement('policyEnabled').checked ? {
+      durationSec: Number(policyElement('policyDuration').value), sound: policyElement('policySound').checked
+    } : null;
+    await api('/api/v1/admin/notification-policy', { method: 'POST', body: JSON.stringify(body) });
+    message.textContent = '已保存，等待客户端确认。';
+    await loadPolicy(true);
+  } catch (err) {
+    message.textContent = '未保存：' + err.message;
+    save.disabled = !policyEditable;
+  }
+});
 function showApp() {
   document.getElementById('app').classList.remove('hidden');
-  refresh(); loadHistory(); loadSettings(); startLogStream();
-  setInterval(refresh, 5000);
+  refresh(); loadHistory(); loadSettings(); startLogStream(); loadPolicy(true);
+  setInterval(() => { refresh(); loadPolicy(false); }, 5000);
 }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function fmtTime(ts) { return new Date(ts).toLocaleString('zh-CN', { hour12: false }); }
