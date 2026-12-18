@@ -5,12 +5,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
+import { isRoutingIPv4 } from '../src/config';
 
 /**
  * 端到端实机模拟：以独立进程启动真实网关，走完整链路
  * 首次启动生成初始密码 -> 登录改密 -> agent 注册 -> hub 推送 -> 弹窗确认 -> 历史/日志核查
  */
-test('E2E 全链路（独立进程）', async () => {
+test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史日志', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-e2e-'));
   const port = 18500 + Math.floor(Math.random() * 400);
   const serverEntry = path.join(__dirname, '..', 'src', 'index.js');
@@ -20,13 +21,15 @@ test('E2E 全链路（独立进程）', async () => {
     env: {
       ...process.env,
       DESKPING_PORT: String(port),
-      DESKPING_HOST: '127.0.0.1',
+      DESKPING_HOST: '',
       DESKPING_DATA_DIR: dir,
       DESKPING_CONFIG: config,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const base = `http://127.0.0.1:${port}`;
+  const ip = Object.values(os.networkInterfaces()).flatMap(interfaces => interfaces ?? [])
+    .find(nic => !nic.internal && isRoutingIPv4(nic.address))?.address ?? '127.0.0.1';
+  const base = `http://${ip}:${port}`;
   try {
     // 等待启动
     let up = false;
@@ -38,7 +41,8 @@ test('E2E 全链路（独立进程）', async () => {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
-    assert.ok(up, '网关进程应启动');
+    assert.ok(up, '网关进程应通过默认地址访问');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
 
     // 初始密码 txt
     const txtPath = path.join(dir, '管理员初始密码.txt');
@@ -48,7 +52,7 @@ test('E2E 全链路（独立进程）', async () => {
     // 登录 + 强制改密
     const login = await fetch(`${base}/api/v1/admin/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: base },
       body: JSON.stringify({ password }),
     });
     const { token, mustChange } = await login.json();
@@ -62,7 +66,7 @@ test('E2E 全链路（独立进程）', async () => {
     assert.ok(!fs.existsSync(txtPath), '改密后 txt 删除');
 
     // agent 注册
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const ws = new WebSocket(`ws://${ip}:${port}/ws`);
     const received: any[] = [];
     ws.on('message', (data) => {
       const m = JSON.parse(data.toString());

@@ -24,7 +24,7 @@ func TestLocalEndpointRankingAndPlaintextFiltering(t *testing.T) {
 		{netip.MustParseAddr("255.255.255.255"), "Broadcast", adapterEthernet},
 	}}
 	choices := chooseLocalEndpoints(snapshot)
-	want := []string{"192.168.4.2", "10.0.0.4", "fd00::42", "LAB-PC"}
+	want := []string{"192.168.4.2", "10.0.0.4", "LAB-PC"}
 	var got []string
 	for _, c := range choices {
 		params := parameters()

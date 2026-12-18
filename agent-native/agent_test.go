@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,7 +58,7 @@ func TestBundledAndLocalConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	bundleDefaults = base64.StdEncoding.EncodeToString([]byte(`{"host":"gateway.example.test","port":18443,"durationSec":8,"sound":false}`))
 	cfg, err := loadConfigFile(path)
-	if err != nil || cfg.wsURL() != "ws://gateway.example.test:18443/ws" || !cfg.AllowHTTP {
+	if err != nil || cfg.wsURL() != "ws://gateway.example.test:18443/ws" {
 		t.Fatal(cfg, err)
 	}
 	writeConfig(t, path, "\uFEFF"+`{"sound":true,"durationSec":11}`)
@@ -97,14 +98,21 @@ func TestWSRejectsPublicIPAndEndpointRedirect(t *testing.T) {
 	if conn, err := dial(context.Background(), cfg); err == nil || targetRequests.Load() != 0 {
 		t.Fatalf("redirect followed: %v %v", conn, err)
 	}
-	cfg.Host = "192.0.2.24"
-	cfg.AllowHTTP = true
-	if cfg.valid() {
-		t.Fatal("public destination accepted")
+	transport := httpClient().Transport.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("plain gateway connections must not use a proxy")
 	}
-	transport := httpClient(cfg).Transport.(*http.Transport)
-	if conn, err := transport.DialContext(context.Background(), "tcp", "192.0.2.24:18443"); err == nil || conn != nil {
-		t.Fatal("dialer accepted a non-private IP", err)
+	for _, host := range []string{"192.0.2.24", "169.254.1.1", "100.64.1.1", "0.0.0.0", "::1", "fd00::1", "::ffff:127.0.0.1"} {
+		cfg.Host = host
+		if cfg.valid() {
+			t.Fatalf("destination %s accepted by the configuration", host)
+		}
+		if strings.Contains(host, "ffff:") {
+			continue // mapped address text is invalid in the config, but normalized resolved IPs are allowed
+		}
+		if conn, err := transport.DialContext(context.Background(), "tcp", net.JoinHostPort(host, "18443")); err == nil || conn != nil {
+			t.Fatalf("dialer accepted %s: %v", host, err)
+		}
 	}
 }
 
@@ -203,13 +211,16 @@ func TestOfflineSlotV3AndExplicitOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := loadConfigFile(path); err != nil || c.wsURL() != "ws://192.168.1.7:18443/ws" || !c.AllowHTTP || c.Duration != 11 || !c.Sound {
+	if c, err := loadConfigFile(path); err != nil || c.wsURL() != "ws://192.168.1.7:18443/ws" || c.Duration != 11 || !c.Sound {
 		t.Fatalf("%+v %v", c, err)
 	}
 	for _, bad := range []string{
-		`{"Host":"other.example.test","port":8443}`,
+		`{"Host":"other.example.test"}`,
+		`{"host":"","port":8443}`,
 		`{"port":1234}`,
-		`{"host":"other.example.test","port":8443,"allowHttpLan":false}`,
+		`{"host":"other.example.test","port":8443,"ALLOWHTTPLAN":false}`,
+		`{"host":"other.example.test","port":8443,"allowHttpLan":true}`,
+		`{"host":"other.example.test","port":8443,"trustCode":"not-accepted-in-sidecar"}`,
 		`{"host":null}`,
 	} {
 		writeConfig(t, path, bad)
@@ -217,12 +228,26 @@ func TestOfflineSlotV3AndExplicitOverride(t *testing.T) {
 			t.Fatal("allowed incomplete or unapproved gateway override", bad)
 		}
 	}
-	writeConfig(t, path, `{"host":"other.example.test","port":8443,"allowHttpLan":true}`)
+	writeConfig(t, path, `{"host":"other.example.test","port":8443}`)
 	if c, err := loadConfigFile(path); err != nil || c.Host != "other.example.test" {
 		t.Fatal(c, err)
 	}
 	offlineSlot = strings.Replace(provision.DefaultSlot, "OfflineDefaults:3:", "OfflineDefaults:2:", 1)
 	if _, err := loadConfigFile(path); err == nil || !strings.Contains(err.Error(), "重新生成") {
 		t.Fatal("legacy slot accepted", err)
+	}
+}
+
+func TestPrivateIPv4GatewayLocalSidecarWithoutSwitch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeConfig(t, path, `{"Host":" 10.2.3.4 ","port":18443}`)
+	cfg, err := loadConfigFile(path)
+	if err != nil || cfg.wsURL() != "ws://10.2.3.4:18443/ws" || cfg.TrustCode != "" {
+		t.Fatal(cfg, err)
+	}
+	writeConfig(t, path, `{"host":"localhost","port":18443}`)
+	cfg, err = loadConfigFile(path)
+	if err != nil || cfg.wsURL() != "ws://localhost:18443/ws" {
+		t.Fatal(cfg, err)
 	}
 }

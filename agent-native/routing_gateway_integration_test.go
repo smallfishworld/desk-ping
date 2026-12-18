@@ -25,19 +25,30 @@ type signedGatewayProcess struct {
 	stop      func()
 }
 
-func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, host string, port, udp int) signedGatewayProcess {
+func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, host string, port, udp int, defaultListener bool) signedGatewayProcess {
 	t.Helper()
 	filename := filepath.Join(dir, "gateway.json")
-	config := map[string]any{"host": host, "port": port, "allowHttpLan": "trusted",
+	config := map[string]any{"host": host, "port": port,
 		"routing":  map[string]any{"advertiseHost": host, "discoveryPort": udp},
 		"adminKey": "fixture-only-signed-admin-key", "apps": []map[string]string{{"id": "test", "key": "fixture-only-signed-notify-key"}}}
+	listenHost := host
+	if defaultListener {
+		delete(config, "host")
+		listenHost = "0.0.0.0"
+	}
 	raw, _ := json.Marshal(config)
 	if err := os.WriteFile(filename, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	child, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(child, "node", entry)
-	cmd.Env = append(os.Environ(), "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_HOST="+host, "DESKPING_PORT="+strconv.Itoa(port))
+	cmd.Env = []string{}
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(entry), "DESKPING_HOST=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT="+strconv.Itoa(port))
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -55,7 +66,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 	go func() {
 		defer close(finished)
 		scanner := bufio.NewScanner(stdout)
-		portPat := regexp.MustCompile("网关启动 " + regexp.QuoteMeta(host) + ":([0-9]+)")
+		portPat := regexp.MustCompile("网关启动 " + regexp.QuoteMeta(listenHost) + ":([0-9]+)")
 		trustPat := regexp.MustCompile("DP1\\.[A-Za-z0-9_-]{43}\\.[0-9]+")
 		info := signedGatewayProcess{routeEndpoint: routeEndpoint{Host: host}, stop: stop}
 		sent := false
@@ -138,7 +149,7 @@ func TestRealDeskPingSignedRouting(t *testing.T) {
 	ctx, done := context.WithTimeout(context.Background(), 35*time.Second)
 	defer done()
 	dirA, dirB := t.TempDir(), t.TempDir()
-	a := startSignedGatewayProcess(t, ctx, entry, dirA, host, 0, discovery)
+	a := startSignedGatewayProcess(t, ctx, entry, dirA, host, 0, discovery, true)
 	b := func() signedGatewayProcess {
 		private, err := os.ReadFile(filepath.Join(dirA, "routing-ed25519.pem"))
 		if err != nil {
@@ -147,13 +158,13 @@ func TestRealDeskPingSignedRouting(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dirB, "routing-ed25519.pem"), private, 0600); err != nil {
 			t.Fatal(err)
 		}
-		return startSignedGatewayProcess(t, ctx, entry, dirB, host, 0, 0)
+		return startSignedGatewayProcess(t, ctx, entry, dirB, host, 0, 0, false)
 	}()
 	if strings.Split(a.trustCode, ".")[1] != strings.Split(b.trustCode, ".")[1] {
 		t.Fatal("different gateway identities")
 	}
 	routeStatePath := filepath.Join(t.TempDir(), "route.json")
-	c := client{cfg: config{Port: 8443, Duration: 8, TrustCode: a.trustCode, AllowHTTP: true},
+	c := client{cfg: config{Port: 8443, Duration: 8, TrustCode: a.trustCode},
 		user: "route-fixture", machine: "station-a", routeStatePath: routeStatePath}
 	popups := make(chan notice, 16)
 	c.ui = hooks{status: func(string) {}, notify: func(n notice) { popups <- n }}
@@ -228,7 +239,7 @@ func TestRealDeskPingSignedRouting(t *testing.T) {
 	defer stop()
 	online(b) // UDP is disabled on B; A is offline. Only the stored route could connect.
 	send(b, "restart")
-	a = startSignedGatewayProcess(t, ctx, entry, dirA, host, oldPort, discovery)
+	a = startSignedGatewayProcess(t, ctx, entry, dirA, host, oldPort, discovery, true)
 	second := move(b, a)
 	if second <= first {
 		t.Fatalf("rollback did not produce next signed sequence: %d -> %d", first, second)

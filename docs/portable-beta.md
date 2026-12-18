@@ -8,7 +8,7 @@
 | Linux 网关 x64 | 执行 `./start.sh`；需系统已有 Node.js 22.13+（含 `node:sqlite`），无需在目标机 npm install。 |
 | Windows 原生客户端与离线配置器 x86 / x64 | 用同批工具、模板生成一个客户端 EXE；不需要安装 .NET Framework、Node 或 VC++ 运行时。详见[配置工具说明](portable-configurator.md)。 |
 
-网关只走 HTTP/WS，默认限本机且不开放应用推送。从同一可信内网其他电脑使用时，参照[部署说明](deploy.md)复制唯一的 `config.example.json`、设置实际局域网地址与 `"allowHttpLan": "trusted"`，并给发送方填独立密钥。不包含证书、初始密码或测试密钥；不要把包含实际配置或数据的目录作为分发包。
+网关只走 HTTP/WS，默认监听所有 IPv4 网卡，管理台可由直连可信私网访问。按[部署说明](deploy.md)复制唯一的 `config.example.json`，配置独立的发送方密钥；没有密钥时不能接入应用推送。防火墙须把端口限制在可信网段；仅本机使用时设置 `"host": "127.0.0.1"`。不包含证书、初始密码或测试密钥；不要把包含实际配置或数据的目录作为分发包。
 
 网关包旁有 `.sha256` 文件，内部 `manifest.json` 记录来源提交、组件、架构、运行时和文件摘要。包名中的 candidate 不代表已签名，也不能代替组织的签名审查。
 

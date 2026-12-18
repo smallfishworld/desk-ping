@@ -259,7 +259,7 @@ test('Windows PowerShell 生成的 UTF-8 BOM 配置可直接读取', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('旧 TLS 或宽松的明文选项不会自动迁移，拒绝启动时不改写数据', () => {
+test('旧 LAN、传输与发现字段任何值都拒绝启动且不改写数据', () => {
   const dir = tmpDir();
   const config = path.join(dir, 'config.json');
   const store = new Store(dir);
@@ -269,11 +269,15 @@ test('旧 TLS 或宽松的明文选项不会自动迁移，拒绝启动时不改
   const before = fs.readFileSync(database);
   try {
     for (const [legacy, message] of [
-      [{ transport:'https' }, /不会自动降级/],
-      [{ tls:null }, /不会自动降级/],
-      [{ tls:{ cert:'old-cert.pem', key:'old-key.pem' }, transport:'http' }, /不会自动降级/],
-      [{ allowHttpLan:true }, /不会自动扩大权限/],
-      [{ discoveryPort:49321 }, /UDP 自动发现已停用/],
+      [{ transport:'https' }, /transport 已移除/],
+      [{ transport:'http' }, /transport 已移除/],
+      [{ tls:null }, /tls 已移除/],
+      [{ tls:{ cert:'old-cert.pem', key:'old-key.pem' }, transport:'http' }, /tls 已移除/],
+      [{ allowHttpLan:true }, /allowHttpLan 已移除/],
+      [{ allowHttpLan:false }, /allowHttpLan 已移除/],
+      [{ AllowHttpLan:'trusted' }, /allowHttpLan 已移除/],
+      [{ discoveryPort:49321 }, /discoveryPort 已移除/],
+      [{ discoveryPort:0 }, /discoveryPort 已移除/],
     ] as const) {
       const raw = JSON.stringify({ dataDir:dir, ...legacy });
       fs.writeFileSync(config, raw);
@@ -289,16 +293,17 @@ test('旧 TLS 或宽松的明文选项不会自动迁移，拒绝启动时不改
       assert.equal(fs.readFileSync(config,'utf8'),raw);
       assert.equal(fs.existsSync(path.join(dir,'管理员初始密码.txt')),false);
     }
-    assert.throws(() => new Gateway(baseCfg(dir, { host:'0.0.0.0' })), /allowHttpLan/);
-    assert.throws(() => new Gateway(baseCfg(dir, { host:'192.0.2.20', allowHttpLan:'trusted' })), /只能监听私网/);
-    fs.writeFileSync(config, JSON.stringify({ dataDir:dir, transport:'http', discoveryPort:0, allowHttpLan:'trusted' }));
-    assert.equal(loadConfig(config).allowHttpLan,'trusted');
+    for (const host of ['192.0.2.20', '::', '::1', '::ffff:192.168.1.9', 'localhost', '169.254.1.3']) {
+      assert.throws(() => new Gateway(baseCfg(dir, { host })), /本机的 RFC1918/);
+    }
+    fs.writeFileSync(config, JSON.stringify({ dataDir:dir }));
+    assert.equal(loadConfig(config).host,'0.0.0.0');
   } finally {
     fs.rmSync(dir,{recursive:true,force:true});
   }
 });
 
-test('默认只允许本机，拒绝未经显式配置的局域网 HTTP 请求', async () => {
+test('显式回环覆盖不会接受私网来源', async () => {
   const dir = tmpDir();
   const gw = new Gateway(baseCfg(dir));
   // Use a fixture request address while sending through the live loopback HTTP server.
@@ -333,12 +338,12 @@ test('默认只允许本机，拒绝未经显式配置的局域网 HTTP 请求',
 });
 
 test('trusted HTTP LAN scopes actual sockets and preserves management, sender keys, links and ACK', async () => {
-  for (const source of ['127.0.0.1', '10.1.2.3', '172.16.5.8', '192.168.9.2', '::ffff:192.168.9.2', 'fd12::1', 'fe80::1%en0'])
+  for (const source of ['127.0.0.1', '10.1.2.3', '172.16.5.8', '192.168.9.2', '::ffff:192.168.9.2'])
     assert.equal(isPrivateLanAddress(source), true, source);
-  for (const source of ['example.test', '0.0.0.0', '192.0.2.20', '::ffff:192.0.2.20', '2001:db8::1', '172.32.0.1'])
+  for (const source of ['example.test', '0.0.0.0', '192.0.2.20', '::ffff:192.0.2.20', '2001:db8::1', '172.32.0.1', 'fd12::1', 'fe80::1%en0', '169.254.1.3'])
     assert.equal(isPrivateLanAddress(source), false, source);
   const dir = tmpDir();
-  const gw = new Gateway(baseCfg(dir, { allowHttpLan:'trusted' }));
+  const gw = new Gateway(baseCfg(dir, { host:'0.0.0.0' }));
   const server = (gw as unknown as { server: import('node:http').Server }).server;
   let peer = '192.168.1.5', target = '192.168.1.42';
   const address = (req: import('node:http').IncomingMessage) => {
@@ -365,9 +370,9 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
   };
   const wsDenied = (headers?: Record<string,string>) => new Promise<void>((resolve, reject) => {
     const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { headers });
-    ws.once('error', reject);
-    ws.once('close', (code) => {
-      try { assert.equal(code, 1008); resolve(); } catch (e) { reject(e); }
+    ws.once('open', () => { ws.terminate(); reject(new Error('unexpected HTTP 101 before access check')); });
+    ws.once('error', (err: Error) => {
+      try { assert.match(err.message, /Unexpected server response: 403/); resolve(); } catch (e) { reject(e); }
     });
   });
   try {
@@ -385,9 +390,8 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     assert.equal((await post('/api/v1/admin/change-password', {newPassword:'fixture-private-admin-pass'}, auth)).status,200);
     assert.deepEqual(await (await get('/api/v1/admin/session', auth)).json(), {mustChange:false});
     assert.equal((await get('/api/v1/admin/overview', auth)).status,200);
-    assert.equal((await get('/api/v1/admin/notification-policy')).status,401);
-    assert.equal((await get('/api/v1/admin/notification-policy', auth)).status,403);
-    assert.equal((await post('/api/v1/admin/notification-policy', { durationSec:4, sound:true }, auth)).status,403);
+    assert.equal((await get('/api/v1/admin/notification-policy', auth)).status,404);
+    assert.equal((await post('/api/v1/admin/notification-policy', { durationSec:4, sound:true }, auth)).status,404);
     assert.equal((await post('/api/v1/admin/migrate', { host:'other', port:8443 }, auth)).status,403);
 
     const report = 'http://192.168.1.42:3000/reports/fixture';
@@ -417,6 +421,7 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     await wsDenied({ 'X-Forwarded-For':'192.168.1.6' });
     target = '192.0.2.20';
     assert.equal((await get('/admin')).status,403);
+    await wsDenied();
     target = '192.168.1.42';
     peer = '192.0.2.20';
     await wsDenied();

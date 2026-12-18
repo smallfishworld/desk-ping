@@ -74,7 +74,7 @@ test('persisted routing sequence/floor never decreases and offline scope picks n
 
 function routingCfg(host: string, dir: string, discoveryPort = 0): GatewayConfig {
   return {
-    host, port: 0, dataDir: dir, apps: [], adminKey, allowHttpLan: 'trusted',
+    host, port: 0, dataDir: dir, apps: [], adminKey,
     routing: { advertiseHost: host, discoveryPort }, queueTtlDays: 7, maxQueuePerUser: 20,
     heartbeatSec: 60, logRetentionDays: 1, historyRetentionDays: 1, suppressSuccess: false,
   };
@@ -115,7 +115,7 @@ function privateInterface() {
     .find(nic => !nic.internal && isRoutingIPv4(nic.address) && nic.cidr && Number(nic.cidr.split('/')[1]) <= 30);
 }
 
-test('live trusted HTTP admin preflight/publish; signed and legacy agents; target floor and offline resumption', async t => {
+test('live private HTTP admin preflight/publish; enrolled and manually configured agents; target floor and offline resumption', async t => {
   const nic = privateInterface();
   if (!nic) { t.skip('no RFC1918 IPv4 interface for live same-machine private-LAN sockets'); return; }
   const host = nic.address;
@@ -127,7 +127,7 @@ test('live trusted HTTP admin preflight/publish; signed and legacy agents; targe
   });
   const identity = new RoutingIdentity(dirs[0], 0, null);
   copyFileSync(join(dirs[0], keyFile), join(dirs[1], keyFile));
-  const a = new Gateway(routingCfg(host, dirs[0])), b = new Gateway(routingCfg(host, dirs[1]));
+  const a = new Gateway({ ...routingCfg(host, dirs[0]), host: '0.0.0.0' }), b = new Gateway(routingCfg(host, dirs[1]));
   const differentIdentity = new Gateway(routingCfg(host, dirs[2]));
   const aPort = await a.start(); gateways.push(a);
   const bPort = await b.start(); gateways.push(b);
