@@ -145,3 +145,26 @@ test('明文网关不启用客户端通知设置', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('HTTPS 保留受信任客户端的报告链接和迁移通道', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-https-delivery-'));
+  const gw = new Gateway(config(dir));
+  try {
+    const port = await gw.start();
+    const headers = await adminHeaders(gw, port);
+    const client = await connect(port, true);
+    const sent = await request(port, 'test-notify', {
+      receiverUid: 'fixture-new', title: 'synthetic HTTPS', url: 'https://reports.example.test/1',
+    }, headers);
+    assert.equal(sent.code, 200);
+    assert.equal((await client.wait('notify')).url, 'https://reports.example.test/1');
+    const moved = await request(port, 'migrate', {host:'gateway.example.test',port:9443}, headers);
+    assert.equal(moved.code, 200);
+    const notice = await client.wait('migrate');
+    assert.equal(notice.host, 'gateway.example.test');
+    assert.equal(notice.port, 9443);
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});

@@ -12,6 +12,7 @@
   "host": "0.0.0.0",
   "maxQueuePerUser": 200,
   "port": 8443,
+  "transport": "https",
   "queueTtlDays": 7,
   "tls": {
     "cert": "./cert.pem",

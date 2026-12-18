@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -39,6 +40,7 @@ type config struct {
 	Sound                     bool   `json:"sound"`
 	DiscoveryPort             int    `json:"discoveryPort"`
 	AllowManagedNotifications bool   `json:"allowManagedNotifications"`
+	AllowHTTP                 bool   `json:"allowHttpLan,omitempty"`
 }
 
 type settings struct {
@@ -83,7 +85,10 @@ func (c config) valid() bool {
 		return true
 	}
 	ip := net.ParseIP(c.Host)
-	return strings.EqualFold(c.Host, "localhost") || ip != nil && ip.IsLoopback()
+	if strings.EqualFold(c.Host, "localhost") || ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return c.AllowHTTP && (ip == nil || provision.PrivateIP(ip))
 }
 
 func (c config) canManage() bool {
@@ -119,7 +124,11 @@ func loadConfigFile(path string) (config, error) {
 		if bundled {
 			return config{}, errors.New("conflicting embedded gateway configurations")
 		}
-		base.Host, base.Port, base.TLS, base.Fingerprint = embedded.Host, embedded.Port, true, embedded.Fingerprint
+		base.Host, base.Port, base.TLS, base.Fingerprint = embedded.Host, embedded.Port, embedded.Transport == "https", embedded.Fingerprint
+		base.AllowHTTP = embedded.Transport == "http"
+		if !base.valid() {
+			return config{}, errors.New("内嵌配置中的连接模式或地址无效")
+		}
 		base.Duration, base.Sound, base.AllowManagedNotifications = embedded.Duration, embedded.Sound, embedded.Managed
 		bundled = true
 	}
@@ -144,7 +153,7 @@ func loadConfigFile(path string) (config, error) {
 			}
 		}
 	} else if bundled {
-		for _, key := range []string{"port", "useTls", "fingerprint", "discoveryPort"} {
+		for _, key := range []string{"port", "useTls", "fingerprint", "discoveryPort", "allowHttpLan"} {
 			if _, ok := keys[key]; ok {
 				return base, errors.New("complete local TLS endpoint required")
 			}
@@ -156,7 +165,8 @@ func loadConfigFile(path string) (config, error) {
 	}
 	local.Host = strings.TrimSpace(local.Host)
 	local.Fingerprint = normalizePin(local.Fingerprint)
-	if !local.valid() || bundled && (!local.TLS || !validPin(local.Fingerprint)) {
+	if !local.valid() || (bundled && base.TLS && (!local.TLS || !validPin(local.Fingerprint))) ||
+		(bundled && !base.TLS && local.TLS && !validPin(local.Fingerprint)) {
 		return base, errors.New("invalid local gateway configuration")
 	}
 	return local, nil
@@ -182,8 +192,31 @@ func httpClient(c config) *http.Client {
 			return nil
 		}
 	}
+	transport := &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 8 * time.Second}
+	if !c.TLS {
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			dialer := &net.Dialer{}
+			for _, addr := range ips {
+				if (c.AllowHTTP && provision.PrivateIP(addr.IP)) || addr.IP.IsLoopback() {
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+				}
+			}
+			return nil, errors.New("HTTP 测试只允许可连接的内网或回环地址")
+		}
+	}
 	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 8 * time.Second},
+		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("gateway redirects are not accepted")
 		},

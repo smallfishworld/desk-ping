@@ -154,11 +154,17 @@ func main() {
 	flags.IntVar(&params.Duration, "duration", 8, "popup seconds (3–60)")
 	flags.BoolVar(&params.Sound, "sound", false, "enable notification sounds by default")
 	flags.BoolVar(&params.Managed, "manage", false, "opt in to managed notification preferences")
+	flags.StringVar(&params.Transport, "transport", "https", "https (pinned WSS) or http (unencrypted LAB only)")
+	consent := flags.Bool("allow-plaintext", false, "explicitly confirm local HTTP/WS tests; no report links or management")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
+		os.Exit(2)
+	}
+	if params.Transport == "http" && !*consent {
+		fmt.Fprintln(os.Stderr, "HTTP 明文测试必须明确加 --allow-plaintext；请勿发送私密通知。")
 		os.Exit(2)
 	}
 	digest, err := generate(*source, *target, params)

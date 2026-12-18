@@ -70,6 +70,7 @@ def copy_gateway(dest, platform, arch, work, cache):
     for source in (ws / "lib").glob("*.js"):
         shutil.copy2(source, ws_dest / "lib" / source.name)
     shutil.copy2(server / "config.example.json", dest)
+    shutil.copy2(server / "config.http.example.json", dest)
     shutil.copy2(ROOT / "docs" / "deploy.md", dest / "deploy.md")
     launcher = "start.cmd" if platform == "windows" else "start.sh"
     source_launcher = ROOT / "deploy" / "portable" / launcher

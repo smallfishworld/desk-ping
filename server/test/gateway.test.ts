@@ -135,19 +135,22 @@ test('单用户队列上限', async () => {
   assert.equal(r.body.rejected[0].message, r.body.rejected[0].reason);
 });
 
-test('迁移指令广播', async () => {
-  const agent = await connectAgent('zhaoliu');
+test('HTTP 拒绝远程迁移，也不会随通知带报告链接', async () => {
+  const agent = await connectAgent('http-text-user');
   await agent.waitFor('registered');
-  const res = await fetch(`${base}/api/v1/admin/migrate`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-admin-key': 'test-admin' },
-    body: JSON.stringify({ host: 'newhost.local', port: 9443 }),
-  });
-  assert.equal(res.status, 200);
-  const msg = await agent.waitFor('migrate');
-  assert.equal(msg.host, 'newhost.local');
-  assert.equal(msg.port, 9443);
-  agent.ws.close();
+  try {
+    const res = await fetch(base + '/api/v1/admin/migrate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-key': 'test-admin' },
+      body: JSON.stringify({ host: 'newhost.local', port: 9443 }),
+    });
+    assert.equal(res.status, 403);
+    const r = await notify([{receiverUid:'http-text-user',title:'demo', url:'https://report.example.test/1'}]);
+    assert.deepEqual(r.body.rejected, []);
+    const message = await agent.waitFor('notify');
+    assert.equal(message.url, null);
+    assert.equal(agent.messages.some((m) => m.type === 'migrate'), false);
+  } finally { agent.ws.close(); }
 });
 
 test('管理界面与 overview 鉴权', async () => {
@@ -302,7 +305,7 @@ test('Hub v0.2.8 四字段契约：HTTP(S) 链接，缺省级别为 info，不�
     assert.deepEqual(result.body.rejected.map((m: any) => m.index), [1]);
     const msg = await agent.waitFor('notify');
     assert.equal(msg.level, 'info');
-    assert.equal(msg.url, 'https://review.test/r/1');
+    assert.equal(msg.url, null, 'HTTP tests do not carry report URLs');
   } finally {
     agent.ws.close();
   }

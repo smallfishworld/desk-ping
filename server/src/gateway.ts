@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { GatewayConfig } from './config';
+import { isLoopback, validateTransport, type GatewayConfig } from './config';
 import {
   PROTOCOL_VERSION,
   toNotifyMessage,
@@ -58,7 +58,7 @@ export class Gateway {
   readonly certFingerprint: string | null;
 
   constructor(cfg: GatewayConfig) {
-    if (cfg.tls && (!cfg.tls.cert || !cfg.tls.key)) throw new Error('TLS requires both cert and key');
+    this.tlsEnabled = validateTransport(cfg);
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
     this.policy = readNotificationPolicy(this.store.getSetting("notificationPolicy"));
@@ -71,7 +71,6 @@ export class Gateway {
     if (histDays) cfg.historyRetentionDays = Number(histDays);
     const suppress = this.store.getSetting('suppressSuccess');
     if (suppress !== null) cfg.suppressSuccess = suppress === '1';
-    this.tlsEnabled = Boolean(cfg.tls?.cert && cfg.tls?.key);
     if (this.tlsEnabled) {
       const certPem = fs.readFileSync(cfg.tls!.cert, 'utf8');
       const keyPem = fs.readFileSync(cfg.tls!.key, 'utf8');
@@ -145,10 +144,21 @@ export class Gateway {
     if (req.method === 'GET' && url.pathname === '/healthz') {
       return json(res, 200, { ok: true, online: this.onlineCount() });
     }
+    if (!this.tlsEnabled && !isLocalAdminRequest(req)) {
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
+        res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 测试模式</title>' +
+          '<main><h1>HTTP 管理仅限网关本机</h1><p>请在网关电脑浏览器访问 http://127.0.0.1:&lt;端口&gt;/admin。' +
+          '远程登录和发送接口请使用 HTTPS，避免明文传输密码和密钥。</p></main></html>');
+        return;
+      }
+      return json(res, 403, { error: 'HTTP 管理和发送仅限网关本机；从其他设备访问请用 HTTPS' });
+    }
     if (req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/migrate') {
+      if (!this.tlsEnabled) return json(res, 403, { error: '地址迁移仅支持 HTTPS/WSS' });
       return this.handleMigrate(req, res);
     }
     if (req.method === 'GET' && url.pathname === '/admin/app.js') {
@@ -365,7 +375,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: item.url ?? null,
+          url: this.tlsEnabled ? item.url ?? null : null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -420,7 +430,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: item.url ?? null,
+          url: this.tlsEnabled ? item.url ?? null : null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -527,6 +537,10 @@ export class Gateway {
 
   // ---------- WebSocket ----------
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
+    if (!this.tlsEnabled && !this.cfg.allowHttpLan && !isLoopback(req.socket.remoteAddress ?? '')) {
+      ws.close(1008, 'plain transport limited to local clients');
+      return;
+    }
     let conn: AgentConn | null = null;
     const registerTimeout = setTimeout(() => {
       if (!conn) ws.close(4001, 'register timeout');
@@ -580,7 +594,7 @@ export class Gateway {
         this.sendPolicy(conn);
         // offline flush, in order
         for (const m of this.store.listForUser(username)) {
-          if (m.expiresAt > Date.now()) send(ws, toNotifyMessage(m));
+          if (m.expiresAt > Date.now()) send(ws, this.clientNotification(m));
         }
         return;
       }
@@ -605,7 +619,11 @@ export class Gateway {
   private deliver(msg: StoredMessage): void {
     const set = this.agents.get(msg.receiver);
     if (!set) return;
-    for (const a of set) send(a.ws, toNotifyMessage(msg));
+    for (const a of set) send(a.ws, this.clientNotification(msg));
+  }
+
+  private clientNotification(message: StoredMessage): GatewayMessage {
+    return toNotifyMessage(this.tlsEnabled ? message : { ...message, url: null });
   }
 
   private heartbeatTick(): void {
@@ -624,7 +642,7 @@ export class Gateway {
 
   // ---------- UDP discovery (fallback only) ----------
   private startDiscovery(port: number): Promise<void> {
-    if (!this.cfg.discoveryPort) return Promise.resolve();
+    if (!this.tlsEnabled || !this.cfg.discoveryPort) return Promise.resolve();
     this.udp = dgram.createSocket('udp4');
     this.udp.on('message', (data, rinfo) => {
       if (!data.toString().startsWith('DESKPING_DISCOVER')) return;
@@ -675,6 +693,15 @@ function validateItem(item: NotifyItem): string | null {
 
 function send(ws: WebSocket, msg: GatewayMessage): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function isLocalAdminRequest(req: http.IncomingMessage): boolean {
+  if (!isLoopback(req.socket.remoteAddress ?? '') || req.headers.forwarded || req.headers['x-forwarded-for']) return false;
+  try {
+    return isLoopback(new URL('http://' + (req.headers.host ?? '')).hostname);
+  } catch {
+    return false;
+  }
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {

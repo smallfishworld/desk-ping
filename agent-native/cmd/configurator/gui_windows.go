@@ -77,17 +77,18 @@ type openFilename struct {
 	ReservedWord, FlagsEx              uint32
 }
 type form struct {
-	root, instance                                          uintptr
-	input, output, host, port, pin, duration, sound, manage uintptr
-	dpi                                                     int
+	root, instance                                                      uintptr
+	input, output, host, port, pin, duration, sound, manage, mode, hint uintptr
+	dpi                                                                 int
 }
 
 var ui form
 
 const (
-	selectInput    = 101
-	selectOutput   = 102
-	generateOutput = 103
+	selectInput     = 101
+	selectOutput    = 102
+	generateOutput  = 103
+	selectTransport = 104
 )
 
 func showGUI() {
@@ -108,7 +109,7 @@ func showGUI() {
 		return
 	}
 	ui.root = win(user, "CreateWindowExW", 0, text(className), text("DeskPing 客户端配置工具"), 0x00CA0000,
-		uintptr(0x80000000), 0, ui.px(690), ui.px(460), 0, 0, ui.instance, 0)
+		uintptr(0x80000000), 0, ui.px(690), ui.px(506), 0, 0, ui.instance, 0)
 	if ui.root == 0 {
 		return
 	}
@@ -148,19 +149,25 @@ func (f *form) makeControls() {
 	f.label("新 EXE", 20, 103, 100, 24)
 	f.output = f.edit("", 135, 97, 415)
 	f.button("另存为…", 560, 97, 90, 0, selectOutput)
-	f.label("网关主机 / IP", 20, 152, 100, 24)
-	f.host = f.edit("", 135, 146, 365)
-	f.label("端口", 515, 152, 45, 24)
-	f.port = f.edit("8443", 559, 146, 91)
-	f.label("TLS 证书 SHA-256", 20, 191, 113, 24)
-	f.pin = f.edit("", 135, 185, 515)
-	f.label("请输入经核实的网关叶证书指纹（64 位十六进制），不填写口令或私钥。", 135, 217, 515, 24)
-	f.label("显示时长（秒）", 20, 256, 111, 24)
-	f.duration = f.edit("8", 135, 250, 84)
-	f.sound = f.button("通知提示音", 235, 250, 130, 3, 0)
-	f.manage = f.button("允许网关调整通知偏好", 375, 250, 240, 3, 0)
-	f.label("将创建独立的新文件，原模板不改动。需要代码签名时，请配置后再签名。", 20, 305, 630, 24)
-	f.button("生成预配置 EXE", 467, 353, 184, 1, generateOutput)
+	f.label("连接模式", 20, 146, 100, 24)
+	f.mode = f.control("ComboBox", "", 135, 140, 515, 100, 0x00010003, selectTransport)
+	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTPS / WSS · 固定证书指纹（推荐）"))
+	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTP / WS · 仅用于局域网明文测试"))
+	win(user, "SendMessageW", f.mode, 0x014e, 0, 0)
+	f.label("网关主机 / IP", 20, 185, 100, 24)
+	f.host = f.edit("", 135, 180, 365)
+	f.label("端口", 515, 185, 45, 24)
+	f.port = f.edit("8443", 559, 180, 91)
+	f.label("证书 SHA-256", 20, 224, 113, 24)
+	f.pin = f.edit("", 135, 218, 515)
+	f.hint = f.control("Static", "", 135, 252, 515, 34, 0, 0)
+	f.label("显示时长（秒）", 20, 296, 111, 24)
+	f.duration = f.edit("8", 135, 290, 84)
+	f.sound = f.button("通知提示音", 235, 290, 130, 3, 0)
+	f.manage = f.button("允许网关调整通知偏好", 375, 290, 240, 3, 0)
+	f.updateTransport()
+	f.label("将创建独立的新文件，原模板不改动。需要代码签名时，请配置后再签名。", 20, 350, 630, 24)
+	f.button("生成预配置 EXE", 467, 397, 184, 1, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
 		if _, err := os.Stat(source); err == nil {
@@ -203,6 +210,20 @@ func (f *form) choose(save bool) string {
 	}
 	return windows.UTF16ToString(b)
 }
+func (f *form) httpMode() bool {
+	return win(user, "SendMessageW", f.mode, 0x0147, 0, 0) == 1
+}
+func (f *form) updateTransport() {
+	if f.httpMode() {
+		win(user, "EnableWindow", f.pin, 0)
+		win(user, "EnableWindow", f.manage, 0)
+		set(f.hint, "明文仅限合成测试：无加密、无报告链接、不接收远程设置。")
+	} else {
+		win(user, "EnableWindow", f.pin, 1)
+		win(user, "EnableWindow", f.manage, 1)
+		set(f.hint, "填写已核实的 HTTPS 网关叶证书指纹（64 位十六进制）。")
+	}
+}
 func (f *form) run() {
 	port, err := strconv.Atoi(strings.TrimSpace(get(f.port)))
 	if err != nil {
@@ -213,8 +234,16 @@ func (f *form) run() {
 		duration = 0
 	}
 	target := get(f.output)
-	sha, err := generate(get(f.input), target, provision.Parameters{Host: get(f.host), Port: port,
-		Fingerprint: get(f.pin), Duration: duration, Sound: checked(f.sound), Managed: checked(f.manage)})
+	params := provision.Parameters{Host: get(f.host), Port: port, Fingerprint: get(f.pin), Duration: duration,
+		Sound: checked(f.sound), Managed: checked(f.manage), Transport: "https"}
+	if f.httpMode() {
+		if win(user, "MessageBoxW", f.root, text("HTTP 明文通知可以被监听或篡改，只能用于合成测试。确定继续？"),
+			text("确认 HTTP 明文模式"), 0x134) != 6 {
+			return
+		}
+		params.Transport, params.Fingerprint, params.Managed = "http", "", false
+	}
+	sha, err := generate(get(f.input), target, params)
 	if err != nil {
 		win(user, "MessageBoxW", f.root, text(err.Error()), text("未生成客户端"), 0x10)
 		return
@@ -226,6 +255,11 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
 	case 0x0111: // WM_COMMAND
 		switch w & 0xffff {
+		case selectTransport:
+			if (w>>16)&0xffff == 1 {
+				ui.updateTransport()
+			}
+			return 0
 		case selectInput:
 			if path := ui.choose(false); path != "" {
 				set(ui.input, path)
