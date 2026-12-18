@@ -1,5 +1,6 @@
 name: portable-configurator
 on:
+  workflow_call:
   pull_request:
     paths:
       - 'agent-native/**'
