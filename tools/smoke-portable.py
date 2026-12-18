@@ -54,7 +54,7 @@ def smoke(archive):
             with (root / relative).open("rb") as stream:
                 assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, relative
 
-        config = {"host": "127.0.0.1", "port": 0,
+        config = {"host": "127.0.0.1", "port": 0, "adminPort": 0,
                   "adminKey": "fixture-admin-key"}
         (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("DESKPING_") and k not in ("NODE_OPTIONS", "NODE_PATH")}
@@ -77,22 +77,23 @@ def smoke(archive):
             try:
                 for i in range(120):
                     log = (work / "gateway.log").read_text(encoding="utf-8", errors="replace")
-                    match = re.search(r"127\.0\.0\.1:(\d+) \(HTTP/WS", log)
+                    match = re.search(r"API/WS=127\.0\.0\.1:(\d+)，管理界面=127\.0\.0\.1:(\d+)", log)
                     if match or proc.poll() is not None:
                         break
                     time.sleep(0.1)
                 assert match, log
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                base = "http://127.0.0.1:" + match.group(1)
-                with opener.open(base + "/healthz", timeout=5) as res:
+                api_base = "http://127.0.0.1:" + match.group(1)
+                admin_base = "http://127.0.0.1:" + match.group(2)
+                with opener.open(api_base + "/healthz", timeout=5) as res:
                     assert json.load(res)["ok"] is True
-                create = urllib.request.Request(base + "/api/v1/admin/apps",
+                create = urllib.request.Request(admin_base + "/api/v1/admin/apps",
                     data=b'{"action":"create","id":"fixture"}',
                     headers={"Content-Type":"application/json","X-Admin-Key":"fixture-admin-key"})
                 with opener.open(create, timeout=5) as res:
                     key = json.load(res)["key"]
                     assert len(key) == 43
-                push = urllib.request.Request(base + "/api/v1/notify",
+                push = urllib.request.Request(api_base + "/api/v1/notify",
                     data=b'{"items":[{"receiverUid":"fixture","title":"fixture smoke"}]}',
                     headers={"Content-Type":"application/json","X-API-Key":key})
                 with opener.open(push, timeout=5) as res:

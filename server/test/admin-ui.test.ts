@@ -58,7 +58,13 @@ function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingS
     removeItem: () => { if (opts.denyingStorage) throw new Error('Storage disabled'); },
   };
   runInNewContext(ADMIN_JS, {
-    document: { getElementById: element, createElement: () => new MockElement(), hidden: false }, window: { sessionStorage: storage },
+    document: {
+      getElementById: element,
+      createElement: () => new MockElement(),
+      querySelectorAll: () => [],
+      hidden: false,
+    },
+    window: { sessionStorage: storage, location: { hostname: '127.0.0.1' } },
     fetch: opts.scriptedFetch,
     setTimeout: (callback: () => void, period: number) => setTimeout(callback, Math.min(30, period)),
     clearTimeout, AbortController, TypeError, URLSearchParams,
@@ -84,19 +90,29 @@ test('admin auth HTML has semantic fail-closed forms and script initialization h
   assert.match(browser()('loginMsg').textContent, /浏览器不支持/);
 });
 
-test('admin uses one dark console without sidebar and keeps all management sections', () => {
+test('admin uses modern sidebar console and keeps all management sections, API guide, and virtual test inbox', () => {
   assert.match(ADMIN_HTML, /name="color-scheme" content="dark"/);
   assert.match(ADMIN_HTML, /color-scheme:only dark/);
+  assert.match(ADMIN_HTML, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg">/);
+  assert.match(ADMIN_HTML, /<link rel="icon" href="\/favicon\.ico">/);
   assert.equal((ADMIN_HTML.match(/<main\b/g) ?? []).length, 1);
-  assert.doesNotMatch(ADMIN_HTML, /<nav\b|<aside\b|role="tablist"|prefers-color-scheme|今日已送达|今日送达/);
+  assert.equal((ADMIN_HTML.match(/<nav class="sidebar"/g) ?? []).length, 1);
+  for (const view of ['overview', 'history', 'api', 'routing', 'settings', 'logs']) {
+    assert.match(ADMIN_HTML, new RegExp('data-view="' + view + '"'));
+    assert.match(ADMIN_HTML, new RegExp('data-nav="' + view + '"'));
+  }
   assert.match(ADMIN_HTML, /id="appTitle" tabindex="-1" role="group"/);
   assert.match(ADMIN_HTML, /id="dashboardBar" class="topbar" hidden/);
   assert.match(ADMIN_HTML, /id="authLogout"/);
-  assert.match(ADMIN_HTML, /grid-template-columns:minmax[(]0,1000px[)] minmax[(]0,1fr[)]/);
+  assert.match(ADMIN_HTML, /id="portBadges"/);
+  assert.match(ADMIN_HTML, /id="portSummary"/);
+  assert.match(ADMIN_HTML, /id="apiExampleCode"/);
+  assert.match(ADMIN_HTML, /id="testUserForm"/);
+  assert.match(ADMIN_HTML, /id="testUserInput"/);
+  assert.match(ADMIN_HTML, /id="apiProbeForm"/);
+  assert.match(ADMIN_HTML, /id="testInbox"/);
   assert.doesNotMatch(ADMIN_HTML, /id="logout"[^>]+hidden/);
-  assert.match(ADMIN_HTML, /grid-template-rows:auto minmax\(0,1fr\) auto/);
-  assert.match(ADMIN_HTML, /class="workspace"[\s\S]*class="monitor"[\s\S]*class="cards task-pair"[\s\S]*class="cards settings-grid"/);
-  assert.match(ADMIN_HTML, /class="monitor"[\s\S]*id="agentsCard"[\s\S]*id="historyCard"[\s\S]*id="testForm"/);
+  assert.match(ADMIN_HTML, /id="agentsCard"[\s\S]*id="testForm"/);
   assert.match(ADMIN_HTML, /id="historyRefresh"/);
   assert.match(ADMIN_HTML, /id="historyFreshness"/);
   assert.doesNotMatch(ADMIN_HTML, /migrationDetails|migrateForm|policyForm|HTTPS|证书指纹/);
@@ -106,7 +122,7 @@ test('admin uses one dark console without sidebar and keeps all management secti
   assert.match(ADMIN_HTML, /id="routingTrust" readonly/);
   assert.match(ADMIN_HTML, /id="routingForm"[^>]+method="post"/);
   assert.match(ADMIN_HTML, /<dialog id="routingConfirm"[^>]+aria-labelledby="routingConfirmTitle"/);
-  for (const id of ['agents', 'queue', 'history', 'logView', 'audit']) {
+  for (const id of ['agents', 'queue', 'history', 'logView', 'audit', 'testInbox']) {
     assert.match(ADMIN_HTML, new RegExp('id="' + id + '"[^>]*tabindex="0" role="region" aria-labelledby="[^"]+"'));
   }
   for (const id of ['testForm', 'historyForm', 'settingsForm', 'logPauseBtn', 'logout']) {
@@ -194,6 +210,7 @@ test('delivery history uses committed filters, ignores late requests, and retain
     if (route === 'session') return Response.json({ mustChange: false });
     if (route === 'overview') return Response.json({ agents: [], queue: [], audit: [] });
     if (route === 'settings') return Response.json({ logRetentionDays: 30, historyRetentionDays: 90 });
+    if (route === 'test-inbox') return Response.json({ testUser: 'test_user', items: [] });
     if (route === 'logout') return Response.json({ ok: true });
     throw new Error('unexpected route ' + route);
   }) as typeof fetch;
@@ -301,6 +318,7 @@ test('应用接入显示一次密钥，关闭或退出时清除，策略读取�
     if (route === 'session') return Response.json({mustChange:false});
     if (route === 'overview') return Response.json({agents:[],queue:[],audit:[]});
     if (route === 'history') return Response.json({history:[]});
+    if (route === 'test-inbox') return Response.json({testUser:'test_user',items:[]});
     if (route === 'settings') return Response.json({apps:[],heartbeatSec:22,queueTtlDays:8,maxQueuePerUser:60,auditRetentionDays:120});
     if (route === 'apps') {
       created = JSON.parse(String(options.body)).id;
@@ -333,6 +351,7 @@ test('discovery controls display live trust code and preserve unsaved changes', 
       port:8443, trustCode:'DP1.fixture.38443', eligible:0, reports:[]});
     if (route === 'overview') return Response.json({agents:[],queue:[],audit:[]});
     if (route === 'history') return Response.json({history:[]});
+    if (route === 'test-inbox') return Response.json({testUser:'test_user',items:[]});
     return Response.json({mustChange:false,apps:[]});
   }) as typeof fetch;
   const el = browser({stored:'fixture',scriptedFetch:f});
@@ -349,4 +368,89 @@ test('discovery controls display live trust code and preserve unsaved changes', 
   await el('routingRefresh').invoke('click');
   await flush();
   assert.equal(el('discoverPort').value,'40100');
+});
+
+test('dual-port isolation, favicon endpoints, virtual test_user inbox, and api-test probe', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-dual-port-'));
+  const gateway = new Gateway({
+    host: '127.0.0.1', port: 0, adminPort: 0, dataDir: dir,
+    apps: [{ id: 'ci-bot', key: 'ci-secret-key' }], adminKey: 'dual-admin-key',
+    queueTtlDays: 7, maxQueuePerUser: 20, heartbeatSec: 30,
+    logRetentionDays: 30, historyRetentionDays: 90, suppressSuccess: true,
+  });
+  const apiPort = await gateway.start();
+  const adminPort = gateway.adminPort;
+  assert.notEqual(apiPort, adminPort);
+  const apiBase = 'http://127.0.0.1:' + apiPort;
+  const adminBase = 'http://127.0.0.1:' + adminPort;
+  const adminHeaders = { 'x-admin-key': 'dual-admin-key' };
+  try {
+    // Port isolation checks
+    assert.equal((await fetch(apiBase + '/admin')).status, 404);
+    assert.equal((await fetch(apiBase + '/api/v1/admin/overview', { headers: adminHeaders })).status, 404);
+    assert.equal((await fetch(adminBase + '/api/v1/notify', {
+      method: 'POST', headers: { 'x-api-key': 'ci-secret-key', 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ receiverUid: 'test_user', title: 'wrong port' }] }),
+    })).status, 404);
+
+    // Favicon checks on admin port
+    const ico = await fetch(adminBase + '/favicon.ico');
+    assert.equal(ico.status, 200);
+    assert.equal(ico.headers.get('content-type'), 'image/x-icon');
+    const svg = await fetch(adminBase + '/favicon.svg');
+    assert.equal(svg.status, 200);
+    assert.match(svg.headers.get('content-type') || '', /image\/svg\+xml/);
+
+    // Virtual test_user receives notification via standard /api/v1/notify (even with level=success & suppressSuccess=true)
+    const notifyRes = await fetch(apiBase + '/api/v1/notify', {
+      method: 'POST',
+      headers: { 'x-api-key': 'ci-secret-key', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ receiverUid: 'test_user', title: 'API 可达性验证', body: '来自外部系统', level: 'success', url: 'https://ci.example/1' }],
+      }),
+    });
+    assert.equal(notifyRes.status, 200);
+    assert.deepEqual(await notifyRes.json(), { rejected: [] });
+
+    const inboxRes = await (await fetch(adminBase + '/api/v1/admin/test-inbox', { headers: adminHeaders })).json();
+    assert.equal(inboxRes.testUser, 'test_user');
+    assert.equal(inboxRes.items.length, 1);
+    assert.equal(inboxRes.items[0].title, 'API 可达性验证');
+    assert.equal(inboxRes.items[0].app, 'ci-bot');
+
+    // Does not pile up in offline queue
+    const overview = await (await fetch(adminBase + '/api/v1/admin/overview', { headers: adminHeaders })).json();
+    assert.equal(overview.queue.length, 0);
+
+    // Reconfigure virtual test user and probe via /api/v1/admin/api-test
+    const setRes = await fetch(adminBase + '/api/v1/admin/settings', {
+      method: 'POST',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ testUser: 'qa_virtual' }),
+    });
+    assert.equal(setRes.status, 200);
+    assert.equal((await setRes.json()).testUser, 'qa_virtual');
+
+    const probeRes = await fetch(adminBase + '/api/v1/admin/api-test', {
+      method: 'POST',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'ci-secret-key', title: '探针测试' }),
+    });
+    assert.equal(probeRes.status, 200);
+    const probe = await probeRes.json();
+    assert.equal(probe.health.ok, true);
+    assert.equal(probe.notify.ok, true);
+    assert.equal(probe.receiverUid, 'qa_virtual');
+
+    const inbox2 = await (await fetch(adminBase + '/api/v1/admin/test-inbox', { headers: adminHeaders })).json();
+    assert.equal(inbox2.testUser, 'qa_virtual');
+    assert.equal(inbox2.items[0].title, '探针测试');
+
+    await fetch(adminBase + '/api/v1/admin/test-inbox/clear', { method: 'POST', headers: adminHeaders });
+    const cleared = await (await fetch(adminBase + '/api/v1/admin/test-inbox', { headers: adminHeaders })).json();
+    assert.equal(cleared.items.length, 0);
+  } finally {
+    await gateway.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

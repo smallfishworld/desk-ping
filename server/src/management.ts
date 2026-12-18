@@ -6,9 +6,10 @@ const limits = {
   logRetentionDays: [0, 36500], historyRetentionDays: [0, 36500], auditRetentionDays: [1, 36500],
   queueTtlDays: [1, 36500], maxQueuePerUser: [1, 100000], heartbeatSec: [1, 86400],
 } as const;
-type Policy = Record<keyof typeof limits, number> & { suppressSuccess: boolean };
+type Policy = Record<keyof typeof limits, number> & { suppressSuccess: boolean; testUser: string };
 type Sender = { id: string; enabled: boolean; digest: string };
 const digest = (key: string) => createHash('sha256').update(key).digest('hex');
+const DEFAULT_TEST_USER = 'test_user';
 
 export class Management {
   policy: Policy;
@@ -20,35 +21,48 @@ export class Management {
     const initial = cfg.apps.map(a => ({ id:a.id, digest:digest(a.key), enabled:true }));
     this.managed = JSON.parse(store.getSetting('senders.v1') ?? JSON.stringify(initial));
     const saved = store.getSetting('policy.v1');
-    this.policy = saved ? JSON.parse(saved) : {
+    const defaults: Policy = {
       logRetentionDays: cfg.logRetentionDays,
       historyRetentionDays: cfg.historyRetentionDays,
       suppressSuccess: cfg.suppressSuccess,
       queueTtlDays: cfg.queueTtlDays, maxQueuePerUser: cfg.maxQueuePerUser,
       heartbeatSec: cfg.heartbeatSec, auditRetentionDays: 90,
+      testUser: DEFAULT_TEST_USER,
     };
+    this.policy = saved ? { ...defaults, ...JSON.parse(saved) } : defaults;
+    if (typeof this.policy.testUser !== 'string' || !this.policy.testUser.trim()) {
+      this.policy.testUser = DEFAULT_TEST_USER;
+    }
     if (!saved) store.setSetting('policy.v1', JSON.stringify(this.policy));
     this.apply(cfg, true);
   }
 
   private apply(cfg: GatewayConfig, startup: boolean) {
-    const { auditRetentionDays, heartbeatSec, ...live } = this.policy;
+    const { auditRetentionDays, heartbeatSec, testUser: _testUser, ...live } = this.policy;
     Object.assign(cfg, live);
     if (startup) cfg.heartbeatSec = heartbeatSec;
   }
 
   update(input: unknown, cfg: GatewayConfig): boolean {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+    const normalized: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(input)) {
       if (k === 'suppressSuccess') {
         if (typeof v !== 'boolean') return false;
+        normalized[k] = v;
+      } else if (k === 'testUser') {
+        if (typeof v !== 'string') return false;
+        const trimmed = v.trim();
+        if (!trimmed || trimmed.length > 120 || /[\x00-\x1f\x7f]/.test(trimmed)) return false;
+        normalized[k] = trimmed;
       } else {
         if (!Object.hasOwn(limits, k)) return false;
         const [min, max] = limits[k as keyof typeof limits];
         if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) return false;
+        normalized[k] = v;
       }
     }
-    const next = { ...this.policy, ...input };
+    const next = { ...this.policy, ...normalized } as Policy;
     this.store.setSetting('policy.v1', JSON.stringify(next));
     this.policy = next;
     this.apply(cfg, false);

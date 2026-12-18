@@ -139,6 +139,15 @@ type tray struct {
 	exe            string
 	icon           notifyIcon
 	dpi            int32
+	bgBrush        uintptr
+	cardBrush      uintptr
+	bigIcon        uintptr
+	smallIcon      uintptr
+	fontBody       uintptr
+	fontBold       uintptr
+	fontTitle      uintptr
+	fontSmall      uintptr
+	lastBalloon    *notice
 	taskbarRestart uintptr
 }
 
@@ -167,13 +176,10 @@ func utf16(s string) *uint16 {
 	return p
 }
 
-func register(winClass string, inst uintptr, proc uintptr, icon uintptr) error {
+func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
 	c := wndClass{
-		Size: uint32(unsafe.Sizeof(wndClass{})), Proc: proc, Inst: inst, Icon: icon,
-		Cursor: call(user32, "LoadCursorW", 0, 32512), ClassName: utf16(winClass),
-	}
-	if winClass == "DeskPingPanel" {
-		c.Background = 16 // COLOR_BTNFACE + 1
+		Size: uint32(unsafe.Sizeof(wndClass{})), Proc: proc, Inst: inst, Icon: bigIcon, IconSmall: smallIcon,
+		Background: bgBrush, Cursor: call(user32, "LoadCursorW", 0, 32512), ClassName: utf16(winClass),
 	}
 	if call(user32, "RegisterClassExW", ptr(&c)) == 0 {
 		return errors.New("cannot register desktop window class")
@@ -227,7 +233,8 @@ func main() {
 		cfg: cfg, configErr: configErr, prefsPath: cfgPath, source: source, ctx: ctx,
 		history: history, historyPath: historyPath, historyError: historyErr != nil,
 		events: make(chan uiEvent, 512), shown: make(map[string]bool), status: "正在启动",
-		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel, pref: settings{Duration: cfg.Duration, Sound: cfg.Sound}, dpi: 96,
+		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel,
+		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled()}, dpi: 96,
 	}
 	active = ui
 	if err := ui.setup(); err != nil {
@@ -266,6 +273,7 @@ func windowsUsername() string {
 
 func (t *tray) setup() error {
 	call(user32, "SetProcessDPIAware")
+	initVisualStyles()
 	dc := call(user32, "GetDC", 0)
 	if dc != 0 {
 		if dpi := int32(call(gdi, "GetDeviceCaps", dc, 88)); dpi >= 96 && dpi <= 480 {
@@ -274,15 +282,22 @@ func (t *tray) setup() error {
 		call(user32, "ReleaseDC", 0, dc)
 	}
 	inst := call(kernel, "GetModuleHandleW", 0)
-	icon := call(user32, "LoadIconW", 0, 32516)
+	t.bigIcon, t.smallIcon = loadAppIcons(inst, t.dpi)
+	t.fontBody = makeFont(t.dpi, 9, 400)
+	t.fontBold = makeFont(t.dpi, 9, 600)
+	t.fontTitle = makeFont(t.dpi, 11, 700)
+	t.fontSmall = makeFont(t.dpi, 8, 400)
+	t.bgBrush = call(gdi, "CreateSolidBrush", clrBg)
+	t.cardBrush = call(gdi, "CreateSolidBrush", clrCard)
+
 	class := "DeskPingNativeTray"
-	if err := register(class, inst, syscall.NewCallback(windowProc), icon); err != nil {
+	if err := register(class, inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingNativeCard", inst, syscall.NewCallback(windowProc), icon); err != nil {
+	if err := register("DeskPingNativeCard", inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), icon); err != nil {
+	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
 		return err
 	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
@@ -293,11 +308,14 @@ func (t *tray) setup() error {
 	}
 	t.root = root
 	t.taskbarRestart = call(user32, "RegisterWindowMessageW", ptr(utf16("TaskbarCreated")))
-	t.icon = notifyIcon{Size: uint32(unsafe.Sizeof(notifyIcon{})), Window: root, ID: 1, Flags: 7, Callback: wmTray, Icon: icon}
+	t.icon = notifyIcon{Size: uint32(unsafe.Sizeof(notifyIcon{})), Window: root, ID: 1, Flags: 7, Callback: wmTray, Icon: t.smallIcon}
 	t.tipText(t.status)
 	if call(shell, "Shell_NotifyIconW", 0, ptr(&t.icon)) == 0 {
 		return errors.New("cannot register tray icon")
 	}
+	ver := t.icon
+	ver.Version = 4
+	call(shell, "Shell_NotifyIconW", 4, ptr(&ver))
 	call(user32, "SetTimer", root, 1, 100, 0)
 	return nil
 }
@@ -336,10 +354,20 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			t.tick()
 			return 0
 		case wmTray:
-			if l == wmLButtonUp {
+			switch l & 0xffff {
+			case wmLButtonUp, 0x0400: // WM_LBUTTONUP / NIN_SELECT
 				t.showCenter()
-			} else if l == wmRButtonUp {
+			case wmRButtonUp, 0x007B: // WM_RBUTTONUP / WM_CONTEXTMENU
 				t.menu()
+			case 0x0405: // NIN_BALLOONUSERCLICK
+				if t.lastBalloon != nil {
+					b := *t.lastBalloon
+					if b.URL != "" && t.open(b.URL) {
+						t.markRead(b.ID)
+					} else {
+						t.showCenter()
+					}
+				}
 			}
 			return 0
 		case wmClose:
@@ -348,12 +376,20 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 		case wmDestroy:
 			call(user32, "KillTimer", hwnd, 1)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
+			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush} {
+				if obj != 0 {
+					call(gdi, "DeleteObject", obj)
+				}
+			}
 			t.cancel()
 			call(user32, "PostQuitMessage", 0)
 			return 0
 		}
 		if msg != 0 && msg == t.taskbarRestart {
 			call(shell, "Shell_NotifyIconW", 0, ptr(&t.icon))
+			ver := t.icon
+			ver.Version = 4
+			call(shell, "Shell_NotifyIconW", 4, ptr(&ver))
 			return 0
 		}
 	} else if hwnd != 0 && (hwnd == t.center.hwnd || hwnd == t.options.hwnd) {
@@ -442,11 +478,70 @@ func (t *tray) enqueue(n notice) {
 	t.displayPending()
 }
 
+func (t *tray) recordDisplayed(n notice) {
+	t.shown[n.ID] = true
+	t.order = append(t.order, n.ID)
+	if len(t.order) > 500 {
+		delete(t.shown, t.order[0])
+		t.order = t.order[1:]
+	}
+	t.history.add(n)
+	t.historyChanged()
+	if n.Displayed != nil {
+		n.Displayed()
+	}
+}
+
+func (t *tray) showSystemToast(n notice) bool {
+	nid := t.icon
+	nid.Flags = 0x17 // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
+	title := strings.TrimSpace(n.Title)
+	if title == "" {
+		title = "DeskPing 通知"
+	}
+	copyUTF16(nid.Title[:], title)
+	body := strings.TrimSpace(n.Body)
+	if body == "" {
+		if n.App != "" {
+			body = "来源：" + n.App
+		} else {
+			body = "点击查看详情"
+		}
+	}
+	if n.URL != "" {
+		body += "\n点击查看报告详情"
+	}
+	copyUTF16(nid.Info[:], body)
+	switch n.Level {
+	case "error":
+		nid.InfoFlags = 0x03 // NIIF_ERROR
+	case "warning":
+		nid.InfoFlags = 0x02 // NIIF_WARNING
+	default:
+		nid.InfoFlags = 0x24 // NIIF_USER | NIIF_LARGE_ICON
+		nid.BalloonIcon = t.bigIcon
+	}
+	if !t.pref.Sound {
+		nid.InfoFlags |= 0x10 // NIIF_NOSOUND
+	}
+	if call(shell, "Shell_NotifyIconW", 1, ptr(&nid)) == 0 {
+		return false
+	}
+	copied := n
+	t.lastBalloon = &copied
+	return true
+}
+
 func (t *tray) displayPending() {
 	for len(t.cards) < 3 && len(t.queue) > 0 {
 		n := t.queue[0]
 		if n.expired() {
 			t.queue = t.queue[1:]
+			continue
+		}
+		if t.pref.SystemNotify && t.showSystemToast(n) {
+			t.queue = t.queue[1:]
+			t.recordDisplayed(n)
 			continue
 		}
 		width, height := t.size(n)
@@ -468,20 +563,10 @@ func (t *tray) displayPending() {
 			t.queue = append([]notice{n}, t.queue...)
 			return
 		}
-		t.shown[n.ID] = true
-		t.order = append(t.order, n.ID)
-		if len(t.order) > 500 {
-			delete(t.shown, t.order[0])
-			t.order = t.order[1:]
-		}
-		t.history.add(n)
-		t.historyChanged()
 		if t.pref.Sound {
 			call(user32, "MessageBeep", 0x40)
 		}
-		if n.Displayed != nil {
-			n.Displayed()
-		}
+		t.recordDisplayed(n)
 	}
 }
 
@@ -577,28 +662,31 @@ func (t *tray) paint(c *card) {
 	defer call(user32, "EndPaint", c.wnd, ptr(&paint))
 	w, h := t.size(c.n)
 	p := t.px
-	tone := rgb(45, 106, 192)
+	tone := clrAccent
 	switch c.n.Level {
 	case "error":
-		tone = rgb(184, 49, 49)
+		tone = clrDanger
 	case "warning":
-		tone = rgb(159, 99, 13)
+		tone = clrWarning
 	case "success":
-		tone = rgb(30, 132, 75)
+		tone = clrSuccess
 	}
-	fill(dc, rect{0, 0, w, h}, rgb(255, 255, 255))
+	drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
 	fill(dc, rect{0, 0, p(5), h}, tone)
 	call(gdi, "SetBkMode", dc, 1)
-	call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 17))
 	const single = 0x20 | 0x800 | 0x8000
-	draw(dc, c.n.Title, rect{p(17), p(10), w - p(42), p(31)}, rgb(32, 36, 46), single)
-	draw(dc, "×", rect{w - p(30), p(8), w - p(8), p(29)}, rgb(70, 76, 89), single)
+	call(gdi, "SelectObject", dc, t.fontBold)
+	draw(dc, c.n.Title, rect{p(17), p(11), w - p(42), p(33)}, clrText, single)
+	call(gdi, "SelectObject", dc, t.fontSmall)
+	draw(dc, "×", rect{w - p(30), p(9), w - p(8), p(30)}, clrMuted, single)
 	if c.n.Body != "" {
-		draw(dc, c.n.Body, rect{p(17), p(37), w - p(16), h - p(30)}, rgb(55, 64, 78), 0x10|0x800|0x40000)
+		call(gdi, "SelectObject", dc, t.fontBody)
+		draw(dc, c.n.Body, rect{p(17), p(39), w - p(16), h - p(31)}, clrMuted, 0x10|0x800|0x40000)
 	}
-	draw(dc, c.n.App+" · "+c.n.Received.Format("15:04"), rect{p(17), h - p(23), w - p(114), h - p(5)}, rgb(93, 99, 112), single)
+	call(gdi, "SelectObject", dc, t.fontSmall)
+	draw(dc, c.n.App+" · "+c.n.Received.Format("15:04"), rect{p(17), h - p(24), w - p(114), h - p(6)}, clrMuted, single)
 	if c.n.URL != "" {
-		draw(dc, "打开报告 →", rect{w - p(107), h - p(23), w - p(9), h - p(5)}, tone, single|2)
+		draw(dc, "打开报告 →", rect{w - p(107), h - p(24), w - p(10), h - p(6)}, tone, single|2)
 	}
 	if !c.n.sticky() {
 		remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))

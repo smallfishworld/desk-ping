@@ -5,10 +5,12 @@ async function main(): Promise<void> {
   const cfg = loadConfig();
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
+  const adminPort = gateway.adminPort;
   const host = cfg.host;
-  const addresses = managementHosts(host);
-  const managementUrls = addresses.map(h => `http://${h}:${port}/admin`).join('、');
-  gateway.logger.info(`网关启动 ${host}:${port} (HTTP/WS)，管理界面 ${managementUrls}`);
+  const adminHost = cfg.adminHost ?? host;
+  const addresses = managementHosts(adminHost);
+  const managementUrls = addresses.map(h => `http://${h}:${adminPort}/admin`).join('、');
+  gateway.logger.info(`网关启动 API/WS=${host}:${port}，管理界面=${adminHost}:${adminPort} (${managementUrls})`);
   gateway.logger.warn(host === '127.0.0.1'
     ? 'HTTP/WS 未加密，当前仅本机监听。'
     : 'HTTP/WS 未加密，只接受本机或可信私网 IPv4 直连。请限制防火墙范围，不要对公网或不可信网络开放。');

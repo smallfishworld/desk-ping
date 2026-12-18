@@ -20,6 +20,7 @@ var (
 	kernel = windows.NewLazySystemDLL("kernel32.dll")
 	gdi    = windows.NewLazySystemDLL("gdi32.dll")
 	dialog = windows.NewLazySystemDLL("comdlg32.dll")
+	comctl = windows.NewLazySystemDLL("comctl32.dll")
 )
 
 func win(dll *windows.LazyDLL, name string, values ...any) uintptr {
@@ -78,12 +79,17 @@ type openFilename struct {
 	ReservedWord, FlagsEx              uint32
 }
 type form struct {
-	root, instance                                        uintptr
+	root, instance, font, bgBrush                         uintptr
 	input, output, host, port, trustCode, duration, sound uintptr
 	dpi                                                   int
 	localList, localApply, localHint                      uintptr
 	localSnapshot                                         localSnapshot
 	localChoices                                          []endpointChoice
+}
+
+type initComCtl struct {
+	Size uint32
+	ICC  uint32
 }
 
 var ui form
@@ -102,6 +108,8 @@ const (
 func showGUI() {
 	runtime.LockOSThread()
 	win(user, "SetProcessDPIAware")
+	ic := initComCtl{Size: 8, ICC: 0x40FF}
+	win(comctl, "InitCommonControlsEx", p(&ic))
 	ui.dpi = 96
 	if dc := win(user, "GetDC", 0); dc != 0 {
 		if dpi := int(win(gdi, "GetDeviceCaps", dc, 88)); dpi >= 96 && dpi <= 480 {
@@ -110,9 +118,21 @@ func showGUI() {
 		win(user, "ReleaseDC", 0, dc)
 	}
 	ui.instance = win(kernel, "GetModuleHandleW", 0)
+	bigIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(32), ui.px(32), 0)
+	smallIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(16), ui.px(16), 0)
+	if bigIcon == 0 {
+		bigIcon = win(user, "LoadIconW", 0, 32516)
+		smallIcon = bigIcon
+	}
+	h := -(9*ui.dpi + 36) / 72
+	ui.font = win(gdi, "CreateFontW", h, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, text("Microsoft YaHei UI"))
+	if ui.font == 0 {
+		ui.font = win(gdi, "GetStockObject", 17)
+	}
+	ui.bgBrush = win(gdi, "CreateSolidBrush", uintptr(246|248<<8|252<<16))
 	const className = "DeskPingOfflineConfigurator"
 	c := wndClass{Size: uint32(unsafe.Sizeof(wndClass{})), Proc: windows.NewCallback(wndProc), Instance: ui.instance,
-		Icon: win(user, "LoadIconW", 0, 32516), Cursor: win(user, "LoadCursorW", 0, 32512), Bg: 6, ClassName: utf16Ptr(className)}
+		Icon: bigIcon, SmallIcon: smallIcon, Cursor: win(user, "LoadCursorW", 0, 32512), Bg: ui.bgBrush, ClassName: utf16Ptr(className)}
 	if win(user, "RegisterClassExW", p(&c)) == 0 {
 		return
 	}
@@ -121,6 +141,8 @@ func showGUI() {
 	if ui.root == 0 {
 		return
 	}
+	win(user, "SendMessageW", ui.root, 0x0080, 1, bigIcon)
+	win(user, "SendMessageW", ui.root, 0x0080, 0, smallIcon)
 	ui.makeControls()
 	win(user, "ShowWindow", ui.root, 1)
 	win(user, "UpdateWindow", ui.root)
@@ -137,7 +159,7 @@ func (f *form) px(v int) int { return v * f.dpi / 96 }
 func (f *form) control(class, value string, x, y, w, h int, style, id uintptr) uintptr {
 	c := win(user, "CreateWindowExW", 0, text(class), text(value), style|0x50000000, f.px(x), f.px(y), f.px(w), f.px(h),
 		f.root, id, f.instance, 0)
-	win(user, "SendMessageW", c, 0x0030, win(gdi, "GetStockObject", 17), 1)
+	win(user, "SendMessageW", c, 0x0030, f.font, 1)
 	return c
 }
 func (f *form) label(value string, x, y, w, h int) {
@@ -365,7 +387,16 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 			ui.run()
 			return 0
 		}
+	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
+		win(gdi, "SetBkMode", w, 1)
+		win(gdi, "SetTextColor", w, uintptr(30|41<<8|59<<16))
+		return ui.bgBrush
 	case 0x0002: // WM_DESTROY
+		for _, obj := range []uintptr{ui.font, ui.bgBrush} {
+			if obj != 0 {
+				win(gdi, "DeleteObject", obj)
+			}
+		}
 		win(user, "PostQuitMessage", 0)
 		return 0
 	}

@@ -23,16 +23,22 @@ var bundleDefaults string
 var offlineSlot = provision.DefaultSlot
 
 type config struct {
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Duration  int    `json:"durationSec"`
-	Sound     bool   `json:"sound"`
-	TrustCode string `json:"-"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Duration     int    `json:"durationSec"`
+	Sound        bool   `json:"sound"`
+	SystemNotify *bool  `json:"systemNotify,omitempty"`
+	TrustCode    string `json:"-"`
+}
+
+func (c config) systemNotifyEnabled() bool {
+	return c.SystemNotify == nil || *c.SystemNotify
 }
 
 type settings struct {
-	Duration int
-	Sound    bool
+	Duration     int
+	Sound        bool
+	SystemNotify bool
 }
 
 func (c config) valid() bool {
@@ -109,7 +115,7 @@ func loadConfigFile(path string) (config, error) {
 			return base, errors.New("检测到旧版 TLS 或远程设置；没有自动改用明文。请按部署说明更新 config.json，或用新版同批工具重新生成 EXE")
 		case "allowhttplan":
 			return base, errors.New("检测到旧版 allowHttpLan；请从 config.json 删除该字段。客户端只连接本机或可信的 IPv4 私网")
-		case "host", "port", "durationsec", "sound":
+		case "host", "port", "durationsec", "sound", "systemnotify":
 			if bytes.Equal(value, []byte("null")) || seen[key] {
 				return base, errors.New("配置字段不能重复或为 null")
 			}

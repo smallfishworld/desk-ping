@@ -11,9 +11,10 @@ import { managementHosts } from '../src/config';
  * 端到端实机模拟：以独立进程启动真实网关，走完整链路
  * 首次启动生成初始密码 -> 登录改密 -> agent 注册 -> hub 推送 -> 弹窗确认 -> 历史/日志核查
  */
-test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史日志', async () => {
+test('E2E 默认全内网：独立进程、双端口隔离、网页登录、发送、WS 及历史日志', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-e2e-'));
   const port = 18500 + Math.floor(Math.random() * 400);
+  const adminPort = port + 500;
   const serverEntry = path.join(__dirname, '..', 'src', 'index.js');
   const config = path.join(dir, 'config.json');
   fs.writeFileSync(config, JSON.stringify({}));
@@ -21,6 +22,7 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     env: {
       ...process.env,
       DESKPING_PORT: String(port),
+      DESKPING_ADMIN_PORT: String(adminPort),
       DESKPING_HOST: '',
       DESKPING_DATA_DIR: dir,
       DESKPING_CONFIG: config,
@@ -29,34 +31,38 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
   });
   const ip = managementHosts('0.0.0.0')[1] ?? '127.0.0.1';
   const base = `http://${ip}:${port}`;
+  const adminBase = `http://${ip}:${adminPort}`;
   try {
     // 等待启动
     let up = false;
     for (let i = 0; i < 50 && !up; i++) {
       try {
-        const r = await fetch(`${base}/healthz`);
-        up = r.ok;
+        const [rApi, rAdmin] = await Promise.all([fetch(`${base}/healthz`), fetch(`${adminBase}/healthz`)]);
+        up = rApi.ok && rAdmin.ok;
       } catch {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
     assert.ok(up, '网关进程应通过默认地址访问');
     assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${adminPort}/admin`)).status, 200);
+    assert.equal((await fetch(`${base}/admin`)).status, 404, 'API 端口不暴露管理界面');
+    assert.equal((await fetch(`${adminBase}/favicon.ico`)).status, 200);
 
     // 初始密码 txt
     const txtPath = path.join(dir, '管理员初始密码.txt');
     assert.ok(fs.existsSync(txtPath));
     const password = fs.readFileSync(txtPath, 'utf8').match(/初始密码：(\S+)/)![1];
 
-    // 登录 + 强制改密
-    const login = await fetch(`${base}/api/v1/admin/login`, {
+    // 登录 + 强制改密（走管理端口）
+    const login = await fetch(`${adminBase}/api/v1/admin/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: base },
+      headers: { 'content-type': 'application/json', origin: adminBase },
       body: JSON.stringify({ password }),
     });
     const { token, mustChange } = await login.json();
     assert.equal(mustChange, true);
-    const change = await fetch(`${base}/api/v1/admin/change-password`, {
+    const change = await fetch(`${adminBase}/api/v1/admin/change-password`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ newPassword: 'e2e-admin-password' }),
@@ -64,11 +70,16 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     assert.equal(change.status, 200);
     assert.ok(!fs.existsSync(txtPath), '改密后 txt 删除');
 
-    const { key } = await (await fetch(base + '/api/v1/admin/apps', {
+    const { key } = await (await fetch(adminBase + '/api/v1/admin/apps', {
       method: 'POST', headers: { authorization: 'Bearer ' + token },
       body: JSON.stringify({ action: 'create', id: 'test' }),
     })).json();
     assert.ok(key);
+    assert.equal((await fetch(adminBase + '/api/v1/notify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key },
+      body: JSON.stringify({ items: [{ receiverUid: 'test_user', title: 'wrong port' }] }),
+    })).status, 404, '管理端口不接受 API 推送');
     // agent 注册
     const ws = new WebSocket(`ws://${ip}:${port}/ws`);
     const received: any[] = [];
@@ -106,8 +117,21 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     assert.equal(notifies[0].title, '评审发现问题');
     assert.equal(notifies[0].url, 'http://hub/r/9');
 
+    // 虚拟测试用户投递与收件箱验证
+    const vPush = await fetch(`${base}/api/v1/notify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key },
+      body: JSON.stringify({ items: [{ receiverUid: 'test_user', title: 'E2E 虚拟用户测试', level: 'success' }] }),
+    });
+    assert.equal(vPush.status, 200);
+    const vInbox = await (await fetch(`${adminBase}/api/v1/admin/test-inbox`, {
+      headers: { authorization: `Bearer ${token}` },
+    })).json();
+    assert.equal(vInbox.items.length, 1);
+    assert.equal(vInbox.items[0].title, 'E2E 虚拟用户测试');
+
     // 历史核查
-    const hist = await fetch(`${base}/api/v1/admin/history?receiver=e2euser`, {
+    const hist = await fetch(`${adminBase}/api/v1/admin/history?receiver=e2euser`, {
       headers: { authorization: `Bearer ${token}` },
     });
     const { history } = await hist.json();
@@ -118,7 +142,7 @@ test('E2E 默认全内网：独立进程、网页登录、发送、WS 及历史�
     // SSE 实时日志
     const sseText = await new Promise<string>((resolve, reject) => {
       const ctrl = new AbortController();
-      fetch(`${base}/api/v1/admin/logs/stream?token=${token}`, { signal: ctrl.signal })
+      fetch(`${adminBase}/api/v1/admin/logs/stream?token=${token}`, { signal: ctrl.signal })
         .then(async (res) => {
           const reader = res.body!.getReader();
           let text = '';

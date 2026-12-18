@@ -11,6 +11,8 @@ export interface AppConfig {
 export interface GatewayConfig {
   host: string;
   port: number;
+  adminHost?: string;
+  adminPort?: number;
   dataDir: string;
   apps: AppConfig[];
   adminKey: string;
@@ -26,6 +28,7 @@ export interface GatewayConfig {
 const DEFAULTS: GatewayConfig = {
   host: '0.0.0.0',
   port: 8443,
+  adminPort: 8444,
   dataDir: './data',
   apps: [],
   adminKey: '',
@@ -49,16 +52,27 @@ export function loadConfig(configPath?: string): GatewayConfig {
   const cfg: GatewayConfig = { ...DEFAULTS, ...fromFile };
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
   if (process.env.DESKPING_HOST) cfg.host = process.env.DESKPING_HOST;
+  if (process.env.DESKPING_ADMIN_PORT) cfg.adminPort = Number(process.env.DESKPING_ADMIN_PORT);
+  if (process.env.DESKPING_ADMIN_HOST) cfg.adminHost = process.env.DESKPING_ADMIN_HOST;
   if (process.env.DESKPING_DATA_DIR) cfg.dataDir = process.env.DESKPING_DATA_DIR;
   if (typeof cfg.dataDir !== 'string' || !cfg.dataDir.trim()) throw new Error('dataDir 必须是非空路径');
   if (typeof cfg.host !== 'string' || !cfg.host.trim() || typeof cfg.adminKey !== 'string')
     throw new Error('请检查 host、adminKey');
-  if (!Number.isInteger(cfg.port) || cfg.port < (process.env.DESKPING_TEST_EPHEMERAL === '1' ? 0 : 1) || cfg.port > 65535)
+  const minPort = process.env.DESKPING_TEST_EPHEMERAL === '1' ? 0 : 1;
+  if (!Number.isInteger(cfg.port) || cfg.port < minPort || cfg.port > 65535)
     throw new Error('端口必须为 1–65535');
+  if (cfg.adminPort !== undefined) {
+    if (!Number.isInteger(cfg.adminPort) || cfg.adminPort < minPort || cfg.adminPort > 65535)
+      throw new Error('管理界面端口 adminPort 必须为 1–65535');
+    if (cfg.adminPort > 0 && cfg.port > 0 && cfg.adminPort === cfg.port)
+      throw new Error('管理界面端口 adminPort 不能与 API 端口 port 相同');
+  }
+  if (cfg.adminHost !== undefined && (typeof cfg.adminHost !== 'string' || !cfg.adminHost.trim()))
+    throw new Error('adminHost 必须是有效的本机或私网 IPv4 地址');
   validateLanBinding(cfg);
   for (const key of Object.keys(fromFile)) {
-    if (!['host','port','dataDir','adminKey','routing'].includes(key))
-      throw new Error('未知配置字段 ' + key + '；可用字段：' + 'host、port、dataDir、adminKey、routing。应用与业务策略请在管理后台配置');
+    if (!['host','port','adminHost','adminPort','dataDir','adminKey','routing'].includes(key))
+      throw new Error('未知配置字段 ' + key + '；可用字段：' + 'host、port、adminHost、adminPort、dataDir、adminKey、routing。应用与业务策略请在管理后台配置');
   }
   if (cfg.routing === undefined && !isLoopback(cfg.host)) cfg.routing = { discoveryPort: 38443 };
   validateRoutingBinding(cfg);
@@ -83,9 +97,11 @@ export function validateLanBinding(cfg: GatewayConfig): void {
     if (Object.hasOwn(obsolete, lower))
       throw new Error(`配置项 ${obsolete[lower]} 已移除，请删除并参照 config.example.json；不会自动迁移旧配置。`);
   }
-  if (cfg.host === '0.0.0.0' || cfg.host === '127.0.0.1') return;
-  if (!isRoutingIPv4(cfg.host) || !routingInterface(cfg.host))
+  if (cfg.host !== '0.0.0.0' && cfg.host !== '127.0.0.1' && (!isRoutingIPv4(cfg.host) || !routingInterface(cfg.host)))
     throw new Error('host 只允许 0.0.0.0、127.0.0.1 或分配给本机的 RFC1918 私网 IPv4 地址');
+  if (cfg.adminHost !== undefined && cfg.adminHost !== '0.0.0.0' && cfg.adminHost !== '127.0.0.1' &&
+      (!isRoutingIPv4(cfg.adminHost) || !routingInterface(cfg.adminHost)))
+    throw new Error('adminHost 只允许 0.0.0.0、127.0.0.1 或分配给本机的 RFC1918 私网 IPv4 地址');
 }
 
 export function isRoutingIPv4(address: unknown): address is string {

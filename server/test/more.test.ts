@@ -520,10 +520,14 @@ test('登录并发受限，改密时注销的令牌无法提交新密码', async
 
 test('启动文件仅允许网络和存储参数，拒绝动态端口与拼写错误', () => {
   const file = path.join(tmpDir(), 'config.json');
-  for (const input of [{ port:0 }, { heartbeatSecs:15 }, { apps:[] }, { queueTtlDays:7 }, { dataDir:'' }]) {
+  for (const input of [{ port:0 }, { adminPort:0 }, { port:8443, adminPort:8443 }, { heartbeatSecs:15 }, { apps:[] }, { queueTtlDays:7 }, { dataDir:'' }]) {
     fs.writeFileSync(file, JSON.stringify(input));
     assert.throws(() => loadConfig(file));
   }
+  fs.writeFileSync(file, JSON.stringify({ port: 8443 }));
+  assert.equal(loadConfig(file).adminPort, 8444);
+  fs.writeFileSync(file, JSON.stringify({ port: 9000, adminPort: 9001 }));
+  assert.equal(loadConfig(file).adminPort, 9001);
 });
 
 test('新部署后台管理密钥和策略：重置、停用、重启及原子校验', async t => {

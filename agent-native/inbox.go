@@ -80,7 +80,7 @@ func savePreferences(path string, cfg config) error {
 	if !cfg.valid() {
 		return errors.New("配置无效")
 	}
-	prefs := map[string]any{"durationSec": cfg.Duration, "sound": cfg.Sound}
+	prefs := map[string]any{"durationSec": cfg.Duration, "sound": cfg.Sound, "systemNotify": cfg.systemNotifyEnabled()}
 	if cfg.Host != "" {
 		prefs["host"], prefs["port"] = cfg.Host, cfg.Port
 	}

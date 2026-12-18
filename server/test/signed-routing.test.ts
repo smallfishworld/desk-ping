@@ -87,7 +87,7 @@ function automaticCfg(dir: string, discoveryPort: number): GatewayConfig {
   const loaded = loadConfig(file);
   assert.equal(loaded.host, '0.0.0.0');
   assert.equal(loaded.routing?.advertiseHost, undefined);
-  return { ...loaded, port: 0 };
+  return { ...loaded, port: 0, adminPort: undefined };
 }
 
 test('routing settings default to automatic discovery and reject invalid explicit IPv4 or discovery ports', t => {

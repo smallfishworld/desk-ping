@@ -2,6 +2,7 @@ export const ADMIN_JS = String.raw`
 (() => {
   'use strict';
   const byId = id => document.getElementById(id);
+  const queryAll = selector => (typeof document.querySelectorAll === 'function' ? [...document.querySelectorAll(selector)] : []);
   const REQUEST_TIMEOUT = 12000;
   const STORE_KEY = 'deskpingToken';
   let token = '';
@@ -17,9 +18,16 @@ export const ADMIN_JS = String.raw`
   let historyUpdated = '';
   let routingVersion = 0;
   let routingRenderKey = '';
+  let currentApiPort = 8443;
+  let currentAdminPort = 8444;
+  let currentTestUser = 'test_user';
+  let activeLang = 'curl';
+  let activeView = 'overview';
+  let inboxRenderKey = '';
 
   function status(id, text, tone = 'info') {
     const el = byId(id);
+    if (!el) return;
     el.className = 'msg' + (id === 'overviewMsg' ? ' console-status' : '') + ' ' + tone;
     el.textContent = text;
   }
@@ -34,6 +42,11 @@ export const ADMIN_JS = String.raw`
       if (value) window.sessionStorage.setItem(STORE_KEY, value);
       else window.sessionStorage.removeItem(STORE_KEY);
     } catch (_) { /* This browser permits an in-memory session only. */ }
+  }
+
+  function currentHost() {
+    try { return (window.location && window.location.hostname) || '127.0.0.1'; }
+    catch (_) { return '127.0.0.1'; }
   }
 
   async function api(path, options = {}) {
@@ -78,6 +91,28 @@ export const ADMIN_JS = String.raw`
     }
   }
 
+  function switchView(name) {
+    activeView = name;
+    for (const btn of queryAll('[data-nav]')) {
+      if (btn.dataset.nav === name) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    }
+    for (const view of queryAll('.view[data-view]')) {
+      view.hidden = view.dataset.view !== name;
+    }
+    if (appActive && name === 'routing') {
+      const details = byId('routingDetails');
+      if (details) details.open = true;
+      loadRouting();
+    }
+    if (appActive && name === 'api') {
+      loadTestInbox();
+    }
+    if (appActive && name === 'history') {
+      history();
+    }
+  }
+
   function show(view) {
     byId('entry').hidden = view === 'app';
     byId('login').hidden = view !== 'login';
@@ -92,7 +127,10 @@ export const ADMIN_JS = String.raw`
       byId('changeFields').disabled = false;
       byId('newPw').focus();
     }
-    if (view === 'app') byId('appTitle').focus();
+    if (view === 'app') {
+      switchView('overview');
+      byId('appTitle').focus();
+    }
   }
 
   function stopDashboard() {
@@ -105,6 +143,7 @@ export const ADMIN_JS = String.raw`
     logsPaused = false;
     routingVersion++;
     routingRenderKey = '';
+    inboxRenderKey = '';
     byId('routingTrust').value = '';
     byId('discoveryForm').hidden = true;
     byId('discoverMsg').textContent = '';
@@ -131,8 +170,11 @@ export const ADMIN_JS = String.raw`
     byId('historyFreshness').textContent = '尚未更新';
     byId('logPauseBtn').textContent = '暂停滚动';
     byId('logView').textContent = '';
-    for (const id of ['overviewMsg','historyMsg','testMsg','setMsg','agents','queue','history','audit']) {
-      byId(id).textContent = '';
+    const probeKey = byId('probeApiKey');
+    if (probeKey) probeKey.value = '';
+    for (const id of ['overviewMsg','historyMsg','testMsg','setMsg','agents','queue','history','audit','testInbox','probeMsg','testUserMsg','apiCopyMsg']) {
+      const el = byId(id);
+      if (el) el.textContent = '';
     }
   }
 
@@ -239,7 +281,7 @@ export const ADMIN_JS = String.raw`
   }
 
   function viewAnchor(root, scrollTop) {
-    if (scrollTop < 1) return null;
+    if (scrollTop < 1 || typeof root.getBoundingClientRect !== 'function') return null;
     const edge = root.getBoundingClientRect().top + (root.querySelector('thead')?.offsetHeight || 0);
     for (const row of root.querySelectorAll('tbody tr[data-history-id]')) {
       const rect = row.getBoundingClientRect();
@@ -250,6 +292,7 @@ export const ADMIN_JS = String.raw`
 
   function table(id, columns, rows, empty, keys) {
     const root = byId(id);
+    if (!root) return;
     const { scrollTop, scrollLeft } = root;
     const anchor = keys && viewAnchor(root, scrollTop);
     if (!rows.length) {
@@ -280,7 +323,7 @@ export const ADMIN_JS = String.raw`
         const cell = document.createElement('td');
         if (value && typeof value === 'object' && typeof value.label === 'string') {
           const badge = document.createElement('span');
-          badge.className = 'table-badge ' + (['good','waiting','quiet'].includes(value.tone) ? value.tone : 'quiet');
+          badge.className = 'table-badge ' + (['good','waiting','warn','err','quiet'].includes(value.tone) ? value.tone : 'quiet');
           badge.textContent = value.label;
           cell.appendChild(badge);
         } else {
@@ -407,22 +450,167 @@ export const ADMIN_JS = String.raw`
 
   function renderSenders(apps) {
     const root = byId('senders');
-    root.textContent = apps.length ? '' : '暂无应用，添加后可接收外部推送。';
+    root.textContent = '';
+    if (!apps.length) {
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = '暂无应用，创建后可获得调用 API 的 X-API-Key。';
+      root.appendChild(p);
+      return;
+    }
     for (const app of apps) {
       const row = document.createElement('div');
-      row.className = 'row';
-      const label = document.createElement('strong');
-      label.textContent = app.id + (app.enabled ? ' · 已启用' : ' · 已停用');
-      row.appendChild(label);
+      row.className = 'sender-row';
+      const left = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = app.id + ' ';
+      const badge = document.createElement('span');
+      badge.className = 'table-badge ' + (app.enabled ? 'good' : 'quiet');
+      badge.textContent = app.enabled ? '已启用' : '已停用';
+      left.appendChild(title);
+      left.appendChild(badge);
+      row.appendChild(left);
+      const actions = document.createElement('div');
+      actions.className = 'sender-actions';
       for (const [action, name] of [['rotate','重置密钥'],app.enabled ? ['disable','停用'] : ['enable','启用']]) {
         const button = document.createElement('button');
         button.className = 'secondary';
         button.type = 'button';
         button.textContent = name;
         button.addEventListener('click', () => changeSender(app.id, action));
-        row.appendChild(button);
+        actions.appendChild(button);
       }
+      row.appendChild(actions);
       root.appendChild(row);
+    }
+  }
+
+  function renderApiExamples() {
+    const host = currentHost();
+    const port = currentApiPort || 8443;
+    const base = 'http://' + host + ':' + port;
+    const notifyUrl = base + '/api/v1/notify';
+    const healthUrl = base + '/healthz';
+    const wsUrl = 'ws://' + host + ':' + port + '/ws';
+    const receiver = currentTestUser || 'test_user';
+    if (byId('apiNotifyUrl')) byId('apiNotifyUrl').textContent = notifyUrl;
+    if (byId('apiHealthUrl')) byId('apiHealthUrl').textContent = healthUrl;
+    if (byId('apiWsUrl')) byId('apiWsUrl').textContent = wsUrl;
+    const codeEl = byId('apiExampleCode');
+    if (!codeEl) return;
+    for (const btn of queryAll('.code-tab[data-lang]')) {
+      btn.setAttribute('aria-pressed', btn.dataset.lang === activeLang ? 'true' : 'false');
+    }
+    const payload = JSON.stringify({
+      items: [{
+        receiverUid: receiver,
+        title: 'API 连通性测试',
+        body: '来自业务系统的测试消息',
+        url: 'http://example.internal/report/1',
+        level: 'info',
+        priority: 'normal'
+      }]
+    }, null, 2);
+    const snippets = {
+      curl:
+        'curl -X POST "' + notifyUrl + '" \\\n' +
+        '  -H "Content-Type: application/json" \\\n' +
+        '  -H "X-API-Key: <你的应用密钥>" \\\n' +
+        "  -d '" + payload + "'",
+      powershell:
+        '$headers = @{ "X-API-Key" = "<你的应用密钥>" }\n' +
+        '$body = @{\n' +
+        '  items = @(@{\n' +
+        '    receiverUid = "' + receiver + '"\n' +
+        '    title = "API 连通性测试"\n' +
+        '    body = "来自 PowerShell 的测试消息"\n' +
+        '    level = "info"\n' +
+        '  })\n' +
+        '} | ConvertTo-Json -Depth 4\n' +
+        'Invoke-RestMethod -Uri "' + notifyUrl + '" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body',
+      python:
+        'import urllib.request, json\n\n' +
+        'req = urllib.request.Request(\n' +
+        '    "' + notifyUrl + '",\n' +
+        '    data=json.dumps(' + payload + ').encode("utf-8"),\n' +
+        '    headers={"Content-Type": "application/json", "X-API-Key": "<你的应用密钥>"},\n' +
+        '    method="POST",\n' +
+        ')\n' +
+        'with urllib.request.urlopen(req, timeout=5) as resp:\n' +
+        '    print(resp.status, resp.read().decode("utf-8"))',
+      node:
+        'const res = await fetch("' + notifyUrl + '", {\n' +
+        '  method: "POST",\n' +
+        '  headers: { "Content-Type": "application/json", "X-API-Key": "<你的应用密钥>" },\n' +
+        '  body: JSON.stringify(' + payload + '),\n' +
+        '});\n' +
+        'console.log(res.status, await res.json());'
+    };
+    codeEl.textContent = snippets[activeLang] || snippets.curl;
+  }
+
+  function safeReportLink(raw) {
+    if (typeof raw !== 'string' || !raw) return '';
+    try {
+      const parsed = new URL(raw);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.toString() : '';
+    } catch (_) { return ''; }
+  }
+
+  async function loadTestInbox() {
+    if (!appActive) return;
+    const box = byId('testInbox');
+    if (!box) return;
+    try {
+      const data = await api('test-inbox');
+      if (!appActive) return;
+      const items = Array.isArray(data.items) ? data.items : [];
+      const key = JSON.stringify(items);
+      if (key === inboxRenderKey) return;
+      inboxRenderKey = key;
+      box.textContent = '';
+      if (!items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'empty';
+        empty.textContent = '虚拟测试用户（' + (data.testUser || currentTestUser) + '）暂未收到通知。使用右侧/左侧接口向该用户推送即可在此实时查看。';
+        box.appendChild(empty);
+        return;
+      }
+      for (const item of items) {
+        const card = document.createElement('div');
+        card.className = 'inbox-card level-' + (['info','success','warning','error'].includes(item.level) ? item.level : 'info');
+        const meta = document.createElement('div');
+        meta.className = 'inbox-meta';
+        const left = document.createElement('span');
+        left.textContent = (item.app || 'unknown') + ' → ' + (item.receiver || currentTestUser) + ' · ' + (item.level || 'info');
+        const right = document.createElement('span');
+        right.textContent = datetime(item.receivedAt || item.createdAt);
+        meta.appendChild(left);
+        meta.appendChild(right);
+        const title = document.createElement('div');
+        title.className = 'inbox-title';
+        title.textContent = item.title || '(无标题)';
+        card.appendChild(meta);
+        card.appendChild(title);
+        if (item.body) {
+          const body = document.createElement('div');
+          body.className = 'inbox-body';
+          body.textContent = item.body;
+          card.appendChild(body);
+        }
+        const safeUrl = safeReportLink(item.url);
+        if (safeUrl) {
+          const link = document.createElement('a');
+          link.href = safeUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = '打开报告链接 →';
+          card.appendChild(link);
+        }
+        box.appendChild(card);
+      }
+    } catch (_) {
+      /* Preserve existing inbox display on transient failure. */
     }
   }
 
@@ -432,7 +620,25 @@ export const ADMIN_JS = String.raw`
       const s = await api('settings');
       if (!appActive || token !== session) return;
       renderSenders(s.apps || []);
-      byId('networkInfo').textContent = '监听 ' + s.host + ':' + s.port + ' · 当前心跳 ' + s.activeHeartbeatSec + ' 秒';
+      currentApiPort = Number(s.apiPort || s.port || 8443);
+      currentAdminPort = Number(s.adminPort || currentApiPort);
+      currentTestUser = typeof s.testUser === 'string' && s.testUser.trim() ? s.testUser.trim() : 'test_user';
+      if (byId('portBadges')) {
+        byId('portBadges').textContent = s.separateAdminPort
+          ? ('API :' + currentApiPort + ' · 管理 :' + currentAdminPort)
+          : ('共享端口 :' + currentApiPort);
+      }
+      if (byId('portSummary')) {
+        byId('portSummary').textContent = s.separateAdminPort
+          ? ('API ' + currentApiPort + ' / 管理 ' + currentAdminPort)
+          : ('端口 ' + currentApiPort);
+      }
+      byId('networkInfo').textContent =
+        'API / WS 监听 ' + (s.host || '0.0.0.0') + ':' + currentApiPort +
+        ' · 管理后台监听 ' + (s.adminHost || s.host || '0.0.0.0') + ':' + currentAdminPort +
+        ' · 当前心跳 ' + s.activeHeartbeatSec + ' 秒';
+      if (byId('testUserInput')) byId('testUserInput').value = currentTestUser;
+      if (byId('tUser') && !byId('tUser').value) byId('tUser').value = currentTestUser;
       byId('ttlDays').value = s.queueTtlDays;
       byId('queueLimit').value = s.maxQueuePerUser;
       byId('auditDays').value = s.auditRetentionDays;
@@ -441,9 +647,9 @@ export const ADMIN_JS = String.raw`
       byId('histDays').value = s.historyRetentionDays;
       byId('suppressSuccess').checked = Boolean(s.suppressSuccess);
       byId('settingsSave').disabled = false;
+      renderApiExamples();
     } catch (e) { if (appActive) status('setMsg', e.message, 'err'); }
   }
-
 
   const routingResultNames = {
     sent:'尝试投递', applied:'已切换', already_applied:'已切换过',
@@ -579,19 +785,20 @@ export const ADMIN_JS = String.raw`
     }
   }
 
-  async function copyRoutingTrust() {
-    const field = byId('routingTrust');
-    if (!field.value) return;
+  async function copyText(text, msgId, okText, fallbackEl) {
+    if (!text) return;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(field.value);
-        status('routingCopyMsg','已复制公开信任码。','ok');
+        await navigator.clipboard.writeText(text);
+        status(msgId, okText, 'ok');
         return;
       }
-    } catch (_) { /* HTTP or browser policy denied clipboard access. */ }
-    field.focus();
-    field.select();
-    status('routingCopyMsg','信任码已选中。请按 Ctrl+C（Mac：⌘C）或使用系统的复制菜单。');
+    } catch (_) { /* Clipboard restricted on plain HTTP. */ }
+    if (fallbackEl && typeof fallbackEl.focus === 'function' && typeof fallbackEl.select === 'function') {
+      fallbackEl.focus();
+      fallbackEl.select();
+    }
+    status(msgId, '请按 Ctrl+C（Mac：⌘C）手动复制。');
   }
 
   function startLogs() {
@@ -618,23 +825,25 @@ export const ADMIN_JS = String.raw`
     appActive = true;
     byId('settingsSave').disabled = true;
     show('app');
-    refresh(); history(); loadSettings(); startLogs();
+    refresh(); history(); loadSettings(); startLogs(); loadTestInbox();
     let ticks = 0;
     timer = setInterval(() => {
       refresh();
+      if (activeView === 'api' && !document.hidden) loadTestInbox();
       if (++ticks % 3 === 0 && !document.hidden) { history(); loadRouting(); }
     }, 5000);
   }
 
   function bindForm(id, message, busy, submit) {
     const form = byId(id);
+    if (!form) return;
     form.addEventListener('submit', async ev => {
       ev.preventDefault();
       if (form.dataset.busy === 'true' || !appActive) return;
       const button = form.querySelector('button[type=submit]');
-      if (button.disabled) return;
+      if (button && button.disabled) return;
       form.dataset.busy = 'true';
-      button.disabled = true;
+      if (button) button.disabled = true;
       try {
         status(message, busy);
         const result = await submit();
@@ -643,7 +852,7 @@ export const ADMIN_JS = String.raw`
         if (appActive) status(message, e.message, 'err');
       } finally {
         form.dataset.busy = 'false';
-        button.disabled = false;
+        if (button) button.disabled = false;
       }
     });
   }
@@ -655,11 +864,20 @@ export const ADMIN_JS = String.raw`
   byId('loginForm').addEventListener('submit', login);
   byId('changeForm').addEventListener('submit', change);
 
+  for (const btn of queryAll('[data-nav]')) {
+    btn.addEventListener('click', () => switchView(btn.dataset.nav));
+  }
+  for (const tab of queryAll('.code-tab[data-lang]')) {
+    tab.addEventListener('click', () => { activeLang = tab.dataset.lang; renderApiExamples(); });
+  }
+  byId('copyApiExample')?.addEventListener('click', () => copyText(byId('apiExampleCode').textContent, 'apiCopyMsg', '示例代码已复制。'));
+  byId('copySenderKey')?.addEventListener('click', () => copyText(byId('senderKey').value, 'senderMsg', '密钥已复制。', byId('senderKey')));
+
   byId('routingDetails').addEventListener('toggle', () => {
     if (byId('routingDetails').open) loadRouting();
   });
   byId('routingRefresh').addEventListener('click', () => loadRouting(true));
-  byId('routingCopy').addEventListener('click', copyRoutingTrust);
+  byId('routingCopy').addEventListener('click', () => copyText(byId('routingTrust').value, 'routingCopyMsg', '已复制公开信任码。', byId('routingTrust')));
   byId('routingForm').addEventListener('submit', submitRouting);
   byId('routingForm').addEventListener('change', event => {
     if (event.target.name !== 'scope') return;
@@ -686,7 +904,45 @@ export const ADMIN_JS = String.raw`
       receiverUid:byId('tUser').value.trim(),title:byId('tTitle').value,body:byId('tBody').value,url:byId('tUrl').value.trim() || undefined,level:byId('tLevel').value
     }});
     refresh(); history();
+    if (result.virtual) { inboxRenderKey = ''; loadTestInbox(); return '已投递到虚拟测试用户收件箱。'; }
     return result.online ? '通知已提交，等待客户端确认。' : '已入队，收件人上线后补发。';
+  });
+  bindForm('testUserForm', 'testUserMsg', '正在保存虚拟测试用户…', async () => {
+    const nextUser = byId('testUserInput').value.trim();
+    const res = await api('settings', { method: 'POST', body: { testUser: nextUser } });
+    const oldUser = currentTestUser;
+    currentTestUser = res.testUser || nextUser;
+    if (byId('tUser') && (!byId('tUser').value || byId('tUser').value === oldUser)) {
+      byId('tUser').value = currentTestUser;
+    }
+    inboxRenderKey = '';
+    renderApiExamples();
+    await loadTestInbox();
+    return '虚拟测试用户已更新为 ' + currentTestUser + '。';
+  });
+  bindForm('apiProbeForm', 'probeMsg', '正在探测 API 端口…', async () => {
+    const apiKey = byId('probeApiKey').value.trim();
+    const res = await api('api-test', { method: 'POST', body: { apiKey, receiverUid: currentTestUser } });
+    inboxRenderKey = '';
+    await loadTestInbox();
+    if (!res.health?.ok) {
+      throw new Error('API 端口 ' + res.apiPort + ' /healthz 探测失败：' + (res.health?.error || ('HTTP ' + res.health?.status)));
+    }
+    let summary = 'API :' + res.apiPort + ' /healthz 可达（' + res.health.latencyMs + 'ms）';
+    if (res.notify) {
+      if (!res.notify.ok) {
+        throw new Error(summary + '；但 /api/v1/notify 返回 HTTP ' + res.notify.status + '（请检查 X-API-Key 是否有效）');
+      }
+      summary += ' · /api/v1/notify 推送成功（' + res.notify.latencyMs + 'ms），已在下方收件箱展示';
+    }
+    return summary;
+  });
+  byId('testInboxRefresh')?.addEventListener('click', () => { inboxRenderKey = ''; loadTestInbox(); });
+  byId('testInboxClear')?.addEventListener('click', async () => {
+    if (!appActive) return;
+    await api('test-inbox/clear', { method: 'POST' });
+    inboxRenderKey = '';
+    loadTestInbox();
   });
   byId('hideKey').addEventListener('click', hideKey);
   byId('senderForm').addEventListener('submit', ev => {

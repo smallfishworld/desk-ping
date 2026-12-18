@@ -251,3 +251,21 @@ func TestPrivateIPv4GatewayLocalSidecarWithoutSwitch(t *testing.T) {
 		t.Fatal(cfg, err)
 	}
 }
+
+func TestSystemNotifyPreferenceDefaultsAndPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeConfig(t, path, `{"host":"10.2.3.4","port":18443}`)
+	cfg, err := loadConfigFile(path)
+	if err != nil || !cfg.systemNotifyEnabled() {
+		t.Fatalf("systemNotify should default to true: %+v %v", cfg, err)
+	}
+	disabled := false
+	cfg.SystemNotify = &disabled
+	if err := savePreferences(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadConfigFile(path)
+	if err != nil || reloaded.systemNotifyEnabled() {
+		t.Fatalf("systemNotify=false should persist: %+v %v", reloaded, err)
+	}
+}

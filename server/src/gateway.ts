@@ -21,6 +21,7 @@ import { Management } from './management';
 import { Store } from './store';
 import { ADMIN_HTML } from './admin';
 import { ADMIN_JS } from './admin-script';
+import { DESKPING_ICO, DESKPING_SVG } from './icon';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
 import {
@@ -54,6 +55,7 @@ export class Gateway {
   readonly logger: Logger;
   readonly adminAuth: AdminAuth;
   private server: http.Server;
+  private adminServer: http.Server | null = null;
   private wsServer: WebSocketServer;
   private agents = new Map<string, Set<AgentConn>>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
@@ -61,10 +63,12 @@ export class Gateway {
   private purgeTimer: NodeJS.Timeout | null = null;
   private readonly streams = new Set<http.ServerResponse>();
   private readonly attempts = new Map<string, { until: number; count: number }>();
+  private virtualInbox: Array<StoredMessage & { receivedAt: number }> = [];
   private activeLogins = 0;
   private stopping = false;
   private readonly routing: RoutingIdentity | null = null;
   private routingPort = 0;
+  private listeningAdminPort = 0;
   private stopDiscovery?: () => void;
   private readonly routingAbort = new AbortController();
   private routingPending = false;
@@ -73,6 +77,8 @@ export class Gateway {
   private preferredPort = 38443;
 
   get routingTrustCode(): string | null { return this.routing ? ['DP1', this.routing.fingerprint, this.stopDiscovery ? this.cfg.routing?.discoveryPort : 0].join('.') : null; }
+  get adminPort(): number { return this.listeningAdminPort || this.routingPort; }
+  get apiPort(): number { return this.routingPort; }
 
   constructor(cfg: GatewayConfig) {
     validateLanBinding(cfg);
@@ -102,7 +108,14 @@ export class Gateway {
     this.logger = new Logger(cfg.dataDir);
     this.adminAuth = new AdminAuth(cfg.dataDir);
     this.management = new Management(this.store, cfg);
-    this.server = http.createServer((req, res) => this.handleHttp(req, res));
+    const separateAdmin = cfg.adminPort !== undefined;
+    this.server = http.createServer((req, res) => this.handleHttp(req, res, separateAdmin ? 'api' : 'both'));
+    this.server.requestTimeout = 30_000;
+    this.server.headersTimeout = 15_000;
+    if (separateAdmin) {
+      this.adminServer = http.createServer((req, res) => this.handleHttp(req, res, 'admin'));
+      this.adminServer.headersTimeout = 15_000;
+    }
     this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: MAX_FRAME_BYTES });
     this.server.on('upgrade', (req, socket, head) => {
       if (this.stopping || req.headers.origin !== undefined || !isDirectPrivateRequest(req)) {
@@ -124,6 +137,24 @@ export class Gateway {
     const addr = this.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : this.cfg.port;
     this.routingPort = port;
+    if (this.adminServer) {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          this.adminServer!.once('error', reject);
+          this.adminServer!.listen(this.cfg.adminPort!, this.cfg.adminHost ?? this.cfg.host, () => {
+            this.adminServer!.off('error', reject);
+            resolve();
+          });
+        });
+        const adminAddr = this.adminServer.address();
+        this.listeningAdminPort = typeof adminAddr === 'object' && adminAddr ? adminAddr.port : this.cfg.adminPort!;
+      } catch (err) {
+        await new Promise<void>((resolve) => this.server.close(() => resolve()));
+        throw err;
+      }
+    } else {
+      this.listeningAdminPort = port;
+    }
     if (this.routing && this.cfg.routing?.discoveryPort) {
       try {
         this.stopDiscovery = await startRoutingDiscovery(this.cfg, port, this.routing, (msg) => this.logger.warn(msg));
@@ -154,6 +185,9 @@ export class Gateway {
     for (const client of this.wsServer.clients) client.terminate();
     await new Promise<void>((resolve) => this.wsServer.close(() => resolve()));
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
+    if (this.adminServer) {
+      await new Promise<void>((resolve) => this.adminServer!.close(() => resolve()));
+    }
     this.store.close();
   }
 
@@ -302,7 +336,7 @@ export class Gateway {
   }
 
   // ---------- HTTP ----------
-  private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private handleHttp(req: http.IncomingMessage, res: http.ServerResponse, mode: 'api' | 'admin' | 'both' = 'both'): void {
     if (this.stopping) return json(res, 503, { error: 'shutting down' });
     let url: URL;
     try {
@@ -313,7 +347,7 @@ export class Gateway {
     const allowedHttpSource = isDirectPrivateRequest(req) && sameHttpOrigin(req) &&
       (!isLoopback(req.socket.localAddress) || hasLoopbackHost(req));
     if (!allowedHttpSource) {
-      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
+      if (mode !== 'api' && req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
         res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 访问限制</title>' +
           '<main><h1>当前不允许这个来源访问 HTTP 管理</h1><p>在网关本机使用 http://127.0.0.1:&lt;端口&gt;/admin。' +
@@ -323,10 +357,29 @@ export class Gateway {
       return json(res, 403, { error: '仅允许本机或私网 IPv4 直接访问；拒绝跨域和转发请求' });
     }
     if (req.method === 'GET' && url.pathname === '/healthz') {
-      return json(res, 200, { ok: true, online: this.onlineCount() });
+      return json(res, 200, { ok: true, online: this.onlineCount(), role: mode });
     }
-    if (req.method === 'POST' && url.pathname === '/api/v1/notify') {
+    if (mode !== 'admin' && req.method === 'POST' && url.pathname === '/api/v1/notify') {
       return this.handleNotify(req, res);
+    }
+    if (mode === 'api') {
+      return json(res, 404, { error: 'not found' });
+    }
+    if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+      res.writeHead(200, {
+        'content-type': 'image/x-icon', 'cache-control': 'public, max-age=86400',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(DESKPING_ICO);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+      res.writeHead(200, {
+        'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(DESKPING_SVG);
+      return;
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/discovery') {
       if (!this.checkAdmin(req, res)) return;
@@ -481,7 +534,10 @@ export class Gateway {
       if (!this.checkAdmin(req, res)) return;
       res.setHeader('cache-control', 'no-store');
       const settings = () => ({ ...this.management.policy, activeHeartbeatSec: this.cfg.heartbeatSec,
-        host: this.cfg.host, port: this.routingPort, discoveryPort: this.stopDiscovery ? this.preferredPort : 0,
+        host: this.cfg.host, port: this.routingPort, apiPort: this.routingPort,
+        adminHost: this.cfg.adminHost ?? this.cfg.host, adminPort: this.adminPort,
+        separateAdminPort: this.adminServer !== null,
+        discoveryPort: this.stopDiscovery ? this.preferredPort : 0,
         apps: this.management.list() });
       if (req.method === 'GET') return json(res, 200, apps ? { apps: this.management.list() } : settings());
       if (req.method !== 'POST') return json(res, 405, { error: 'method' });
@@ -521,6 +577,71 @@ export class Gateway {
         audit: this.store.recentAudit(50),
       });
     }
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/test-inbox') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, { testUser: this.management.policy.testUser, items: this.virtualInbox });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/test-inbox/clear') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      this.virtualInbox = [];
+      return json(res, 200, { ok: true, items: [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/v1/admin/api-test') {
+      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      return readBody(req, (err, body) => {
+        if (err) return json(res, 400, { error: err.message });
+        let payload: { apiKey?: string; receiverUid?: string; title?: string; body?: string; level?: Level };
+        try {
+          payload = body.trim() ? JSON.parse(body) : {};
+        } catch {
+          return json(res, 400, { error: 'bad json' });
+        }
+        const receiverUid = (typeof payload.receiverUid === 'string' && payload.receiverUid.trim())
+          ? payload.receiverUid.trim()
+          : this.management.policy.testUser;
+        const apiKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+        const title = (typeof payload.title === 'string' && payload.title.trim())
+          ? payload.title.trim()
+          : 'DeskPing API 可达性测试';
+        const msgBody = typeof payload.body === 'string' ? payload.body : '此消息由管理后台 API 可达性测试发出';
+        const level: Level = payload.level && LEVELS.includes(payload.level) ? payload.level : 'info';
+        const probeHost = this.cfg.host === '0.0.0.0' ? '127.0.0.1' : this.cfg.host;
+        const apiBase = `http://${probeHost}:${this.routingPort}`;
+        void (async () => {
+          const healthStart = Date.now();
+          let health: { ok: boolean; status: number; latencyMs: number; body: unknown; error?: string };
+          try {
+            const r = await fetch(`${apiBase}/healthz`, { signal: AbortSignal.timeout(5000) });
+            const parsed = await r.json().catch(() => null);
+            health = { ok: r.ok, status: r.status, latencyMs: Date.now() - healthStart, body: parsed };
+          } catch (e) {
+            health = { ok: false, status: 0, latencyMs: Date.now() - healthStart, body: null, error: (e as Error).message };
+          }
+          let notify: { ok: boolean; status: number; latencyMs: number; body: unknown; error?: string } | null = null;
+          if (apiKey) {
+            const notifyStart = Date.now();
+            try {
+              const r = await fetch(`${apiBase}/api/v1/notify`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-api-key': apiKey },
+                body: JSON.stringify({ items: [{ receiverUid, title, body: msgBody, level }] }),
+                signal: AbortSignal.timeout(5000),
+              });
+              const parsed = await r.json().catch(() => null);
+              notify = { ok: r.ok, status: r.status, latencyMs: Date.now() - notifyStart, body: parsed };
+            } catch (e) {
+              notify = { ok: false, status: 0, latencyMs: Date.now() - notifyStart, body: null, error: (e as Error).message };
+            }
+          }
+          if (!res.destroyed && !res.headersSent) {
+            json(res, 200, { apiBase, apiPort: this.routingPort, receiverUid, health, notify });
+          }
+        })();
+      });
+    }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/test-notify') {
       if (!this.checkAdmin(req, res)) return;
       return readBody(req, (err, body) => {
@@ -550,10 +671,11 @@ export class Gateway {
         if (frameTooLarge(msg)) return json(res, 400, { error: 'notification exceeds 64 KiB' });
         if (!this.store.accept(msg, this.cfg.maxQueuePerUser, false))
           return json(res, 409, { error: 'queue full for receiver' });
+        const virtualHit = this.receiveVirtualTest(msg);
         this.deliver(msg);
         this.store.audit('test_notify', `${receiver}: ${item.title}`);
         this.logger.info(`管理界面测试通知 receiver=${receiver} title=${item.title}`);
-        json(res, 200, { online: (this.agents.get(receiver)?.size ?? 0) > 0 });
+        json(res, 200, { online: virtualHit || (this.agents.get(receiver)?.size ?? 0) > 0, virtual: virtualHit });
       });
     }
     json(res, 404, { error: 'not found' });
@@ -606,13 +728,20 @@ export class Gateway {
           rejected.push({ index, reason: 'notification exceeds 64 KiB' });
           return;
         }
-        const suppress = this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal';
+        const isVirtual = this.isTestUser(receiver);
+        const suppress = !isVirtual && this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal';
         if (!this.store.accept(msg, this.cfg.maxQueuePerUser, suppress)) {
           rejected.push({ index, reason: 'queue full for receiver' });
           return;
         }
         if (suppress) {
           this.logger.info(`成功通知已抑制 app=${app} receiver=${receiver} title=${item.title}`);
+          return;
+        }
+        if (isVirtual) {
+          this.receiveVirtualTest(msg);
+          this.deliver(msg);
+          this.logger.info(`虚拟测试用户已接收推送 app=${app} receiver=${receiver} title=${item.title}`);
           return;
         }
         this.deliver(msg);
@@ -766,6 +895,19 @@ export class Gateway {
         if (this.agents.get(conn.username)?.size === 0) this.agents.delete(conn.username);
       }
     });
+  }
+
+  private isTestUser(receiver: string): boolean {
+    const target = (this.management.policy.testUser || '').trim().toLowerCase();
+    return Boolean(target) && receiver.trim().toLowerCase() === target;
+  }
+
+  private receiveVirtualTest(msg: StoredMessage): boolean {
+    if (!this.isTestUser(msg.receiver)) return false;
+    this.virtualInbox.unshift({ ...msg, receivedAt: Date.now() });
+    if (this.virtualInbox.length > 50) this.virtualInbox.length = 50;
+    this.store.acknowledge(msg.receiver, msg.id);
+    return true;
   }
 
   private deliver(msg: StoredMessage): void {

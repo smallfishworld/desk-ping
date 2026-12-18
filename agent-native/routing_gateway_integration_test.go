@@ -21,6 +21,7 @@ import (
 
 type signedGatewayProcess struct {
 	routeEndpoint
+	adminPort int
 	trustCode string
 	sendKey   string
 	stop      func()
@@ -29,7 +30,7 @@ type signedGatewayProcess struct {
 func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, host string, port, udp int, defaultListener bool) signedGatewayProcess {
 	t.Helper()
 	filename := filepath.Join(dir, "gateway.json")
-	config := map[string]any{"host": host, "port": port,
+	config := map[string]any{"host": host, "port": port, "adminPort": 0,
 		"routing":  map[string]any{"advertiseHost": host, "discoveryPort": udp},
 		"adminKey": "fixture-only-signed-admin-key"}
 	listenHost := host
@@ -49,7 +50,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT="+strconv.Itoa(port))
+	cmd.Env = append(cmd.Env, "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+filename, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT="+strconv.Itoa(port), "DESKPING_ADMIN_PORT=0")
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -67,19 +68,20 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 	go func() {
 		defer close(finished)
 		scanner := bufio.NewScanner(stdout)
-		portPat := regexp.MustCompile("网关启动 " + regexp.QuoteMeta(listenHost) + ":([0-9]+)")
+		portPat := regexp.MustCompile("网关启动 API/WS=" + regexp.QuoteMeta(listenHost) + ":([0-9]+)，管理界面=" + regexp.QuoteMeta(listenHost) + ":([0-9]+)")
 		trustPat := regexp.MustCompile("DP1\\.[A-Za-z0-9_-]{43}\\.[0-9]+")
 		info := signedGatewayProcess{routeEndpoint: routeEndpoint{Host: host}, stop: stop}
 		sent := false
 		for scanner.Scan() {
 			line := scanner.Text()
-			if m := portPat.FindStringSubmatch(line); len(m) > 1 {
+			if m := portPat.FindStringSubmatch(line); len(m) > 2 {
 				info.Port, _ = strconv.Atoi(m[1])
+				info.adminPort, _ = strconv.Atoi(m[2])
 			}
 			if m := trustPat.FindString(line); m != "" {
 				info.trustCode = m
 			}
-			if !sent && info.Port > 0 && info.trustCode != "" {
+			if !sent && info.Port > 0 && info.adminPort > 0 && info.trustCode != "" {
 				ready <- info
 				sent = true
 			}
@@ -88,7 +90,7 @@ func startSignedGatewayProcess(t *testing.T, ctx context.Context, entry, dir, ho
 	}()
 	select {
 	case g := <-ready:
-		g.sendKey = fixtureKey(t, ctx, "http://"+net.JoinHostPort(g.Host, strconv.Itoa(g.Port)), "fixture-only-signed-admin-key")
+		g.sendKey = fixtureKey(t, ctx, "http://"+net.JoinHostPort(g.Host, strconv.Itoa(g.adminPort)), "fixture-only-signed-admin-key")
 		return g
 	case <-finished:
 		t.Fatal("signed gateway exited before becoming ready")
@@ -108,7 +110,11 @@ func (g signedGatewayProcess) request(ctx context.Context, t *testing.T, method,
 		}
 		payload = bytes.NewReader(b)
 	}
-	addr := "http://" + net.JoinHostPort(g.Host, strconv.Itoa(g.Port)) + path
+	targetPort := g.Port
+	if auth == "admin" {
+		targetPort = g.adminPort
+	}
+	addr := "http://" + net.JoinHostPort(g.Host, strconv.Itoa(targetPort)) + path
 	req, err := http.NewRequestWithContext(ctx, method, addr, payload)
 	if err != nil {
 		t.Fatal(err)

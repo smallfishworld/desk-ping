@@ -12,19 +12,19 @@ import (
 )
 
 type centerWindow struct {
-	hwnd, list, body, open, count uintptr
-	selected string
+	hwnd, list, body, open, count, headerTitle uintptr
+	selected                                 string
 }
 
 type settingsWindow struct {
-	hwnd, info, host, port, duration, sound, result, test, save uintptr
-	pending *probeOutcome
+	hwnd, info, host, port, duration, sound, sysNotify, result, test, save, headerTitle, headerSub uintptr
+	pending                                                                                        *probeOutcome
 }
 
 type probeOutcome struct {
-	cfg config
+	cfg  config
 	save bool
-	err error
+	err  error
 }
 
 func (t *tray) connect() {
@@ -73,20 +73,29 @@ func send(h uintptr, m, w int, l any) uintptr {
 
 func (t *tray) panel(title string, width, height int) uintptr {
 	inst := call(kernel, "GetModuleHandleW", 0)
-	d := func(n int) int { return n*int(t.dpi)/96 }
+	d := func(n int) int { return n * int(t.dpi) / 96 }
 	style := uintptr(0x00ca0000)
 	area := rect{Right: int32(d(width)), Bottom: int32(d(height))}
 	call(user32, "AdjustWindowRect", ptr(&area), style, 0)
-	return call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
+	h := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
 		uintptr(0x80000000), 0, int(area.Right-area.Left), int(area.Bottom-area.Top), 0, 0, inst, 0)
+	applyWindowChrome(h, t.bigIcon, t.smallIcon)
+	return h
+}
+
+func (t *tray) controlFont(parent uintptr, class, title string, style, font uintptr, id, x, y, width, height int) uintptr {
+	d := func(n int) int { return n * int(t.dpi) / 96 }
+	h := call(user32, "CreateWindowExW", 0, ptr(utf16(class)), ptr(utf16(title)), style|0x50000000,
+		d(x), d(y), d(width), d(height), parent, id, call(kernel, "GetModuleHandleW", 0), 0)
+	if font == 0 {
+		font = t.fontBody
+	}
+	send(h, 0x30, int(font), 1)
+	return h
 }
 
 func (t *tray) control(parent uintptr, class, title string, style uintptr, id, x, y, width, height int) uintptr {
-	d := func(n int) int { return n*int(t.dpi)/96 }
-	h := call(user32, "CreateWindowExW", 0, ptr(utf16(class)), ptr(utf16(title)), style|0x50000000,
-		d(x), d(y), d(width), d(height), parent, id, call(kernel, "GetModuleHandleW", 0), 0)
-	send(h, 0x30, int(call(gdi, "GetStockObject", 17)), 1)
-	return h
+	return t.controlFont(parent, class, title, style, t.fontBody, id, x, y, width, height)
 }
 
 func raisePanel(h uintptr) {
@@ -97,18 +106,22 @@ func raisePanel(h uintptr) {
 func (t *tray) showCenter() {
 	c := &t.center
 	if c.hwnd == 0 {
-		c.hwnd = t.panel("DeskPing · 通知中心", 660, 436)
+		c.hwnd = t.panel("DeskPing · 通知中心", 720, 492)
 		if c.hwnd == 0 {
 			return
 		}
 		h := c.hwnd
-		c.count = t.control(h, "Static", "", 0, 0, 16, 14, 422, 24)
-		t.control(h, "Button", "全部已读", 0x10000, 12, 442, 8, 94, 30)
-		t.control(h, "Button", "清空记录", 0x10000, 13, 548, 8, 96, 30)
-		c.list = t.control(h, "ListBox", "", 0x00a10101, 10, 16, 48, 628, 186)
-		c.body = t.control(h, "Edit", "", 0x00a10844, 0, 16, 246, 628, 132)
-		t.control(h, "Button", "标为未读", 0x10000, 14, 16, 390, 110, 30)
-		c.open = t.control(h, "Button", "打开报告", 0x10000, 11, 518, 390, 126, 30)
+		c.headerTitle = t.controlFont(h, "Static", "通知中心", 0, t.fontTitle, 0, 20, 14, 240, 24)
+		c.count = t.controlFont(h, "Static", "", 0, t.fontSmall, 0, 20, 40, 460, 20)
+		t.controlFont(h, "Button", "全部已读", 0x10000, t.fontBold, 12, 498, 18, 96, 32)
+		t.controlFont(h, "Button", "清空记录", 0x10000, t.fontBody, 13, 604, 18, 96, 32)
+		t.controlFont(h, "Static", "消息列表", 0, t.fontBold, 0, 20, 82, 200, 20)
+		c.list = t.control(h, "ListBox", "", 0x00a10101, 10, 20, 106, 680, 174)
+		send(c.list, 0x01a0, 0, int(t.px(26))) // LB_SETITEMHEIGHT
+		t.controlFont(h, "Static", "详情预览", 0, t.fontBold, 0, 20, 290, 200, 20)
+		c.body = t.control(h, "Edit", "", 0x00a10844, 0, 20, 314, 680, 118)
+		t.control(h, "Button", "标为未读", 0x10000, 14, 20, 444, 116, 34)
+		c.open = t.controlFont(h, "Button", "打开报告", 0x10001, t.fontBold, 11, 566, 444, 134, 34)
 	}
 	t.renderHistory()
 	raisePanel(c.hwnd)
@@ -119,7 +132,7 @@ func (t *tray) renderHistory() {
 	if c.hwnd == 0 {
 		return
 	}
-	head := fmt.Sprintf("%d 条未读   ·   最近 %d / 100 条", t.history.unread(), len(t.history))
+	head := fmt.Sprintf("%d 条未读   ·   本地最近 %d / 100 条", t.history.unread(), len(t.history))
 	if t.historyError {
 		head = "本地记录读写失败，当前仅保存在内存"
 	}
@@ -128,7 +141,7 @@ func (t *tray) renderHistory() {
 	send(c.list, 0x184, 0, 0)
 	for _, item := range t.history {
 		n := item.Notice
-		dot := "    "
+		dot := "     "
 		if !item.Read {
 			dot = "●  "
 		}
@@ -149,7 +162,7 @@ func (t *tray) renderHistory() {
 		c.selected = ""
 		msg := "选择一条通知查看完整内容"
 		if len(t.history) == 0 {
-			msg = "还没有已展示的通知。弹窗消失后可在这里回看。"
+			msg = "还没有已展示的通知。新通知到达后可在这里回看。"
 		}
 		put(c.body, msg)
 		call(user32, "EnableWindow", c.open, 0)
@@ -246,25 +259,33 @@ func (t *tray) updateInfo() {
 func (t *tray) showSettings() {
 	s := &t.options
 	if s.hwnd == 0 {
-		s.hwnd = t.panel("DeskPing · 网关与通知设置", 540, 320)
+		s.hwnd = t.panel("DeskPing · 网关与通知设置", 560, 396)
 		if s.hwnd == 0 {
 			return
 		}
 		h := s.hwnd
-		s.info = t.control(h, "Static", "", 0x80, 0, 18, 14, 502, 54)
-		t.control(h, "Static", "网关主机名或 IP", 0, 0, 18, 76, 330, 22)
-		t.control(h, "Static", "端口", 0, 0, 412, 76, 110, 22)
-		s.host = t.control(h, "Edit", t.cfg.Host, 0x810080, 0, 18, 99, 380, 28)
-		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x812080, 0, 412, 99, 110, 28)
-		t.control(h, "Static", "普通通知时长（3–60 秒）", 0, 0, 18, 149, 194, 24)
-		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x812080, 0, 212, 144, 75, 28)
-		s.sound = t.control(h, "Button", "提示音", 0x10003, 0, 313, 144, 164, 28)
+		s.headerTitle = t.controlFont(h, "Static", "网关与通知设置", 0, t.fontTitle, 0, 20, 14, 300, 24)
+		s.headerSub = t.controlFont(h, "Static", "配置局域网网关连接、Windows 10 系统通知与提示音", 0, t.fontSmall, 0, 20, 40, 460, 18)
+
+		s.info = t.control(h, "Static", "", 0x80, 0, 28, 80, 504, 42)
+		t.controlFont(h, "Static", "网关主机名或 IP", 0, t.fontBold, 0, 28, 142, 300, 20)
+		t.controlFont(h, "Static", "API / WS 端口", 0, t.fontBold, 0, 420, 142, 112, 20)
+		s.host = t.control(h, "Edit", t.cfg.Host, 0x810080, 0, 28, 165, 378, 28)
+		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x812080, 0, 420, 165, 112, 28)
+
+		t.controlFont(h, "Static", "浮窗时长（3–60 秒）", 0, t.fontBold, 0, 28, 212, 174, 22)
+		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x812080, 0, 208, 208, 72, 28)
+		s.sound = t.control(h, "Button", "通知提示音", 0x10003, 0, 300, 208, 130, 28)
 		if t.cfg.Sound {
 			send(s.sound, 0xf1, 1, 0)
 		}
-		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 18, 195, 504, 60)
-		s.test = t.control(h, "Button", "测试连接", 0x10000, 21, 18, 265, 125, 34)
-		s.save = t.control(h, "Button", "保存设置", 0x10000, 22, 397, 265, 125, 34)
+		s.sysNotify = t.control(h, "Button", "使用 Windows 系统通知（操作中心）", 0x10003, 0, 28, 246, 360, 28)
+		if t.cfg.systemNotifyEnabled() {
+			send(s.sysNotify, 0xf1, 1, 0)
+		}
+		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 20, 294, 520, 42)
+		s.test = t.control(h, "Button", "测试连接", 0x10000, 21, 20, 344, 128, 34)
+		s.save = t.controlFont(h, "Button", "保存设置", 0x10001, t.fontBold, 22, 412, 344, 128, 34)
 	}
 	t.updateInfo()
 	raisePanel(s.hwnd)
@@ -286,6 +307,8 @@ func (t *tray) checkOptions(save bool) {
 	}
 	next.Duration, _ = strconv.Atoi(value(s.duration))
 	next.Sound = send(s.sound, 0xf0, 0, 0) == 1
+	sysOn := send(s.sysNotify, 0xf0, 0, 0) == 1
+	next.SystemNotify = &sysOn
 	p := provision.Parameters{Host: next.Host, Port: next.Port, Duration: next.Duration, Sound: next.Sound, TrustCode: next.TrustCode}
 	if _, err := p.Validate(); err != nil {
 		put(s.result, err.Error())
@@ -303,7 +326,7 @@ func (t *tray) checkOptions(save bool) {
 		return
 	}
 	put(s.result, "正在验证地址和协议…")
-	for _, h := range []uintptr{s.host, s.port, s.duration, s.sound, s.test, s.save} {
+	for _, h := range []uintptr{s.host, s.port, s.duration, s.sound, s.sysNotify, s.test, s.save} {
 		call(user32, "EnableWindow", h, 0)
 	}
 	go func() {
@@ -318,7 +341,7 @@ func (t *tray) applyProbe(out *probeOutcome) {
 		return
 	}
 	s.pending = nil
-	for _, h := range []uintptr{s.duration, s.sound, s.save} {
+	for _, h := range []uintptr{s.duration, s.sound, s.sysNotify, s.save} {
 		call(user32, "EnableWindow", h, 1)
 	}
 	locked := t.migrated()
@@ -345,17 +368,69 @@ func (t *tray) applyProbe(out *probeOutcome) {
 		return
 	}
 	t.cfg, t.source = out.cfg, "个人设置"
-	t.pref = settings{Duration: t.cfg.Duration, Sound: t.cfg.Sound}
+	t.pref = settings{Duration: t.cfg.Duration, Sound: t.cfg.Sound, SystemNotify: t.cfg.systemNotifyEnabled()}
 	if changed {
 		t.queue = nil
 		t.connect()
 	}
 	t.updateInfo()
-	put(s.result, "设置已保存，时长和声音适用于新弹窗。")
+	put(s.result, "设置已保存，新配置将应用于后续通知。")
+}
+
+func (t *tray) paintPanel(hwnd uintptr) {
+	var ps paintStruct
+	dc := call(user32, "BeginPaint", hwnd, ptr(&ps))
+	if dc == 0 {
+		return
+	}
+	defer call(user32, "EndPaint", hwnd, ptr(&ps))
+	var cr rect
+	call(user32, "GetClientRect", hwnd, ptr(&cr))
+	p := t.px
+	fill(dc, cr, clrBg)
+	fill(dc, rect{0, 0, cr.Right, p(68)}, clrHeader)
+	fill(dc, rect{0, p(68), cr.Right, p(70)}, clrAccent)
+	if hwnd == t.options.hwnd {
+		drawOutlinedBox(dc, rect{p(18), p(74), cr.Right - p(18), p(128)}, clrCard, clrBorder)
+		drawOutlinedBox(dc, rect{p(18), p(136), cr.Right - p(18), p(286)}, clrCard, clrBorder)
+	}
 }
 
 func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
+	case wmPaint:
+		t.paintPanel(hwnd)
+		return 0
+	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
+		call(gdi, "SetBkMode", w, 1)
+		if hwnd == t.center.hwnd {
+			if l == t.center.headerTitle {
+				call(gdi, "SetTextColor", w, clrHeaderFg)
+				return call(gdi, "GetStockObject", 5)
+			}
+			if l == t.center.count {
+				call(gdi, "SetTextColor", w, clrHeaderMu)
+				return call(gdi, "GetStockObject", 5)
+			}
+			call(gdi, "SetTextColor", w, clrText)
+			return t.bgBrush
+		}
+		if hwnd == t.options.hwnd {
+			if l == t.options.headerTitle {
+				call(gdi, "SetTextColor", w, clrHeaderFg)
+				return call(gdi, "GetStockObject", 5)
+			}
+			if l == t.options.headerSub {
+				call(gdi, "SetTextColor", w, clrHeaderMu)
+				return call(gdi, "GetStockObject", 5)
+			}
+			if l == t.options.result {
+				call(gdi, "SetTextColor", w, clrMuted)
+				return t.bgBrush
+			}
+			call(gdi, "SetTextColor", w, clrText)
+			return t.cardBrush
+		}
 	case wmDestroy:
 		if hwnd == t.center.hwnd {
 			t.center = centerWindow{}

@@ -27,7 +27,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0,
+	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0, "adminPort": 0,
 		"adminKey": "fixture-admin-test-key"}
 	raw, _ := json.Marshal(jsonConfig)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -36,7 +36,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", entry)
-	cmd.Env = append(os.Environ(), "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+path, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT=0", "DESKPING_HOST=127.0.0.1")
+	cmd.Env = append(os.Environ(), "DESKPING_TEST_EPHEMERAL=1", "DESKPING_CONFIG="+path, "DESKPING_DATA_DIR="+dir, "DESKPING_PORT=0", "DESKPING_ADMIN_PORT=0", "DESKPING_HOST=127.0.0.1")
 	read, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -46,32 +46,39 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
-	ports := make(chan int, 1)
+	type gatewayPorts struct {
+		apiPort   int
+		adminPort int
+	}
+	ports := make(chan gatewayPorts, 1)
 	go func() {
-		pattern := regexp.MustCompile("网关启动 127[.]0[.]0[.]1:([0-9]+)")
+		pattern := regexp.MustCompile("网关启动 API/WS=127[.]0[.]0[.]1:([0-9]+)，管理界面=127[.]0[.]0[.]1:([0-9]+)")
 		scanner := bufio.NewScanner(read)
 		for scanner.Scan() {
 			if m := pattern.FindStringSubmatch(scanner.Text()); m != nil {
-				p, _ := strconv.Atoi(m[1])
+				ap, _ := strconv.Atoi(m[1])
+				adm, _ := strconv.Atoi(m[2])
 				select {
-				case ports <- p:
+				case ports <- gatewayPorts{apiPort: ap, adminPort: adm}:
 				default:
 				}
 			}
 		}
 	}()
-	var port int
+	var gp gatewayPorts
 	select {
-	case port = <-ports:
+	case gp = <-ports:
 	case <-ctx.Done():
 		t.Fatal("gateway start timeout")
 	}
+	port := gp.apiPort
 	cfg := config{Host: "127.0.0.1", Port: port, Duration: 8}
 	if err := provision.Probe(ctx, provision.Parameters{Host: cfg.Host, Port: cfg.Port, Duration: cfg.Duration}); err != nil {
 		t.Fatal(err)
 	}
 	httpc := httpClient()
 	base := "http://" + net.JoinHostPort(cfg.Host, strconv.Itoa(port))
+	adminBase := "http://" + net.JoinHostPort(cfg.Host, strconv.Itoa(gp.adminPort))
 	report := "http://example.test/r/1"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/notify",
 		strings.NewReader(`{"items":[{"receiverUid":"fixture","title":"已审阅","url":"`+report+`"}]}`))
@@ -79,7 +86,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("content-type", "application/json")
-	req.Header.Set("x-api-key", fixtureKey(t, ctx, base, "fixture-admin-test-key"))
+	req.Header.Set("x-api-key", fixtureKey(t, ctx, adminBase, "fixture-admin-test-key"))
 	res, err := httpc.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +119,7 @@ func TestRealDeskPingGatewayRedelivery(t *testing.T) {
 	}
 	replayed.Displayed()
 	for attempts := 0; attempts < 50; attempts++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/admin/history?receiver=fixture", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, adminBase+"/api/v1/admin/history?receiver=fixture", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
