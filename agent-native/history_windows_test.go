@@ -41,7 +41,7 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	inst := call(kernel, "GetModuleHandleW", 0)
-	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), 0); err != nil {
+	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	defer call(user32, "UnregisterClassW", ptr(utf16("DeskPingPanel")), inst)

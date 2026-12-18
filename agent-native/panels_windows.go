@@ -90,6 +90,9 @@ func (t *tray) controlFont(parent uintptr, class, title string, style, font uint
 	if font == 0 {
 		font = t.fontBody
 	}
+	if font == 0 {
+		font = call(gdi, "GetStockObject", 17)
+	}
 	send(h, 0x30, int(font), 1)
 	return h
 }
@@ -413,7 +416,10 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 				return call(gdi, "GetStockObject", 5)
 			}
 			call(gdi, "SetTextColor", w, clrText)
-			return t.bgBrush
+			if t.bgBrush != 0 {
+				return t.bgBrush
+			}
+			return call(gdi, "GetStockObject", 0)
 		}
 		if hwnd == t.options.hwnd {
 			if l == t.options.headerTitle {
@@ -426,10 +432,16 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 			}
 			if l == t.options.result {
 				call(gdi, "SetTextColor", w, clrMuted)
-				return t.bgBrush
+				if t.bgBrush != 0 {
+					return t.bgBrush
+				}
+				return call(gdi, "GetStockObject", 0)
 			}
 			call(gdi, "SetTextColor", w, clrText)
-			return t.cardBrush
+			if t.cardBrush != 0 {
+				return t.cardBrush
+			}
+			return call(gdi, "GetStockObject", 0)
 		}
 	case wmDestroy:
 		if hwnd == t.center.hwnd {
