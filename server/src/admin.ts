@@ -361,12 +361,28 @@ tbody tr:last-child td{border-bottom:0}
         </dialog>
       </details>
       <section class="panel full">
-        <h2>自动清理</h2>
+        <h2>应用接入</h2>
+        <p class="muted">每个发送方使用一个独立密钥。重置后旧密钥立即失效。</p>
+        <form id="senderForm" method="post" class="row">
+          <label for="senderId">应用标识<input id="senderId" placeholder="code-review-hub" pattern="[a-zA-Z0-9._\-]{1,64}" required maxlength="64"></label>
+          <button type="submit">创建应用</button>
+        </form>
+        <p id="senderMsg" class="msg" role="status"></p>
+        <div id="keyBox" hidden><label>请立即复制密钥，仅显示一次<input id="senderKey" autocomplete="off" readonly></label><button id="hideKey" type="button" class="secondary">已复制，隐藏</button></div>
+        <div id="senders"></div>
+      </section>
+      <section class="panel full">
+        <h2>通知与数据保留</h2>
+        <p class="muted" id="networkInfo"></p>
         <p class="muted">客户端声音和弹窗时长仍由本地配置，不会远程下发。</p>
-        <p class="muted">0 表示不自动清理。保存后会立即清理过期记录。</p>
+        <p class="muted">日志和推送记录填 0 表示永久保留。审计至少保留 1 天。保存后会立即清理过期记录。</p>
         <form id="settingsForm" class="row">
           <label for="logDays">日志保留天数<input id="logDays" type="number" min="0" required></label>
           <label for="histDays">推送记录保留天数<input id="histDays" type="number" min="0" required></label>
+          <label>审计保留天数<input id="auditDays" type="number" min="1" max="36500" required></label>
+          <label>新通知有效天数<input id="ttlDays" type="number" min="1" max="36500" required></label>
+          <label>每人队列上限<input id="queueLimit" type="number" min="1" max="100000" required></label>
+          <label>心跳秒数（重启生效）<input id="heartbeat" type="number" min="1" max="86400" required></label>
           <label class="check" for="suppressSuccess"><input id="suppressSuccess" type="checkbox">无缺陷成功通知不弹窗</label>
           <button id="settingsSave" type="submit" disabled>保存并立即清理</button>
         </form>

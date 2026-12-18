@@ -1,11 +1,4 @@
 {
   "port": 8443,
-  "dataDir": "./data",
-  "apps": [],
-  "adminKey": "",
-  "heartbeatSec": 30,
-  "maxQueuePerUser": 200,
-  "queueTtlDays": 7,
-  "logRetentionDays": 30,
-  "historyRetentionDays": 90
+  "dataDir": "./data"
 }

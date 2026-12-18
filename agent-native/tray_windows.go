@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"embed"
 	"errors"
 	"flag"
@@ -97,6 +99,8 @@ const (
 )
 
 type uiEvent struct {
+	generation int
+	probe *probeOutcome
 	status *string
 	notice *notice
 }
@@ -113,7 +117,19 @@ type tray struct {
 	events         chan uiEvent
 	cards          []*card
 	queue          []notice
-	history        []notice
+	history        inbox
+	historyPath    string
+	historyError   bool
+	prefsPath      string
+	cfg            config
+	configErr      error
+	ctx            context.Context
+	disconnect     context.CancelFunc
+	generation     int
+	source         string
+	connectedAt    time.Time
+	center         centerWindow
+	options        settingsWindow
 	shown          map[string]bool
 	order          []string
 	status         string
@@ -156,6 +172,9 @@ func register(winClass string, inst uintptr, proc uintptr, icon uintptr) error {
 		Size: uint32(unsafe.Sizeof(wndClass{})), Proc: proc, Inst: inst, Icon: icon,
 		Cursor: call(user32, "LoadCursorW", 0, 32512), ClassName: utf16(winClass),
 	}
+	if winClass == "DeskPingPanel" {
+		c.Background = 16 // COLOR_BTNFACE + 1
+	}
 	if call(user32, "RegisterClassExW", ptr(&c)) == 0 {
 		return errors.New("cannot register desktop window class")
 	}
@@ -173,7 +192,7 @@ func main() {
 	if err != nil {
 		return
 	}
-	dir := filepath.Dir(exe)
+
 	mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
 	if mutex == 0 {
 		return
@@ -183,11 +202,30 @@ func main() {
 		return
 	}
 
-	cfgPath := filepath.Join(dir, "config.json")
+	root, rootErr := os.UserCacheDir()
+	if rootErr != nil {
+		call(user32, "MessageBoxW", 0, ptr(utf16("无法访问当前用户的本地应用目录")), ptr(utf16("DeskPing")), 0x10)
+		return
+	}
+	dir := filepath.Join(root, "DeskPing")
+	defaults, initialErr := loadConfigFile("")
+	scope := sha256.Sum256([]byte(defaults.TrustCode))
+	cfgPath := filepath.Join(dir, fmt.Sprintf("settings-%x.json", scope[:12]))
 	cfg, configErr := loadConfigFile(cfgPath)
+	if initialErr != nil {
+		configErr = initialErr
+	}
+	source := "EXE 初始配置"
+	if _, err := os.Stat(cfgPath); err == nil {
+		source = "个人设置"
+	}
+	historyPath := filepath.Join(dir, "notifications.dat")
+	history, historyErr := loadHistory(historyPath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ui := &tray{
+		cfg: cfg, configErr: configErr, prefsPath: cfgPath, source: source, ctx: ctx,
+		history: history, historyPath: historyPath, historyError: historyErr != nil,
 		events: make(chan uiEvent, 512), shown: make(map[string]bool), status: "正在启动",
 		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel, pref: settings{Duration: cfg.Duration, Sound: cfg.Sound}, dpi: 96,
 	}
@@ -198,19 +236,7 @@ func main() {
 		return
 	}
 
-	if configErr != nil {
-		ui.setStatus(configError(configErr))
-	} else if name := windowsUsername(); name == "" {
-		ui.setStatus("无法读取当前 Windows 用户")
-	} else {
-		machine, _ := os.Hostname()
-		conn := client{cfg: cfg, user: name, machine: machine}
-		conn.ui = hooks{
-			status: func(s string) { ui.post(ctx, uiEvent{status: &s}) },
-			notify: func(n notice) { ui.post(ctx, uiEvent{notice: &n}) },
-		}
-		go conn.run(ctx)
-	}
+	ui.connect()
 	if configErr == nil && cfg.valid() {
 		ui.firstAutostart()
 	}
@@ -219,6 +245,10 @@ func main() {
 		result := int32(call(user32, "GetMessageW", ptr(&m), 0, 0, 0))
 		if result <= 0 {
 			break
+		}
+		if (ui.options.hwnd != 0 && call(user32, "IsDialogMessageW", ui.options.hwnd, ptr(&m)) != 0) ||
+			(ui.center.hwnd != 0 && call(user32, "IsDialogMessageW", ui.center.hwnd, ptr(&m)) != 0) {
+			continue
 		}
 		call(user32, "TranslateMessage", ptr(&m))
 		call(user32, "DispatchMessageW", ptr(&m))
@@ -250,6 +280,9 @@ func (t *tray) setup() error {
 		return err
 	}
 	if err := register("DeskPingNativeCard", inst, syscall.NewCallback(windowProc), icon); err != nil {
+		return err
+	}
+	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), icon); err != nil {
 		return err
 	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
@@ -303,7 +336,9 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			t.tick()
 			return 0
 		case wmTray:
-			if l == wmRButtonUp || l == wmLButtonUp {
+			if l == wmLButtonUp {
+				t.showCenter()
+			} else if l == wmRButtonUp {
 				t.menu()
 			}
 			return 0
@@ -321,6 +356,8 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			call(shell, "Shell_NotifyIconW", 0, ptr(&t.icon))
 			return 0
 		}
+	} else if hwnd != 0 && (hwnd == t.center.hwnd || hwnd == t.options.hwnd) {
+		return t.panelProc(hwnd, msg, w, l)
 	} else {
 		for _, c := range t.cards {
 			if c.wnd != hwnd {
@@ -338,6 +375,7 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 				if x >= width-t.px(40) && y <= t.px(32) {
 					t.closeCard(c)
 				} else if c.n.URL != "" && t.open(c.n.URL) {
+					t.markRead(c.n.ID)
 					t.closeCard(c)
 				}
 				return 0
@@ -355,8 +393,19 @@ func (t *tray) drain() {
 	for i := 0; i < 64; i++ {
 		select {
 		case e := <-t.events:
+			if e.probe != nil {
+				t.applyProbe(e.probe)
+				continue
+			}
+			if e.generation != t.generation {
+				continue
+			}
 			if e.status != nil {
+				if strings.HasPrefix(*e.status, "已连接 ") {
+					t.connectedAt = time.Now()
+				}
 				t.setStatus(*e.status)
+				t.updateInfo()
 			}
 			if e.notice != nil {
 				t.enqueue(*e.notice)
@@ -374,7 +423,7 @@ func (t *tray) enqueue(n notice) {
 	if n.expired() {
 		return
 	}
-	if t.shown[n.ID] {
+	if t.shown[n.ID] || t.history.index(n.ID) >= 0 {
 		if n.Displayed != nil {
 			n.Displayed()
 		}
@@ -425,12 +474,8 @@ func (t *tray) displayPending() {
 			delete(t.shown, t.order[0])
 			t.order = t.order[1:]
 		}
-		hist := n
-		hist.Displayed = nil
-		t.history = append([]notice{hist}, t.history...)
-		if len(t.history) > 20 {
-			t.history = t.history[:20]
-		}
+		t.history.add(n)
+		t.historyChanged()
 		if t.pref.Sound {
 			call(user32, "MessageBeep", 0x40)
 		}
@@ -576,17 +621,9 @@ func (t *tray) menu() {
 	defer call(user32, "DestroyMenu", menu)
 	call(user32, "AppendMenuW", menu, 1, 0, ptr(utf16("状态："+t.status)))
 	call(user32, "AppendMenuW", menu, 0x800, 0, 0)
-	snapshot := append([]notice(nil), t.history...)
-	for i, n := range snapshot {
-		flags := uintptr(0)
-		if n.URL == "" {
-			flags = 1
-		}
-		call(user32, "AppendMenuW", menu, flags, uintptr(100+i), ptr(utf16(n.Received.Format("15:04")+" "+n.Title)))
-	}
-	if len(t.history) > 0 {
-		call(user32, "AppendMenuW", menu, 0x800, 0, 0)
-	}
+	call(user32, "AppendMenuW", menu, 0, 4, ptr(utf16(fmt.Sprintf("通知中心（%d 未读）", t.history.unread()))))
+	call(user32, "AppendMenuW", menu, 0, 5, ptr(utf16("网关与通知设置")))
+	call(user32, "AppendMenuW", menu, 0x800, 0, 0)
 	if !t.noAutostart {
 		flags := uintptr(0)
 		if t.autostart() {
@@ -610,8 +647,10 @@ func (t *tray) menu() {
 		showLicenses(t.root)
 	case chosen == 2:
 		call(user32, "PostMessageW", t.root, wmClose, 0, 0)
-	case chosen >= 100 && chosen-100 < uintptr(len(snapshot)):
-		t.open(snapshot[chosen-100].URL)
+	case chosen == 4:
+		t.showCenter()
+	case chosen == 5:
+		t.showSettings()
 	}
 }
 

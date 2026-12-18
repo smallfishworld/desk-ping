@@ -97,6 +97,9 @@ export const ADMIN_JS = String.raw`
 
   function stopDashboard() {
     appActive = false;
+    hideKey();
+    byId('senders').textContent = '';
+    byId('senderMsg').textContent = '';
     if (timer !== null) { clearInterval(timer); timer = null; }
     if (events !== null) { events.close(); events = null; }
     logsPaused = false;
@@ -370,10 +373,67 @@ export const ADMIN_JS = String.raw`
     }
   }
 
+  function hideKey() {
+    byId('senderKey').value = '';
+    byId('keyBox').hidden = true;
+  }
+
+  let changingSender = false;
+  async function changeSender(id, action) {
+    if (changingSender || !appActive) return;
+    if (action === 'rotate' && !window.confirm('确定重置 ' + id + ' 的密钥？旧密钥立即失效。')) return;
+    if (action === 'disable' && !window.confirm('确定停用 ' + id + '？')) return;
+    const session = token;
+    changingSender = true;
+    hideKey();
+    try {
+      const result = await api('apps', { method:'POST', body:{ id, action } });
+      if (!appActive || session !== token) return;
+      renderSenders(result.apps);
+      if (result.key) {
+        byId('senderKey').value = result.key;
+        byId('keyBox').hidden = false;
+        byId('senderKey').focus();
+      }
+      status('senderMsg', id + ' 已更新', 'ok');
+      byId('senderId').value = '';
+    } catch (e) {
+      if (appActive && session === token) status('senderMsg', e.message, 'err');
+    } finally { changingSender = false; }
+  }
+
+  function renderSenders(apps) {
+    const root = byId('senders');
+    root.textContent = apps.length ? '' : '暂无应用，添加后可接收外部推送。';
+    for (const app of apps) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('strong');
+      label.textContent = app.id + (app.enabled ? ' · 已启用' : ' · 已停用');
+      row.appendChild(label);
+      for (const [action, name] of [['rotate','重置密钥'],app.enabled ? ['disable','停用'] : ['enable','启用']]) {
+        const button = document.createElement('button');
+        button.className = 'secondary';
+        button.type = 'button';
+        button.textContent = name;
+        button.addEventListener('click', () => changeSender(app.id, action));
+        row.appendChild(button);
+      }
+      root.appendChild(row);
+    }
+  }
+
   async function loadSettings() {
+    const session = token;
     try {
       const s = await api('settings');
-      if (!appActive) return;
+      if (!appActive || token !== session) return;
+      renderSenders(s.apps || []);
+      byId('networkInfo').textContent = '监听 ' + s.host + ':' + s.port + ' · 当前心跳 ' + s.activeHeartbeatSec + ' 秒 · UDP 发现 ' + (s.discoveryPort || '关闭');
+      byId('ttlDays').value = s.queueTtlDays;
+      byId('queueLimit').value = s.maxQueuePerUser;
+      byId('auditDays').value = s.auditRetentionDays;
+      byId('heartbeat').value = s.heartbeatSec;
       byId('logDays').value = s.logRetentionDays;
       byId('histDays').value = s.historyRetentionDays;
       byId('suppressSuccess').checked = Boolean(s.suppressSuccess);
@@ -604,8 +664,15 @@ export const ADMIN_JS = String.raw`
     refresh(); history();
     return result.online ? '通知已提交，等待客户端确认。' : '已入队，收件人上线后补发。';
   });
+  byId('hideKey').addEventListener('click', hideKey);
+  byId('senderForm').addEventListener('submit', ev => {
+    ev.preventDefault();
+    return changeSender(byId('senderId').value.trim(), 'create');
+  });
   bindForm('settingsForm', 'setMsg', '正在保存并清理…', async () => {
     await api('settings', {method:'POST',body:{
+      auditRetentionDays:Number(byId('auditDays').value), queueTtlDays:Number(byId('ttlDays').value),
+      heartbeatSec:Number(byId('heartbeat').value), maxQueuePerUser:Number(byId('queueLimit').value),
       logRetentionDays:Number(byId('logDays').value),historyRetentionDays:Number(byId('histDays').value),
       suppressSuccess:byId('suppressSuccess').checked
     }});

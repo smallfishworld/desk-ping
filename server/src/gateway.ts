@@ -17,6 +17,7 @@ import {
   type RoutingMigration,
   type StoredMessage,
 } from './protocol';
+import { Management } from './management';
 import { Store } from './store';
 import { ADMIN_HTML } from './admin';
 import { ADMIN_JS } from './admin-script';
@@ -47,6 +48,7 @@ interface AgentConn {
 }
 
 export class Gateway {
+  readonly management: Management;
   private cfg: GatewayConfig;
   private store: Store;
   readonly logger: Logger;
@@ -86,13 +88,7 @@ export class Gateway {
     }
     this.logger = new Logger(cfg.dataDir);
     this.adminAuth = new AdminAuth(cfg.dataDir);
-    // 管理界面保存的保留天数覆盖配置文件默认值
-    const logDays = this.store.getSetting('logRetentionDays');
-    if (logDays) cfg.logRetentionDays = Number(logDays);
-    const histDays = this.store.getSetting('historyRetentionDays');
-    if (histDays) cfg.historyRetentionDays = Number(histDays);
-    const suppress = this.store.getSetting('suppressSuccess');
-    if (suppress !== null) cfg.suppressSuccess = suppress === '1';
+    this.management = new Management(this.store, cfg);
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
     this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: MAX_FRAME_BYTES });
     this.server.on('upgrade', (req, socket, head) => {
@@ -151,7 +147,7 @@ export class Gateway {
   private retentionTick(): void {
     const purged = this.store.purgeExpired(Date.now());
     for (const [ip, a] of this.attempts) if (a.until <= Date.now()) this.attempts.delete(ip);
-    this.store.cleanupAudit();
+    this.store.cleanupAudit(this.management.policy.auditRetentionDays);
     const histRemoved = this.store.cleanupHistory(this.cfg.historyRetentionDays);
     const logRemoved = this.logger.cleanup(this.cfg.logRetentionDays);
     if (purged || histRemoved || logRemoved) {
@@ -411,52 +407,31 @@ export class Gateway {
         }),
       });
     }
-    if (req.method === 'GET' && url.pathname === '/api/v1/admin/settings') {
+    const apps = url.pathname === '/api/v1/admin/apps';
+    if (apps || url.pathname === '/api/v1/admin/settings') {
       if (!this.checkAdmin(req, res)) return;
-      return json(res, 200, {
-        logRetentionDays: this.cfg.logRetentionDays,
-        historyRetentionDays: this.cfg.historyRetentionDays,
-        queueTtlDays: this.cfg.queueTtlDays,
-        suppressSuccess: this.cfg.suppressSuccess,
-      });
-    }
-    if (req.method === 'POST' && url.pathname === '/api/v1/admin/settings') {
-      if (!this.checkAdmin(req, res)) return;
+      res.setHeader('cache-control', 'no-store');
+      const settings = () => ({ ...this.management.policy, activeHeartbeatSec: this.cfg.heartbeatSec,
+        host: this.cfg.host, port: this.routingPort, discoveryPort: this.cfg.routing?.discoveryPort ?? 0,
+        apps: this.management.list() });
+      if (req.method === 'GET') return json(res, 200, apps ? { apps: this.management.list() } : settings());
+      if (req.method !== 'POST') return json(res, 405, { error: 'method' });
       return readBody(req, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
-        let input: { logRetentionDays?: number; historyRetentionDays?: number; suppressSuccess?: boolean };
+        if (!this.checkAdmin(req, res)) return;
+        let data: unknown;
+        try { data = JSON.parse(body); } catch { return json(res, 400, { error: 'bad json' }); }
         try {
-          input = JSON.parse(body) as typeof input;
-        } catch {
-          return json(res, 400, { error: 'bad json' });
-        }
-        if (!input || typeof input !== 'object' || Array.isArray(input) ||
-            [input.logRetentionDays, input.historyRetentionDays].some(
-              (d) => d !== undefined && (!Number.isSafeInteger(d) || d < 0)) ||
-            (input.suppressSuccess !== undefined && typeof input.suppressSuccess !== 'boolean')) {
-          return json(res, 400, { error: 'invalid settings' });
-        }
-        if (input.logRetentionDays !== undefined) {
-          this.cfg.logRetentionDays = Math.max(0, Math.floor(input.logRetentionDays));
-          this.store.setSetting('logRetentionDays', String(this.cfg.logRetentionDays));
-        }
-        if (input.historyRetentionDays !== undefined) {
-          this.cfg.historyRetentionDays = Math.max(0, Math.floor(input.historyRetentionDays));
-          this.store.setSetting('historyRetentionDays', String(this.cfg.historyRetentionDays));
-        }
-        if (input.suppressSuccess !== undefined) {
-          this.cfg.suppressSuccess = Boolean(input.suppressSuccess);
-          this.store.setSetting('suppressSuccess', this.cfg.suppressSuccess ? '1' : '0');
-        }
-        this.logger.info(
-          `设置更新：日志保留 ${this.cfg.logRetentionDays} 天，记录保留 ${this.cfg.historyRetentionDays} 天，成功通知抑制 ${this.cfg.suppressSuccess ? '开' : '关'}`,
-        );
-        this.retentionTick();
-        json(res, 200, {
-          logRetentionDays: this.cfg.logRetentionDays,
-          historyRetentionDays: this.cfg.historyRetentionDays,
-          suppressSuccess: this.cfg.suppressSuccess,
-        });
+          if (apps) {
+            const result = this.management.change(data);
+            if (!result) return json(res, 400, { error: '请检查应用标识是否重复、操作是否有效' });
+            return json(res, 200, result);
+          }
+          if (!this.management.update(data, this.cfg)) return json(res, 400, { error: 'invalid settings' });
+          this.retentionTick();
+          this.logger.info('管理后台已更新通知与清理策略');
+          json(res, 200, settings());
+        } catch { json(res, 503, { error: '请检查存储并重新载入设置' }); }
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
@@ -518,8 +493,7 @@ export class Gateway {
   private appForKey(req: http.IncomingMessage): string | null {
     const key = req.headers['x-api-key'];
     if (typeof key !== 'string' || !key.trim() || key === 'change-me' || key === '请改成随机长密钥') return null;
-    const app = this.cfg.apps.find((a) => timingSafeEqual(a.key, key));
-    return app ? app.id : null;
+    return this.management.identify(key);
   }
 
   private handleNotify(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -625,6 +599,10 @@ export class Gateway {
         return;
       }
       if (!conn) {
+        if ((msg as {type:string}).type === 'probe') {
+          ws.send(JSON.stringify({ type: 'deskping_ready', v: PROTOCOL_VERSION }));
+          return;
+        }
         if (msg.type === 'routing_verify') {
           const host = this.cfg.routing?.advertiseHost;
           if (!this.routing || !host || routingVerified || host !== routingSocketIPv4(req.socket.localAddress) ||

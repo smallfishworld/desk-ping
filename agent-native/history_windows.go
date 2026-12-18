@@ -1,0 +1,61 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// DPAPI binds notification text and report URLs to this Windows user.
+func protectHistory(data []byte, decrypt bool) ([]byte, error) {
+	if len(data) == 0 || len(data) > 16<<20 {
+		return nil, errors.New("通知记录大小异常")
+	}
+	src := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
+	var dst windows.DataBlob
+	var err error
+	if decrypt {
+		err = windows.CryptUnprotectData(&src, nil, nil, 0, nil, 1, &dst)
+	} else {
+		err = windows.CryptProtectData(&src, nil, nil, 0, nil, 1, &dst)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer windows.LocalFree(windows.Handle(uintptr(unsafe.Pointer(dst.Data))))
+	return append([]byte(nil), unsafe.Slice(dst.Data, dst.Size)...), nil
+}
+
+func loadHistory(path string) (inbox, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := protectHistory(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	var h inbox
+	if err := json.Unmarshal(data, &h); err != nil {
+		return nil, err
+	}
+	return h[:min(100, len(h))], nil
+}
+
+func (h inbox) save(path string) error {
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	data, err := protectHistory(raw, false)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(path, data)
+}

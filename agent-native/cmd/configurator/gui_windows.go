@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,6 +87,8 @@ type form struct {
 }
 
 var ui form
+var probeResult = make(chan error, 1)
+var testingEndpoint bool
 
 const (
 	selectInput    = 101
@@ -147,7 +150,7 @@ func (f *form) button(value string, x, y, w int, style, id uintptr) uintptr {
 	return f.control("Button", value, x, y, w, 27, 0x00010000|style, id)
 }
 func (f *form) makeControls() {
-	f.label("选择同批未签名的通用客户端。配置只保存在新 EXE，工具不联网。", 20, 20, 630, 24)
+	f.label("选择同批未签名的通用客户端。配置只保存在新 EXE，仅点击测试时连接网关。", 20, 20, 630, 24)
 	f.label("通用模板", 20, 61, 100, 24)
 	f.input = f.edit("", 135, 56, 415)
 	f.button("浏览…", 560, 56, 90, 0, selectInput)
@@ -172,6 +175,7 @@ func (f *form) makeControls() {
 	f.duration = f.edit("8", 135, 300, 84)
 	f.sound = f.button("通知提示音", 235, 300, 130, 3, 0)
 	f.label("局域网 HTTP / WS 不加密。工具只生成一个新文件，不修改通用模板。", 20, 349, 630, 24)
+	f.button("测试连接", 20, 388, 115, 0, 108)
 	f.button("生成预配置 EXE", 467, 388, 184, 1, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
@@ -313,8 +317,27 @@ func (f *form) run() {
 
 func wndProc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
+	case 0x8008:
+		testingEndpoint = false
+		if err := takeProbeResult(); err != nil {
+			set(ui.localHint, err.Error())
+		} else {
+			set(ui.localHint, "提交测试的地址验证通过。修改配置后请重新测试。")
+		}
+		return 0
 	case 0x0111: // WM_COMMAND
 		switch w & 0xffff {
+		case 108:
+			if !testingEndpoint {
+				params := ui.parameters()
+				testingEndpoint = true
+				set(ui.localHint, "正在验证网关…")
+				go func() {
+					probeResult <- provision.Probe(context.Background(), params)
+					win(user, "PostMessageW", hwnd, 0x8008, 0, 0)
+				}()
+			}
+			return 0
 		case readLocal:
 			ui.localSnapshot = readLocalEndpoints()
 			ui.refreshLocalChoices()
@@ -347,4 +370,13 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 		return 0
 	}
 	return win(user, "DefWindowProcW", hwnd, msg, w, l)
+}
+
+func takeProbeResult() error {
+	select {
+	case result := <-probeResult:
+		return result
+	default:
+		return fmt.Errorf("未收到测试结果")
+	}
 }

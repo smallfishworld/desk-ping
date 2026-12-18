@@ -50,20 +50,16 @@ export function loadConfig(configPath?: string): GatewayConfig {
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
   if (process.env.DESKPING_HOST) cfg.host = process.env.DESKPING_HOST;
   if (process.env.DESKPING_DATA_DIR) cfg.dataDir = process.env.DESKPING_DATA_DIR;
-  if (typeof cfg.host !== 'string' || !cfg.host.trim() || typeof cfg.adminKey !== 'string' ||
-      typeof cfg.suppressSuccess !== 'boolean' ||
-      [cfg.logRetentionDays, cfg.historyRetentionDays].some((n) => !Number.isSafeInteger(n) || n < 0))
-    throw new Error('请检查 host、adminKey、抑制开关及日志/历史保留天数');
-  if (!Array.isArray(cfg.apps) || cfg.apps.some((app) => !app || typeof app.id !== 'string' || !app.id.trim() ||
-      typeof app.key !== 'string' || !app.key.trim() || ['change-me', '请改成随机长密钥'].includes(app.key)) ||
-      new Set(cfg.apps.map((app) => app.key)).size !== cfg.apps.length)
-    throw new Error('请为每个应用配置不同的 apps[].key，不能使用示例密钥');
-  if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535 ||
-      !Number.isSafeInteger(cfg.maxQueuePerUser) || cfg.maxQueuePerUser <= 0 ||
-      !Number.isSafeInteger(cfg.heartbeatSec) || cfg.heartbeatSec < 1 || cfg.heartbeatSec > 86400 ||
-      !Number.isSafeInteger(cfg.queueTtlDays) || cfg.queueTtlDays <= 0)
-    throw new Error('请检查端口、心跳、队列上限及保留天数配置');
+  if (typeof cfg.dataDir !== 'string' || !cfg.dataDir.trim()) throw new Error('dataDir 必须是非空路径');
+  if (typeof cfg.host !== 'string' || !cfg.host.trim() || typeof cfg.adminKey !== 'string')
+    throw new Error('请检查 host、adminKey');
+  if (!Number.isInteger(cfg.port) || cfg.port < (process.env.DESKPING_TEST_EPHEMERAL === '1' ? 0 : 1) || cfg.port > 65535)
+    throw new Error('端口必须为 1–65535');
   validateLanBinding(cfg);
+  for (const key of Object.keys(fromFile)) {
+    if (!['host','port','dataDir','adminKey','routing'].includes(key))
+      throw new Error('未知配置字段 ' + key + '；可用字段：' + 'host、port、dataDir、adminKey、routing。应用与业务策略请在管理后台配置');
+  }
   validateRoutingBinding(cfg);
   return cfg;
 }
