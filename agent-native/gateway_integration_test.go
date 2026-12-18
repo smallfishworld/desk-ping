@@ -3,11 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -21,46 +17,16 @@ import (
 	"time"
 )
 
-// Gated real-process test uses only a synthetic localhost gateway and its repository fixture TLS key.
+// Gated real-process test uses only a synthetic localhost HTTP gateway.
 func TestRealDeskPingGatewayRedelivery(t *testing.T) {
-	for _, scheme := range []string{"https", "http"} {
-		t.Run(scheme, func(t *testing.T) { runRealDeskPingGatewayRedelivery(t, scheme) })
-	}
-}
-
-func runRealDeskPingGatewayRedelivery(t *testing.T, scheme string) {
 	entry := os.Getenv("DESKPING_GATEWAY_TEST_ENTRY")
 	if entry == "" {
 		t.Skip("build server and set DESKPING_GATEWAY_TEST_ENTRY for live gateway test")
 	}
 	dir := t.TempDir()
-	fixture, err := filepath.Abs("../server/test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPath := filepath.Join(fixture, "fixtures-cert.pem")
-	key := filepath.Join(fixture, "fixtures-key.pem")
-	certBytes, err := os.ReadFile(certPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(certBytes)
-	if block == nil {
-		t.Fatal("missing fixture certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fingerprint := sha256.Sum256(cert.Raw)
 	path := filepath.Join(dir, "config.json")
-	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0, "discoveryPort": 0, "transport": scheme,
+	jsonConfig := map[string]any{"host": "127.0.0.1", "port": 0, "allowHttpLan": "trusted",
 		"apps": []map[string]string{{"id": "fixture", "key": "fixture-send-test-key"}}, "adminKey": "fixture-admin-test-key"}
-	if scheme == "https" {
-		jsonConfig["tls"] = map[string]string{"cert": certPath, "key": key}
-	} else {
-		jsonConfig["allowHttpLan"] = "trusted"
-	}
 	raw, _ := json.Marshal(jsonConfig)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -98,13 +64,10 @@ func runRealDeskPingGatewayRedelivery(t *testing.T, scheme string) {
 	case <-ctx.Done():
 		t.Fatal("gateway start timeout")
 	}
-	cfg := config{Host: "127.0.0.1", Port: port, TLS: scheme == "https", AllowHTTP: scheme == "http", Duration: 8}
-	if cfg.TLS {
-		cfg.Fingerprint = hex.EncodeToString(fingerprint[:])
-	}
+	cfg := config{Host: "127.0.0.1", Port: port, Duration: 8}
 	httpc := httpClient(cfg)
-	base := scheme + "://" + net.JoinHostPort(cfg.Host, strconv.Itoa(port))
-	report := scheme + "://example.test/r/1"
+	base := "http://" + net.JoinHostPort(cfg.Host, strconv.Itoa(port))
+	report := "http://example.test/r/1"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/notify",
 		strings.NewReader(`{"items":[{"receiverUid":"fixture","title":"已审阅","url":"`+report+`"}]}`))
 	if err != nil {
@@ -123,7 +86,7 @@ func runRealDeskPingGatewayRedelivery(t *testing.T, scheme string) {
 	}
 
 	popup := make(chan notice, 1)
-	client := client{cfg: cfg, user: "fixture", ui: hooks{status: func(string) {}, prefs: func(settings) {}, notify: func(n notice) { popup <- n }}}
+	client := client{cfg: cfg, user: "fixture", ui: hooks{status: func(string) {}, notify: func(n notice) { popup <- n }}}
 	first, stop := context.WithCancel(ctx)
 	old := make(chan error, 1)
 	go func() { old <- client.session(first) }()

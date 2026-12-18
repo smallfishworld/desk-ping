@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import * as dgram from 'node:dgram';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as https from 'node:https';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { isPrivateLanAddress, loadConfig, type GatewayConfig } from '../src/config';
-import { fingerprintOfPem, Gateway } from '../src/gateway';
+import { Gateway } from '../src/gateway';
 import { Logger } from '../src/logger';
 import { Store } from '../src/store';
 
@@ -25,7 +24,6 @@ function baseCfg(dataDir: string, extra: Partial<GatewayConfig> = {}): GatewayCo
     queueTtlDays: 7,
     maxQueuePerUser: 200,
     heartbeatSec: 30,
-    discoveryPort: 0,
     logRetentionDays: 30,
     historyRetentionDays: 90,
     suppressSuccess: false,
@@ -106,86 +104,6 @@ test('心跳超时判定离线，正常 pong 保持在线', async () => {
     assert.equal(alive.ws.readyState, WebSocket.OPEN, '正常 pong 应保持在线');
     alive.ws.close();
     silent.ws.close();
-  } finally {
-    await gw.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('UDP 广播探测响应', async (t) => {
-  const dir = tmpDir();
-  const discoveryPort = 49400 + Math.floor(Math.random() * 500);
-  const cert = path.join(__dirname, '..', '..', 'test', 'fixtures-cert.pem');
-  const key = path.join(__dirname, '..', '..', 'test', 'fixtures-key.pem');
-  const gw = new Gateway(baseCfg(dir, { discoveryPort, tls: { cert, key } }));
-  const port = await gw.start();
-  try {
-    const reply = await new Promise<any>((resolve, reject) => {
-      const udp = dgram.createSocket('udp4');
-      const timer = setTimeout(() => {
-        udp.close();
-        reject(new Error('discovery timeout'));
-      }, 3000);
-      udp.on('message', (data) => {
-        clearTimeout(timer);
-        udp.close();
-        resolve(JSON.parse(data.toString()));
-      });
-      udp.on('error', (e: NodeJS.ErrnoException) => {
-        clearTimeout(timer);
-        udp.close();
-        reject(e);
-      });
-      udp.send('DESKPING_DISCOVER v1', discoveryPort, '127.0.0.1', (err) => {
-        if (err) {
-          clearTimeout(timer);
-          udp.close();
-          reject(err);
-        }
-      });
-    }).catch((e: NodeJS.ErrnoException) => {
-      // 部分沙箱/防火墙环境禁止 UDP 发送（如本机 VM），跳过而非失败；CI 与真实内网可测
-      if (e.code === 'EPERM' || e.code === 'EACCES') return null;
-      throw e;
-    });
-    if (reply === null) {
-      t.skip('当前环境禁止 UDP 发送，跳过探测测试');
-      return;
-    }
-    assert.equal(reply.service, 'desk-ping');
-    assert.equal(reply.port, port);
-    assert.equal(reply.tls, true);
-  } finally {
-    await gw.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('TLS 模式：HTTPS 接口可用，指纹与证书一致', async () => {
-  const dir = tmpDir();
-  const certPath = path.join(__dirname, '..', '..', 'test', 'fixtures-cert.pem');
-  const keyPath = path.join(__dirname, '..', '..', 'test', 'fixtures-key.pem');
-  const gw = new Gateway(baseCfg(dir, { tls: { cert: certPath, key: keyPath } }));
-  const port = await gw.start();
-  try {
-    assert.equal(gw.tlsEnabled, true);
-    const expected = fingerprintOfPem(fs.readFileSync(certPath, 'utf8'));
-    assert.equal(gw.certFingerprint, expected);
-    const body = await new Promise<string>((resolve, reject) => {
-      https
-        .get({ host: '127.0.0.1', port, path: '/healthz', rejectUnauthorized: false }, (res) => {
-          let data = '';
-          res.on('data', (c) => (data += c));
-          res.on('end', () => resolve(data));
-        })
-        .on('error', reject);
-    });
-    assert.match(body, /"ok":true/);
-    // WSS 注册 + 推送
-    const agent = await connectAgent(`https://127.0.0.1:${port}`, 'tlsuser');
-    await sleep(200);
-    assert.ok(agent.messages.some((m) => m.type === 'registered'));
-    agent.ws.close();
   } finally {
     await gw.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -322,18 +240,6 @@ test('管理员改密关闭旧日志流，重新连接后关闭网关不阻塞',
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('TLS 配对与证书链：配置不完整不降级，指纹只取叶证书', () => {
-  const dir = tmpDir();
-  try {
-    const cert = path.join(__dirname, '..', '..', 'test', 'fixtures-cert.pem');
-    assert.throws(() => new Gateway(baseCfg(dir, { tls: { cert, key: '' } })), /TLS/);
-    const pem = fs.readFileSync(cert, 'utf8');
-    assert.equal(fingerprintOfPem(pem + '\n' + pem), fingerprintOfPem(pem));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('显式指定的配置不可缺失，不使用示例密钥启动', () => {
   const dir = tmpDir();
   try {
@@ -353,20 +259,48 @@ test('Windows PowerShell 生成的 UTF-8 BOM 配置可直接读取', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('显式协议配置：HTTPS 无证书拒绝，非回环明文需另行允许', () => {
+test('旧 TLS 或宽松的明文选项不会自动迁移，拒绝启动时不改写数据', () => {
   const dir = tmpDir();
+  const config = path.join(dir, 'config.json');
+  const store = new Store(dir);
+  store.setSetting('notificationPolicy', '{"revision":9}');
+  store.close();
+  const database = path.join(dir, 'desk-ping.db');
+  const before = fs.readFileSync(database);
   try {
-    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'https' })), /不会自动降级/);
-    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'http', host: '0.0.0.0' })), /allowHttpLan/);
-    assert.throws(() => new Gateway(baseCfg(dir, { transport: 'http', tls: { cert: 'stub', key: 'stub' } })), /不能同时配置/);
+    for (const [legacy, message] of [
+      [{ transport:'https' }, /不会自动降级/],
+      [{ tls:null }, /不会自动降级/],
+      [{ tls:{ cert:'old-cert.pem', key:'old-key.pem' }, transport:'http' }, /不会自动降级/],
+      [{ allowHttpLan:true }, /不会自动扩大权限/],
+      [{ discoveryPort:49321 }, /UDP 自动发现已停用/],
+    ] as const) {
+      const raw = JSON.stringify({ dataDir:dir, ...legacy });
+      fs.writeFileSync(config, raw);
+      assert.throws(() => loadConfig(config), message);
+      assert.throws(() => new Gateway({ ...baseCfg(dir), ...legacy } as GatewayConfig), message);
+      const cli = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js')], {
+        env: {...process.env, DESKPING_CONFIG:config}, encoding:'utf8', timeout:5000,
+      });
+      assert.equal(cli.status,1,cli.stderr);
+      assert.match(cli.stderr,message);
+      assert.doesNotMatch(cli.stdout,/网关启动/);
+      assert.deepEqual(fs.readFileSync(database),before);
+      assert.equal(fs.readFileSync(config,'utf8'),raw);
+      assert.equal(fs.existsSync(path.join(dir,'管理员初始密码.txt')),false);
+    }
+    assert.throws(() => new Gateway(baseCfg(dir, { host:'0.0.0.0' })), /allowHttpLan/);
+    assert.throws(() => new Gateway(baseCfg(dir, { host:'192.0.2.20', allowHttpLan:'trusted' })), /只能监听私网/);
+    fs.writeFileSync(config, JSON.stringify({ dataDir:dir, transport:'http', discoveryPort:0, allowHttpLan:'trusted' }));
+    assert.equal(loadConfig(config).allowHttpLan,'trusted');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir,{recursive:true,force:true});
   }
 });
 
-test('HTTP 局域网不接收密码或发送密钥；同机路径正常', async () => {
+test('默认只允许本机，拒绝未经显式配置的局域网 HTTP 请求', async () => {
   const dir = tmpDir();
-  const gw = new Gateway(baseCfg(dir, {transport:'http',allowHttpLan:true}));
+  const gw = new Gateway(baseCfg(dir));
   // Use a fixture request address while sending through the live loopback HTTP server.
   let remote = true;
   const server = (gw as unknown as {server: import('node:http').Server}).server;
@@ -385,7 +319,7 @@ test('HTTP 局域网不接收密码或发送密钥；同机路径正常', async 
     });
     assert.equal((await request('/api/v1/admin/login')).status,403);
     assert.equal((await request('/api/v1/notify')).status,403);
-    assert.equal((await fetch(url + '/healthz')).status,200);
+    assert.equal((await fetch(url + '/healthz')).status,403);
     remote = false;
     // Do not reuse a socket whose address was overridden for the synthetic remote case.
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -404,11 +338,13 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
   for (const source of ['example.test', '0.0.0.0', '192.0.2.20', '::ffff:192.0.2.20', '2001:db8::1', '172.32.0.1'])
     assert.equal(isPrivateLanAddress(source), false, source);
   const dir = tmpDir();
-  const gw = new Gateway(baseCfg(dir, { transport:'http', allowHttpLan:'trusted' }));
+  const gw = new Gateway(baseCfg(dir, { allowHttpLan:'trusted' }));
   const server = (gw as unknown as { server: import('node:http').Server }).server;
-  let peer = '192.168.1.5';
-  const address = (req: import('node:http').IncomingMessage) =>
+  let peer = '192.168.1.5', target = '192.168.1.42';
+  const address = (req: import('node:http').IncomingMessage) => {
     Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
+    Object.defineProperty(req.socket, 'localAddress', { value: target, configurable: true });
+  };
   server.prependListener('request', address);
   server.prependListener('upgrade', address);
   const port = await gw.start();
@@ -427,6 +363,13 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     }
     throw new Error('fixture did not reach requested state');
   };
+  const wsDenied = (headers?: Record<string,string>) => new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { headers });
+    ws.once('error', reject);
+    ws.once('close', (code) => {
+      try { assert.equal(code, 1008); resolve(); } catch (e) { reject(e); }
+    });
+  });
   try {
     assert.equal((await get('/admin')).status, 200);
     assert.equal((await get('/admin/app.js')).status, 200);
@@ -442,7 +385,9 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     assert.equal((await post('/api/v1/admin/change-password', {newPassword:'fixture-private-admin-pass'}, auth)).status,200);
     assert.deepEqual(await (await get('/api/v1/admin/session', auth)).json(), {mustChange:false});
     assert.equal((await get('/api/v1/admin/overview', auth)).status,200);
+    assert.equal((await get('/api/v1/admin/notification-policy')).status,401);
     assert.equal((await get('/api/v1/admin/notification-policy', auth)).status,403);
+    assert.equal((await post('/api/v1/admin/notification-policy', { durationSec:4, sound:true }, auth)).status,403);
     assert.equal((await post('/api/v1/admin/migrate', { host:'other', port:8443 }, auth)).status,403);
 
     const report = 'http://192.168.1.42:3000/reports/fixture';
@@ -467,7 +412,14 @@ test('trusted HTTP LAN scopes actual sockets and preserves management, sender ke
     agent.ws.close();
 
     assert.equal((await get('/admin', { 'x-forwarded-for':'192.168.1.6' })).status,403);
+    assert.equal((await get('/admin', { origin:'http://other.example.test' })).status,403);
+    await wsDenied({ Origin:base });
+    await wsDenied({ 'X-Forwarded-For':'192.168.1.6' });
+    target = '192.0.2.20';
+    assert.equal((await get('/admin')).status,403);
+    target = '192.168.1.42';
     peer = '192.0.2.20';
+    await wsDenied();
     assert.equal((await get('/admin')).status,403);
     assert.equal((await get('/healthz')).status,403);
     assert.equal((await post('/api/v1/notify', {items:[]}, {'x-api-key':'k'})).status,403);

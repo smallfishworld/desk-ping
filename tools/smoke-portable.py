@@ -54,7 +54,7 @@ def smoke(archive):
             with (root / relative).open("rb") as stream:
                 assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, relative
 
-        config = {"host": "127.0.0.1", "port": 0, "discoveryPort": 0,
+        config = {"host": "127.0.0.1", "port": 0,
                   "apps": [{"id": "fixture", "key": "fixture-test-key"}]}
         (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("DESKPING_") and k not in ("NODE_OPTIONS", "NODE_PATH")}

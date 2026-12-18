@@ -1,10 +1,7 @@
 import * as crypto from 'node:crypto';
-import * as dgram from 'node:dgram';
-import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as https from 'node:https';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopback, isPrivateLanAddress, validateTransport, type GatewayConfig } from './config';
+import { isLoopback, isPrivateLanAddress, validateLanBinding, type GatewayConfig } from './config';
 import {
   PROTOCOL_VERSION,
   toNotifyMessage,
@@ -16,7 +13,6 @@ import {
   type StoredMessage,
 } from './protocol';
 import { Store } from './store';
-import { MAX_POLICY_REVISION, parsePreferences, readNotificationPolicy, type NotificationPolicy } from './notification-policy';
 import { ADMIN_HTML } from './admin';
 import { ADMIN_JS } from './admin-script';
 import { AdminAuth } from './admin-auth';
@@ -36,32 +32,25 @@ interface AgentConn {
   ip: string;
   connectedAt: number;
   lastSeen: number;
-  supportsPolicy: boolean;
-  policyAckRevision: number | null;
 }
 
 export class Gateway {
   private cfg: GatewayConfig;
   private store: Store;
-  private policy: NotificationPolicy;
   readonly logger: Logger;
   readonly adminAuth: AdminAuth;
-  private server: http.Server | https.Server;
-  private wss: WebSocketServer;
+  private server: http.Server;
+  private wsServer: WebSocketServer;
   private agents = new Map<string, Set<AgentConn>>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private purgeTimer: NodeJS.Timeout | null = null;
-  private udp: dgram.Socket | null = null;
   private readonly streams = new Set<http.ServerResponse>();
   private stopping = false;
-  readonly tlsEnabled: boolean;
-  readonly certFingerprint: string | null;
 
   constructor(cfg: GatewayConfig) {
-    this.tlsEnabled = validateTransport(cfg);
+    validateLanBinding(cfg);
     this.cfg = cfg;
     this.store = new Store(cfg.dataDir);
-    this.policy = readNotificationPolicy(this.store.getSetting("notificationPolicy"));
     this.logger = new Logger(cfg.dataDir);
     this.adminAuth = new AdminAuth(cfg.dataDir);
     // 管理界面保存的保留天数覆盖配置文件默认值
@@ -71,17 +60,9 @@ export class Gateway {
     if (histDays) cfg.historyRetentionDays = Number(histDays);
     const suppress = this.store.getSetting('suppressSuccess');
     if (suppress !== null) cfg.suppressSuccess = suppress === '1';
-    if (this.tlsEnabled) {
-      const certPem = fs.readFileSync(cfg.tls!.cert, 'utf8');
-      const keyPem = fs.readFileSync(cfg.tls!.key, 'utf8');
-      this.certFingerprint = fingerprintOfPem(certPem);
-      this.server = https.createServer({ cert: certPem, key: keyPem }, (req, res) => this.handleHttp(req, res));
-    } else {
-      this.certFingerprint = null;
-      this.server = http.createServer((req, res) => this.handleHttp(req, res));
-    }
-    this.wss = new WebSocketServer({ server: this.server, path: '/ws', maxPayload: 64 * 1024 });
-    this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
+    this.server = http.createServer((req, res) => this.handleHttp(req, res));
+    this.wsServer = new WebSocketServer({ server: this.server, path: '/ws', maxPayload: 64 * 1024 });
+    this.wsServer.on('connection', (ws, req) => this.handleConnection(ws, req));
   }
 
   async start(): Promise<number> {
@@ -100,7 +81,6 @@ export class Gateway {
     if (this.adminAuth.generatedInitialPassword) {
       this.logger.warn(`首次启动：管理员初始密码已生成并保存到 ${this.adminAuth.initialPasswordPath}，登录管理界面后须立即修改`);
     }
-    await this.startDiscovery(port);
     return port;
   }
 
@@ -109,10 +89,9 @@ export class Gateway {
     for (const res of this.streams) res.end();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.purgeTimer) clearInterval(this.purgeTimer);
-    if (this.udp) this.udp.close();
     for (const set of this.agents.values()) for (const a of set) a.ws.terminate();
-    for (const client of this.wss.clients) client.terminate();
-    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+    for (const client of this.wsServer.clients) client.terminate();
+    await new Promise<void>((resolve) => this.wsServer.close(() => resolve()));
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
     this.store.close();
   }
@@ -143,14 +122,12 @@ export class Gateway {
     }
     const allowedHttpSource = isLocalAdminRequest(req) ||
       (this.cfg.allowHttpLan === 'trusted' && isDirectPrivateRequest(req) && sameHttpOrigin(req));
-    if (!this.tlsEnabled && !allowedHttpSource && !(
-      req.method === 'GET' && url.pathname === '/healthz' && this.cfg.allowHttpLan === true && isDirectPrivateRequest(req)
-    )) {
+    if (!allowedHttpSource) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/admin')) {
         res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>DeskPing · HTTP 访问限制</title>' +
           '<main><h1>当前不允许这个来源访问 HTTP 管理</h1><p>在网关本机使用 http://127.0.0.1:&lt;端口&gt;/admin。' +
-          '需要从另一台电脑使用时，请在可信局域网配置 allowHttpLan: "trusted"，或使用 HTTPS。</p></main></html>');
+          '需要从另一台电脑使用时，请在可信局域网配置 allowHttpLan: "trusted"。</p></main></html>');
         return;
       }
       return json(res, 403, { error: 'HTTP 访问未启用或来源不在允许范围；可信局域网请设置 allowHttpLan: "trusted"' });
@@ -162,8 +139,8 @@ export class Gateway {
       return this.handleNotify(req, res);
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/migrate') {
-      if (!this.tlsEnabled) return json(res, 403, { error: '地址迁移仅支持 HTTPS/WSS' });
-      return this.handleMigrate(req, res);
+      if (!this.checkAdmin(req, res)) return;
+      return json(res, 403, { error: '远程地址迁移已停用，请使用配置工具重新生成客户端。' });
     }
     if (req.method === 'GET' && url.pathname === '/admin/app.js') {
       res.writeHead(200, {
@@ -271,24 +248,8 @@ export class Gateway {
       });
     }
     if (url.pathname === '/api/v1/admin/notification-policy' && (req.method === 'GET' || req.method === 'POST')) {
-      if (!this.checkPolicyAdmin(req, res)) return;
-      if (req.method === 'GET') return json(res, 200, this.policyStatus());
-      return readBody(req, (err, body) => {
-        if (err) return json(res, 400, { error: err.message });
-        if (!this.checkPolicyAdmin(req, res)) return;
-        let preferences;
-        try { preferences = parsePreferences(JSON.parse(body)); }
-        catch { return json(res, 400, { error: 'bad json' }); }
-        if (preferences === undefined) return json(res, 400, { error: '只允许声音和 3–60 秒显示时长' });
-        if (this.policy.revision >= MAX_POLICY_REVISION)
-          return json(res, 409, { error: '通知设置版本已达到上限，请联系管理员' });
-        const updated = { revision: this.policy.revision + 1, preferences };
-        this.store.setSetting('notificationPolicy', JSON.stringify(updated));
-        this.policy = updated;
-        for (const set of this.agents.values()) for (const agent of set) this.sendPolicy(agent);
-        this.store.audit('notification_policy_updated', `revision=${updated.revision} enabled=${preferences !== null}`);
-        json(res, 200, this.policyStatus());
-      });
+      if (!this.checkAdmin(req, res)) return;
+      return json(res, 403, { error: '远程通知设置已停用，请在客户端本地配置声音和时长。' });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/settings') {
       if (!this.checkAdmin(req, res)) return;
@@ -348,12 +309,9 @@ export class Gateway {
           agentVersion: a.agentVersion,
           ip: a.ip,
           connectedAt: a.connectedAt,
-          supportsPolicy: a.supportsPolicy,
-          policyApplied: a.supportsPolicy && a.policyAckRevision === this.policy.revision,
         })),
       );
       return json(res, 200, {
-        tls: this.tlsEnabled,
         agents,
         queue: this.store.queueStats(),
         audit: this.store.recentAudit(50),
@@ -379,7 +337,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: this.canDeliverLinks() ? item.url || null : null,
+          url: item.url || null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -434,7 +392,7 @@ export class Gateway {
           receiver,
           title: item.title,
           body: item.body ?? '',
-          url: this.canDeliverLinks() ? item.url || null : null,
+          url: item.url || null,
           level: item.level ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
@@ -480,69 +438,11 @@ export class Gateway {
     return false;
   }
 
-  private handleMigrate(req: http.IncomingMessage, res: http.ServerResponse): void {
-    if (!this.checkAdmin(req, res)) return;
-    readBody(req, (err, body) => {
-      if (err) return json(res, 400, { error: err.message });
-      let target: { host?: string; port?: number };
-      try {
-        target = JSON.parse(body) as { host?: string; port?: number };
-      } catch {
-        return json(res, 400, { error: 'bad json' });
-      }
-      if (!target || typeof target.host !== 'string' || !/^[\p{L}\p{N}._:-]+$/u.test(target.host) ||
-          typeof target.port !== 'number' || !Number.isInteger(target.port) || target.port < 1 || target.port > 65535)
-        return json(res, 400, { error: 'invalid host or port' });
-      const msg: GatewayMessage = { type: 'migrate', v: PROTOCOL_VERSION, host: target.host, port: target.port };
-      let sent = 0;
-      for (const set of this.agents.values()) {
-        for (const a of set) {
-          send(a.ws, msg);
-          sent++;
-        }
-      }
-      this.store.audit('migrate', `${target.host}:${target.port} -> ${sent} agents`);
-      json(res, 200, { sent });
-    });
-  }
-
-  private checkPolicyAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
-    if (!this.tlsEnabled) {
-      json(res, 403, { error: '通知设置管理仅支持 HTTPS' });
-      return false;
-    }
-    const auth = req.headers.authorization;
-    if (typeof auth !== 'string' || !auth.startsWith('Bearer ') || !this.adminAuth.checkToken(auth.slice(7))) {
-      json(res, 401, { error: '请用管理员账号登录' });
-      return false;
-    }
-    return this.checkAdmin(req, res);
-  }
-
-  private policyStatus(): NotificationPolicy & { supportedOnline: number; appliedOnline: number } {
-    let supportedOnline = 0;
-    let appliedOnline = 0;
-    for (const set of this.agents.values()) for (const agent of set) {
-      if (!agent.supportsPolicy) continue;
-      supportedOnline++;
-      if (agent.policyAckRevision === this.policy.revision) appliedOnline++;
-    }
-    return { ...this.policy, supportedOnline, appliedOnline };
-  }
-
-  private sendPolicy(agent: AgentConn): void {
-    if (!agent.supportsPolicy) return;
-    send(agent.ws, {
-      type: 'notificationPolicy', v: PROTOCOL_VERSION, revision: this.policy.revision,
-      durationSec: this.policy.preferences?.durationSec ?? null,
-      sound: this.policy.preferences?.sound ?? null,
-    });
-  }
-
   // ---------- WebSocket ----------
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
-    if (!this.tlsEnabled && (req.headers.origin !== undefined || hasForwardingHeaders(req) ||
-      !(this.cfg.allowHttpLan ? isDirectPrivateRequest(req) : isLoopback(req.socket.remoteAddress ?? '')))) {
+    if (req.headers.origin !== undefined || hasForwardingHeaders(req) ||
+      !(this.cfg.allowHttpLan === 'trusted' ? isDirectPrivateRequest(req) :
+        isLoopback(req.socket.remoteAddress ?? '') && isLoopback(req.socket.localAddress ?? ''))) {
       ws.close(1008, 'unencrypted recipient connections must come directly from the permitted LAN');
       return;
     }
@@ -580,8 +480,6 @@ export class Gateway {
           ip: req.socket.remoteAddress ?? '',
           connectedAt: Date.now(),
           lastSeen: Date.now(),
-          supportsPolicy: this.tlsEnabled && msg.notificationPolicy === true,
-          policyAckRevision: null,
         };
         if (!this.agents.has(username)) this.agents.set(username, new Set());
         this.agents.get(username)!.add(conn);
@@ -596,10 +494,9 @@ export class Gateway {
           serverTime: Date.now(),
           heartbeatSec: this.cfg.heartbeatSec,
         });
-        this.sendPolicy(conn);
         // offline flush, in order
         for (const m of this.store.listForUser(username)) {
-          if (m.expiresAt > Date.now()) send(ws, this.clientNotification(m));
+          if (m.expiresAt > Date.now()) send(ws, toNotifyMessage(m));
         }
         return;
       }
@@ -607,8 +504,6 @@ export class Gateway {
       if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
         this.store.acknowledge(conn.username, msg.id);
       }
-      if (msg.type === 'notificationPolicyAck' && conn.supportsPolicy && msg.revision === this.policy.revision)
-        conn.policyAckRevision = msg.revision;
       // pong: lastSeen already updated
     });
 
@@ -624,15 +519,7 @@ export class Gateway {
   private deliver(msg: StoredMessage): void {
     const set = this.agents.get(msg.receiver);
     if (!set) return;
-    for (const a of set) send(a.ws, this.clientNotification(msg));
-  }
-
-  private canDeliverLinks(): boolean {
-    return this.tlsEnabled || this.cfg.allowHttpLan === 'trusted';
-  }
-
-  private clientNotification(message: StoredMessage): GatewayMessage {
-    return toNotifyMessage(this.canDeliverLinks() ? message : { ...message, url: null });
+    for (const a of set) send(a.ws, toNotifyMessage(msg));
   }
 
   private heartbeatTick(): void {
@@ -649,39 +536,6 @@ export class Gateway {
     }
   }
 
-  // ---------- UDP discovery (fallback only) ----------
-  private startDiscovery(port: number): Promise<void> {
-    if (!this.tlsEnabled || !this.cfg.discoveryPort) return Promise.resolve();
-    this.udp = dgram.createSocket('udp4');
-    this.udp.on('message', (data, rinfo) => {
-      if (!data.toString().startsWith('DESKPING_DISCOVER')) return;
-      const reply = JSON.stringify({
-        service: 'desk-ping',
-        v: PROTOCOL_VERSION,
-        port,
-        tls: this.tlsEnabled,
-        fingerprint: this.certFingerprint,
-      });
-      this.udp?.send(reply, rinfo.port, rinfo.address);
-    });
-    this.udp.on('error', () => {
-      /* discovery is best-effort */
-    });
-    return new Promise((resolve) => {
-      const socket = this.udp!;
-      const failed = (): void => {
-        this.logger.warn('UDP 探测端口不可用，网关将继续运行');
-        this.udp = null;
-        socket.close();
-        resolve();
-      };
-      socket.once('error', failed);
-      socket.bind(this.cfg.discoveryPort, () => {
-        socket.off('error', failed);
-        resolve();
-      });
-    });
-  }
 }
 
 function validateItem(item: NotifyItem): string | null {
@@ -723,7 +577,8 @@ function sameHttpOrigin(req: http.IncomingMessage): boolean {
 }
 
 function isLocalAdminRequest(req: http.IncomingMessage): boolean {
-  if (!isLoopback(req.socket.remoteAddress ?? '') || hasForwardingHeaders(req) || !sameHttpOrigin(req)) return false;
+  if (!isLoopback(req.socket.remoteAddress ?? '') || !isLoopback(req.socket.localAddress ?? '') ||
+      hasForwardingHeaders(req) || !sameHttpOrigin(req)) return false;
   try {
     return isLoopback(new URL('http://' + (req.headers.host ?? '')).hostname);
   } catch {
@@ -763,8 +618,4 @@ function timingSafeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
-}
-
-export function fingerprintOfPem(pem: string): string {
-  return new crypto.X509Certificate(pem).fingerprint256.replaceAll(':', '');
 }

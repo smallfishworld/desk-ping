@@ -77,25 +77,23 @@ type openFilename struct {
 	ReservedWord, FlagsEx              uint32
 }
 type form struct {
-	root, instance                                                      uintptr
-	input, output, host, port, pin, duration, sound, manage, mode, hint uintptr
-	dpi                                                                 int
-	localList, localApply, localHint                                    uintptr
-	localSnapshot                                                       localSnapshot
-	localChoices                                                        []endpointChoice
-	localRead                                                           bool
+	root, instance                             uintptr
+	input, output, host, port, duration, sound uintptr
+	dpi                                        int
+	localList, localApply, localHint           uintptr
+	localSnapshot                              localSnapshot
+	localChoices                               []endpointChoice
 }
 
 var ui form
 
 const (
-	selectInput     = 101
-	selectOutput    = 102
-	generateOutput  = 103
-	selectTransport = 104
-	readLocal       = 105
-	selectLocal     = 106
-	applyLocal      = 107
+	selectInput    = 101
+	selectOutput   = 102
+	generateOutput = 103
+	readLocal      = 105
+	selectLocal    = 106
+	applyLocal     = 107
 )
 
 func showGUI() {
@@ -116,7 +114,7 @@ func showGUI() {
 		return
 	}
 	ui.root = win(user, "CreateWindowExW", 0, text(className), text("DeskPing 客户端配置工具"), 0x00CA0000,
-		uintptr(0x80000000), 0, ui.px(690), ui.px(506), 0, 0, ui.instance, 0)
+		uintptr(0x80000000), 0, ui.px(690), ui.px(405), 0, 0, ui.instance, 0)
 	if ui.root == 0 {
 		return
 	}
@@ -156,32 +154,22 @@ func (f *form) makeControls() {
 	f.label("新 EXE", 20, 96, 100, 24)
 	f.output = f.edit("", 135, 91, 415)
 	f.button("另存为…", 560, 91, 90, 0, selectOutput)
-	f.label("连接模式", 20, 131, 100, 24)
-	f.mode = f.control("ComboBox", "", 135, 126, 515, 100, 0x00010003, selectTransport)
-	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTPS / WSS · 固定证书指纹（推荐）"))
-	win(user, "SendMessageW", f.mode, 0x0143, 0, text("HTTP / WS · 可信局域网（不需要证书）"))
-	win(user, "SendMessageW", f.mode, 0x014e, 0, 0)
-	f.label("网关主机 / IP", 20, 166, 100, 24)
-	f.host = f.edit("", 135, 161, 279)
-	f.button("读取本机地址", 422, 161, 117, 0, readLocal)
-	f.label("端口", 551, 166, 45, 24)
-	f.port = f.edit("8443", 592, 161, 58)
-	f.label("本机候选", 20, 201, 100, 24)
-	f.localList = f.control("ComboBox", "", 135, 196, 401, 180, 0x00210003, selectLocal)
-	f.localApply = f.button("填入主机", 546, 196, 104, 0, applyLocal)
-	f.localHint = f.control("Static", "仅在网关也运行在这台电脑时使用；请选择其他客户端能访问的地址。", 135, 229, 515, 35, 0, 0)
+	f.label("网关主机 / IP", 20, 131, 100, 24)
+	f.host = f.edit("", 135, 126, 279)
+	f.button("读取本机地址", 422, 126, 117, 0, readLocal)
+	f.label("端口", 551, 131, 45, 24)
+	f.port = f.edit("8443", 592, 126, 58)
+	f.label("本机候选", 20, 166, 100, 24)
+	f.localList = f.control("ComboBox", "", 135, 161, 401, 155, 0x00210003, selectLocal)
+	f.localApply = f.button("填入主机", 546, 161, 104, 0, applyLocal)
+	f.localHint = f.control("Static", "仅在网关也运行在这台电脑时使用；请选择其他客户端能访问的地址。", 135, 194, 515, 34, 0, 0)
 	win(user, "EnableWindow", f.localList, 0)
 	win(user, "EnableWindow", f.localApply, 0)
-	f.label("证书 SHA-256", 20, 272, 113, 24)
-	f.pin = f.edit("", 135, 267, 515)
-	f.hint = f.control("Static", "", 135, 300, 515, 31, 0, 0)
-	f.label("显示时长（秒）", 20, 343, 111, 24)
-	f.duration = f.edit("8", 135, 338, 84)
-	f.sound = f.button("通知提示音", 235, 338, 130, 3, 0)
-	f.manage = f.button("允许网关调整通知偏好", 375, 338, 240, 3, 0)
-	f.updateTransport()
-	f.label("将创建独立的新文件，原模板不改动。需要代码签名时，请配置后再签名。", 20, 386, 630, 24)
-	f.button("生成预配置 EXE", 467, 422, 184, 1, generateOutput)
+	f.label("显示时长（秒）", 20, 240, 111, 24)
+	f.duration = f.edit("8", 135, 234, 84)
+	f.sound = f.button("通知提示音", 235, 234, 130, 3, 0)
+	f.label("局域网 HTTP / WS 不加密。工具只生成一个新文件，不修改通用模板。", 20, 283, 630, 24)
+	f.button("生成预配置 EXE", 467, 322, 184, 1, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
 		if _, err := os.Stat(source); err == nil {
@@ -224,24 +212,6 @@ func (f *form) choose(save bool) string {
 	}
 	return windows.UTF16ToString(b)
 }
-func (f *form) httpMode() bool {
-	return win(user, "SendMessageW", f.mode, 0x0147, 0, 0) == 1
-}
-func (f *form) updateTransport() {
-	if f.httpMode() {
-		win(user, "EnableWindow", f.pin, 0)
-		win(user, "EnableWindow", f.manage, 0)
-		set(f.hint, "可信内网 HTTP 不需要证书或指纹，支持通知和报告；不接收远程设置。")
-	} else {
-		win(user, "EnableWindow", f.pin, 1)
-		win(user, "EnableWindow", f.manage, 1)
-		set(f.hint, "填写已核实的 HTTPS 网关叶证书指纹（64 位十六进制）。")
-	}
-	if f.localRead {
-		f.refreshLocalChoices()
-	}
-}
-
 func (f *form) refreshLocalChoices() {
 	const (
 		cbResetContent = 0x014b
@@ -250,7 +220,7 @@ func (f *form) refreshLocalChoices() {
 	win(user, "SendMessageW", f.localList, cbResetContent, 0, 0)
 	f.localChoices = nil
 	ips := 0
-	for _, candidate := range chooseLocalEndpoints(f.localSnapshot, f.httpMode()) {
+	for _, candidate := range chooseLocalEndpoints(f.localSnapshot) {
 		if int32(win(user, "SendMessageW", f.localList, cbAddString, 0, text(candidate.label))) >= 0 {
 			f.localChoices = append(f.localChoices, candidate)
 			if candidate.isIP {
@@ -268,9 +238,9 @@ func (f *form) refreshLocalChoices() {
 	case f.localSnapshot.readIPError:
 		set(f.localHint, "未能读取本机地址，请手工输入实际网关地址。")
 	case ips == 0 && len(f.localChoices) > 0:
-		set(f.localHint, "没有适合当前模式的网卡 IP。同机网关可选主机名，或手工输入。")
+		set(f.localHint, "没有可用的内网 IP。同机网关可选主机名，或手工输入。")
 	case ips == 0:
-		set(f.localHint, "没有适合当前模式的本机地址，请手工输入实际网关地址。")
+		set(f.localHint, "没有可用的内网地址，请手工输入实际网关地址。")
 	default:
 		set(f.localHint, "仅在网关也运行在本机时使用；先选一项，再点「填入主机」。")
 	}
@@ -314,14 +284,14 @@ func (f *form) run() {
 		duration = 0
 	}
 	target := get(f.output)
-	params := provision.Parameters{Host: get(f.host), Port: port, Fingerprint: get(f.pin), Duration: duration,
-		Sound: checked(f.sound), Managed: checked(f.manage), Transport: "https"}
-	if f.httpMode() {
-		if win(user, "MessageBoxW", f.root, text("HTTP 不加密，通知、地址或报告链接可能被看到或修改。只应在你信任的局域网使用。确定继续？"),
-			text("确认 HTTP 明文模式"), 0x134) != 6 {
-			return
-		}
-		params.Transport, params.Fingerprint, params.Managed = "http", "", false
+	params := provision.Parameters{Host: get(f.host), Port: port, Duration: duration, Sound: checked(f.sound)}
+	if _, err := params.Validate(); err != nil {
+		win(user, "MessageBoxW", f.root, text(err.Error()), text("请检查配置"), 0x10)
+		return
+	}
+	if win(user, "MessageBoxW", f.root, text("HTTP / WS 不加密，通知和报告链接可能被看到或修改。只应在你信任的局域网使用。确定生成？"),
+		text("确认明文连接"), 0x134) != 6 {
+		return
 	}
 	sha, err := generate(get(f.input), target, params)
 	if err != nil {
@@ -335,14 +305,8 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
 	case 0x0111: // WM_COMMAND
 		switch w & 0xffff {
-		case selectTransport:
-			if (w>>16)&0xffff == 1 {
-				ui.updateTransport()
-			}
-			return 0
 		case readLocal:
 			ui.localSnapshot = readLocalEndpoints()
-			ui.localRead = true
 			ui.refreshLocalChoices()
 			return 0
 		case selectLocal:

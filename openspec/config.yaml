@@ -1,8 +1,9 @@
 schema: spec-driven
 
 context: |
-  DeskPing 是局域网桌面通知工具：网关（Node.js + TypeScript，支持架设在 Linux 与 Windows 服务器）+ Windows 托盘 agent（C# .NET Framework 4.8 单文件 exe）
+  DeskPing 是局域网桌面通知工具：网关（Node.js + TypeScript，支持架设在 Linux 与 Windows 服务器）+ Windows 原生 Go/Win32 单文件托盘 agent（x86/x64）
   目标环境为企业内网域环境，但部署者无组策略权限：agent 必须免管理员、零配置（自动读 Windows 用户名注册、HKCU 自启），只出站连接不开监听端口
+  当前 DeskPing 自有传输仅 HTTP/WS：默认回环；经操作者显式授权的可信私网直连才开放局域网；退役旧 TLS 与自动发现、迁移及远程通知设置，外部报告 URL 可为 HTTP(S)。此前 OpenSpec 中相冲突的协议/旧 .NET 说明已由 explicit-transport-mode 往来修订替代。
   openspec 产物（proposal/design/tasks/spec）以中文撰写
-  不轻易引入新的运行时依赖；网关优先 Node 内置能力与 SQLite，agent 优先 .NET Framework 内置能力
+  不轻易引入新的运行时依赖；网关优先 Node 内置能力与 SQLite，agent 优先 Win32 系统内置能力
   协议设计须预留扩展：消息类型与字段可演进、发送方多应用接入、未来多平台 agent（macOS/Linux/移动端）与多网关联邦

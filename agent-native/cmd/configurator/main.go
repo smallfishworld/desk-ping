@@ -149,12 +149,9 @@ func main() {
 	target := flags.String("output", "", "new output .exe; cannot overwrite")
 	params := provision.Parameters{}
 	flags.StringVar(&params.Host, "host", "", "gateway hostname or IP without scheme")
-	flags.IntVar(&params.Port, "port", 8443, "gateway HTTPS port")
-	flags.StringVar(&params.Fingerprint, "fingerprint", "", "verified gateway leaf SHA-256 fingerprint")
+	flags.IntVar(&params.Port, "port", 8443, "gateway HTTP port")
 	flags.IntVar(&params.Duration, "duration", 8, "popup seconds (3–60)")
 	flags.BoolVar(&params.Sound, "sound", false, "enable notification sounds by default")
-	flags.BoolVar(&params.Managed, "manage", false, "opt in to managed notification preferences")
-	flags.StringVar(&params.Transport, "transport", "https", "https (pinned WSS) or http (unencrypted trusted LAN)")
 	consent := flags.Bool("allow-plaintext", false, "explicitly confirm unencrypted HTTP/WS for a trusted LAN")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
@@ -163,7 +160,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
 		os.Exit(2)
 	}
-	if params.Transport == "http" && !*consent {
+	if !*consent {
 		fmt.Fprintln(os.Stderr, "选用未加密的内网 HTTP 时须加 --allow-plaintext，且不要在不可信网络中使用。")
 		os.Exit(2)
 	}

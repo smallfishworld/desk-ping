@@ -23,39 +23,31 @@ func TestLocalEndpointRankingAndPlaintextFiltering(t *testing.T) {
 		{netip.MustParseAddr("0.0.0.0"), "Unspecified", adapterEthernet},
 		{netip.MustParseAddr("255.255.255.255"), "Broadcast", adapterEthernet},
 	}}
-	for _, plaintext := range []bool{false, true} {
-		choices := chooseLocalEndpoints(snapshot, plaintext)
-		want := []string{"192.168.4.2", "10.0.0.4", "fd00::42", "LAB-PC"}
-		if !plaintext {
-			want = append(want, "2001:db8::20")
+	choices := chooseLocalEndpoints(snapshot)
+	want := []string{"192.168.4.2", "10.0.0.4", "fd00::42", "LAB-PC"}
+	var got []string
+	for _, c := range choices {
+		params := parameters()
+		params.Host = c.host
+		if _, err := params.Validate(); err != nil {
+			t.Fatalf("proposed incompatible host: %v", err)
 		}
-		var got []string
-		for _, c := range choices {
-			params := parameters()
-			params.Host = c.host
-			if plaintext {
-				params.Transport, params.Fingerprint, params.Managed = "http", "", false
-			}
-			if _, err := params.Validate(); err != nil {
-				t.Fatalf("proposed incompatible host: %v", err)
-			}
-			got = append(got, c.host)
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("plaintext=%v: got %q, want %q", plaintext, got, want)
-		}
-		if !strings.Contains(choices[0].label, "Ethernet") || !strings.Contains(choices[1].label, "VPN") {
-			t.Fatal("interface label missing")
-		}
+		got = append(got, c.host)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if !strings.Contains(choices[0].label, "Ethernet") || !strings.Contains(choices[1].label, "VPN") {
+		t.Fatal("interface label missing")
 	}
 }
 
 func TestLocalEndpointWithoutInterfacesKeepsPossibleHostname(t *testing.T) {
-	if choices := chooseLocalEndpoints(localSnapshot{hostname: "WINDOWS-7", readIPError: true}, true); len(choices) != 1 || choices[0].isIP {
+	if choices := chooseLocalEndpoints(localSnapshot{hostname: "WINDOWS-7", readIPError: true}); len(choices) != 1 || choices[0].isIP {
 		t.Fatalf("expected just the hostname, got %+v", choices)
 	}
 	for _, hostname := range []string{"", "-test", "LOCAL_HOST", "name ", "用户-PC", strings.Repeat("a", 64), "https://host"} {
-		if choices := chooseLocalEndpoints(localSnapshot{hostname: hostname}, false); len(choices) != 0 {
+		if choices := chooseLocalEndpoints(localSnapshot{hostname: hostname}); len(choices) != 0 {
 			t.Fatalf("unsupported local hostname %q", hostname)
 		}
 	}
