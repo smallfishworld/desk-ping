@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -152,7 +153,17 @@ type tray struct {
 	fontSmall      uintptr
 	lastBalloon    *notice
 	taskbarRestart uintptr
+	cardTimerOn    bool
+	saveMu         sync.Mutex
+	pendingSave    *inbox
+	saveSig        chan struct{}
+	saveDone       chan struct{}
 }
+
+const (
+	timerCardID  = 1
+	timerPruneID = 2
+)
 
 // Wrapper functions use only in-box Win32 DLLs.
 func call(dll *windows.LazyDLL, proc string, args ...any) uintptr {
@@ -258,6 +269,10 @@ func main() {
 	}
 	historyPath := filepath.Join(dir, "notifications.dat")
 	history, historyErr := loadHistory(historyPath)
+	prunedStartup := false
+	if historyErr == nil {
+		prunedStartup = history.prune(cfg.historyRetentionDays(), time.Now())
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ui := &tray{
@@ -265,8 +280,13 @@ func main() {
 		history: history, historyPath: historyPath, historyError: historyErr != nil,
 		events: make(chan uiEvent, 512), shown: make(map[string]bool), status: "正在启动",
 		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel,
-		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled()}, dpi: 96,
+		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled(), HistoryDays: cfg.historyRetentionDays()}, dpi: 96,
 	}
+	ui.startHistorySaver()
+	if prunedStartup {
+		ui.scheduleHistorySave()
+	}
+	defer ui.flushHistory()
 	active = ui
 	if err := ui.setup(); err != nil {
 		log.Print(err)
@@ -350,8 +370,70 @@ func (t *tray) setup() error {
 	ver := t.icon
 	ver.Version = 4
 	call(shell, "Shell_NotifyIconW", 4, ptr(&ver))
-	call(user32, "SetTimer", root, 1, 100, 0)
+	call(user32, "SetTimer", root, timerPruneID, 3600_000, 0)
 	return nil
+}
+
+func (t *tray) startHistorySaver() {
+	if t.historyPath == "" {
+		return
+	}
+	t.saveSig = make(chan struct{}, 1)
+	t.saveDone = make(chan struct{})
+	go func() {
+		defer close(t.saveDone)
+		for range t.saveSig {
+			t.saveMu.Lock()
+			snap := t.pendingSave
+			t.pendingSave = nil
+			t.saveMu.Unlock()
+			if snap != nil {
+				_ = snap.save(t.historyPath)
+			}
+		}
+	}()
+}
+
+func (t *tray) scheduleHistorySave() {
+	if t.historyError {
+		return
+	}
+	snap := append(inbox(nil), t.history...)
+	if t.saveSig == nil {
+		t.historyError = snap.save(t.historyPath) != nil
+		return
+	}
+	t.saveMu.Lock()
+	t.pendingSave = &snap
+	t.saveMu.Unlock()
+	select {
+	case t.saveSig <- struct{}{}:
+	default:
+	}
+}
+
+func (t *tray) flushHistory() {
+	if t.saveSig == nil {
+		return
+	}
+	sig := t.saveSig
+	t.saveSig = nil
+	close(sig)
+	<-t.saveDone
+}
+
+func (t *tray) clearPendingHistorySave() {
+	t.saveMu.Lock()
+	t.pendingSave = nil
+	t.saveMu.Unlock()
+}
+
+func (t *tray) pruneHistory() {
+	if !t.history.prune(t.pref.HistoryDays, time.Now()) {
+		return
+	}
+	t.scheduleHistorySave()
+	t.renderHistory()
 }
 
 func (t *tray) post(ctx context.Context, e uiEvent) {
@@ -385,7 +467,12 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			t.drain()
 			return 0
 		case wmTimer:
-			t.tick()
+			switch w {
+			case timerCardID:
+				t.tick()
+			case timerPruneID:
+				t.pruneHistory()
+			}
 			return 0
 		case wmTray:
 			switch l & 0xffff {
@@ -408,7 +495,11 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			call(user32, "DestroyWindow", hwnd)
 			return 0
 		case wmDestroy:
-			call(user32, "KillTimer", hwnd, 1)
+			if t.cardTimerOn {
+				call(user32, "KillTimer", hwnd, timerCardID)
+				t.cardTimerOn = false
+			}
+			call(user32, "KillTimer", hwnd, timerPruneID)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
 			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush} {
 				if obj != 0 {
@@ -436,6 +527,8 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 				continue
 			}
 			switch msg {
+			case 0x0014: // WM_ERASEBKGND
+				return 1
 			case wmPaint:
 				t.paint(c)
 				return 0
@@ -599,6 +692,7 @@ func (t *tray) displayPending() {
 		t.queue = t.queue[1:]
 		c := &card{n: n, wnd: wnd, sample: time.Now(), duration: time.Duration(t.pref.Duration) * time.Second}
 		t.cards = append(t.cards, c)
+		applyWindowChrome(wnd, 0, 0)
 		t.relayout()
 		call(user32, "ShowWindow", wnd, 4) // SW_SHOWNOACTIVATE
 		call(user32, "UpdateWindow", wnd)
@@ -607,6 +701,10 @@ func (t *tray) displayPending() {
 			call(user32, "DestroyWindow", wnd)
 			t.queue = append([]notice{n}, t.queue...)
 			return
+		}
+		if !t.cardTimerOn {
+			call(user32, "SetTimer", t.root, timerCardID, 100, 0)
+			t.cardTimerOn = true
 		}
 		if t.pref.Sound {
 			call(user32, "MessageBeep", 0x40)
@@ -623,7 +721,12 @@ func (t *tray) closeCard(c *card) {
 		}
 	}
 	call(user32, "DestroyWindow", c.wnd)
-	t.relayout()
+	if len(t.cards) == 0 && t.cardTimerOn {
+		call(user32, "KillTimer", t.root, timerCardID)
+		t.cardTimerOn = false
+	} else {
+		t.relayout()
+	}
 }
 
 func (t *tray) tick() {
@@ -661,14 +764,18 @@ func (t *tray) tick() {
 		}
 	}
 	t.displayPending()
+	if len(t.cards) == 0 && t.cardTimerOn {
+		call(user32, "KillTimer", t.root, timerCardID)
+		t.cardTimerOn = false
+	}
 }
 
 func (t *tray) px(n int32) int32 { return n * t.dpi / 96 }
 func (t *tray) size(n notice) (int32, int32) {
 	if n.Body == "" {
-		return t.px(360), t.px(92)
+		return t.px(372), t.px(96)
 	}
-	return t.px(360), t.px(118)
+	return t.px(372), t.px(124)
 }
 func (t *tray) relayout() {
 	var work rect
@@ -688,55 +795,57 @@ func (t *tray) relayout() {
 
 func rgb(red, green, blue uintptr) uintptr { return red | green<<8 | blue<<16 }
 func fill(dc uintptr, area rect, color uintptr) {
-	brush := call(gdi, "CreateSolidBrush", color)
-	if brush != 0 {
-		call(user32, "FillRect", dc, ptr(&area), brush)
-		call(gdi, "DeleteObject", brush)
-	}
+	fillFast(dc, area, color)
 }
 func draw(dc uintptr, content string, area rect, color, style uintptr) {
 	call(gdi, "SetTextColor", dc, color)
 	call(user32, "DrawTextW", dc, ptr(utf16(content)), ^uintptr(0), ptr(&area), style)
 }
 func (t *tray) paint(c *card) {
-	var paint paintStruct
-	dc := call(user32, "BeginPaint", c.wnd, ptr(&paint))
-	if dc == 0 {
-		return
-	}
-	defer call(user32, "EndPaint", c.wnd, ptr(&paint))
-	w, h := t.size(c.n)
-	p := t.px
-	tone := clrAccent
-	switch c.n.Level {
-	case "error":
-		tone = clrDanger
-	case "warning":
-		tone = clrWarning
-	case "success":
-		tone = clrSuccess
-	}
-	drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
-	fill(dc, rect{0, 0, p(5), h}, tone)
-	call(gdi, "SetBkMode", dc, 1)
-	const single = 0x20 | 0x800 | 0x8000
-	call(gdi, "SelectObject", dc, t.fontBold)
-	draw(dc, c.n.Title, rect{p(17), p(11), w - p(42), p(33)}, clrText, single)
-	call(gdi, "SelectObject", dc, t.fontSmall)
-	draw(dc, "×", rect{w - p(30), p(9), w - p(8), p(30)}, clrMuted, single)
-	if c.n.Body != "" {
-		call(gdi, "SelectObject", dc, t.fontBody)
-		draw(dc, c.n.Body, rect{p(17), p(39), w - p(16), h - p(31)}, clrMuted, 0x10|0x800|0x40000)
-	}
-	call(gdi, "SelectObject", dc, t.fontSmall)
-	draw(dc, c.n.App+" · "+c.n.Received.Format("15:04"), rect{p(17), h - p(24), w - p(114), h - p(6)}, clrMuted, single)
-	if c.n.URL != "" {
-		draw(dc, "打开报告 →", rect{w - p(107), h - p(24), w - p(10), h - p(6)}, tone, single|2)
-	}
-	if !c.n.sticky() {
-		remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
-		fill(dc, rect{0, h - p(3), int32(float64(w) * remaining), h}, tone)
-	}
+	paintBuffered(c.wnd, func(dc uintptr, w, h int32) {
+		p := t.px
+		tone := clrAccent
+		badgeBg, badgeText := clrPillBg, "信息"
+		switch c.n.Level {
+		case "error":
+			tone = clrDanger
+			badgeBg, badgeText = clrDangerBg, "错误"
+		case "warning":
+			tone = clrWarning
+			badgeBg, badgeText = clrWarnBg, "提醒"
+		case "success":
+			tone = clrSuccess
+			badgeBg, badgeText = clrSuccessBg, "成功"
+		}
+		drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
+		fill(dc, rect{0, 0, p(4), h}, tone)
+		call(gdi, "SetBkMode", dc, 1)
+		const single = 0x20 | 0x800 | 0x8000
+
+		bw, bh := p(36), p(18)
+		bx, by := p(14), p(12)
+		drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(6), badgeBg, badgeBg)
+		call(gdi, "SelectObject", dc, t.fontSmall)
+		draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
+
+		call(gdi, "SelectObject", dc, t.fontBold)
+		draw(dc, c.n.Title, rect{bx + bw + p(8), p(10), w - p(40), p(33)}, clrText, single)
+		call(gdi, "SelectObject", dc, t.fontSmall)
+		draw(dc, "×", rect{w - p(30), p(9), w - p(8), p(30)}, clrMuted, single|1)
+		if c.n.Body != "" {
+			call(gdi, "SelectObject", dc, t.fontBody)
+			draw(dc, c.n.Body, rect{p(16), p(39), w - p(16), h - p(31)}, clrMuted, 0x10|0x800|0x40000)
+		}
+		call(gdi, "SelectObject", dc, t.fontSmall)
+		draw(dc, c.n.App+" · "+c.n.Received.Format("15:04"), rect{p(16), h - p(24), w - p(116), h - p(6)}, clrMuted, single)
+		if c.n.URL != "" {
+			draw(dc, "打开报告 →", rect{w - p(108), h - p(24), w - p(12), h - p(6)}, tone, single|2)
+		}
+		if !c.n.sticky() {
+			remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
+			fill(dc, rect{0, h - p(3), int32(float64(w) * remaining), h}, tone)
+		}
+	})
 }
 
 func (t *tray) open(uri string) bool {

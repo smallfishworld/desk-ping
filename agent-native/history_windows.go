@@ -45,7 +45,7 @@ func loadHistory(path string) (inbox, error) {
 	if err := json.Unmarshal(data, &h); err != nil {
 		return nil, err
 	}
-	return h[:min(100, len(h))], nil
+	return h[:min(maxInboxEntries, len(h))], nil
 }
 
 func (h inbox) save(path string) error {

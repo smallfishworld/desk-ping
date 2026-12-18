@@ -74,13 +74,14 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 	}
 	ui.showSettings()
 	defer call(user32, "DestroyWindow", ui.options.hwnd)
-	if ui.options.hwnd == 0 || value(ui.options.port) != "8443" {
-		t.Fatal("missing endpoint")
+	if ui.options.hwnd == 0 || value(ui.options.port) != "8443" || value(ui.options.historyDays) != "365" {
+		t.Fatal("missing endpoint or default historyDays")
 	}
 	put(ui.options.duration, "25")
+	put(ui.options.historyDays, "180")
 	send(ui.options.hwnd, wmCommand, 22, ui.options.save)
 	cfg, err := loadConfigFile(ui.prefsPath)
-	if err != nil || cfg.Duration != 25 || ui.pref.Duration != 25 {
+	if err != nil || cfg.Duration != 25 || ui.pref.Duration != 25 || cfg.historyRetentionDays() != 180 || ui.pref.HistoryDays != 180 {
 		t.Fatal("preference update failed", err)
 	}
 	cfg.Port = 9999

@@ -35,13 +35,13 @@ type trackMouseEvent struct {
 
 func (t *tray) buildMenuState() trayMenuState {
 	p := t.px
-	w := p(210)
-	headerH := p(32)
-	y := headerH + p(4)
+	w := p(228)
+	headerH := p(36)
+	y := headerH + p(5)
 
 	var entries []menuEntry
 	addItem := func(id int, label, badge string, checked, danger bool) {
-		h := p(30)
+		h := p(31)
 		entries = append(entries, menuEntry{
 			id: id, label: label, badge: badge, checked: checked, danger: danger,
 			top: y, bottom: y + h,
@@ -136,75 +136,74 @@ func (t *tray) menuHit(y int32) int {
 }
 
 func (t *tray) paintMenu(hwnd uintptr) {
-	var ps paintStruct
-	dc := call(user32, "BeginPaint", hwnd, ptr(&ps))
-	if dc == 0 {
-		return
-	}
-	defer call(user32, "EndPaint", hwnd, ptr(&ps))
-	p := t.px
-	w, h := t.menuState.width, t.menuState.height
-	headerH := t.menuState.headerH
+	paintBuffered(hwnd, func(dc uintptr, _, _ int32) {
+		p := t.px
+		w, h := t.menuState.width, t.menuState.height
+		headerH := t.menuState.headerH
 
-	drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
-	fill(dc, rect{1, 1, w - 1, headerH}, rgb(248, 250, 252))
-	fill(dc, rect{1, headerH - 1, w - 1, headerH}, clrBorder)
+		drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
+		fill(dc, rect{1, 1, w - 1, headerH}, clrCardAlt)
+		fill(dc, rect{1, headerH - 1, w - 1, headerH}, clrBorder)
 
-	dotColor := clrWarning
-	if strings.HasPrefix(t.status, "已连接 ") {
-		dotColor = clrSuccess
-	}
-	dotSz := p(7)
-	dotY := (headerH - dotSz) / 2
-	fill(dc, rect{p(12), dotY, p(12) + dotSz, dotY + dotSz}, dotColor)
-
-	call(gdi, "SetBkMode", dc, 1)
-	call(gdi, "SelectObject", dc, t.fontSmall)
-	const singleVC = 0x20 | 0x04 | 0x8000 // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
-	draw(dc, t.status, rect{p(25), 0, w - p(10), headerH - 1}, clrMuted, singleVC)
-
-	for i, item := range t.menuState.items {
-		if item.separator {
-			mid := (item.top + item.bottom) / 2
-			fill(dc, rect{p(10), mid, w - p(10), mid + 1}, clrBorder)
-			continue
+		dotColor := clrWarning
+		if strings.HasPrefix(t.status, "已连接 ") {
+			dotColor = clrSuccess
 		}
-		hovered := i == t.menuState.hover
-		textColor := clrText
-		if item.danger {
-			textColor = clrDanger
-		}
-		if hovered {
-			rowBg := rgb(239, 246, 255)
-			textColor = rgb(29, 78, 216)
+		drawCircle(dc, p(16), headerH/2, p(4), dotColor)
+
+		call(gdi, "SetBkMode", dc, 1)
+		const singleVC = 0x20 | 0x04 | 0x8000 // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
+		verText := "v" + normalizeUpgradeVersion(agentVersion)
+		verW := p(74)
+		call(gdi, "SelectObject", dc, t.fontSmall)
+		draw(dc, t.status, rect{p(27), 0, w - verW - p(8), headerH - 1}, clrText, singleVC)
+		draw(dc, verText, rect{w - verW - p(10), 0, w - p(10), headerH - 1}, clrMuted, singleVC|2)
+
+		for i, item := range t.menuState.items {
+			if item.separator {
+				mid := (item.top + item.bottom) / 2
+				fill(dc, rect{p(10), mid, w - p(10), mid + 1}, clrBorder)
+				continue
+			}
+			hovered := i == t.menuState.hover
+			textColor := clrText
 			if item.danger {
-				rowBg = rgb(254, 242, 242)
 				textColor = clrDanger
 			}
-			fill(dc, rect{p(5), item.top + p(1), w - p(5), item.bottom - p(1)}, rowBg)
-		}
-		call(gdi, "SelectObject", dc, t.fontBody)
-		draw(dc, item.label, rect{p(14), item.top, w - p(46), item.bottom}, textColor, singleVC)
-		if item.checked {
-			call(gdi, "SelectObject", dc, t.fontBold)
-			draw(dc, "✓", rect{w - p(34), item.top, w - p(12), item.bottom}, clrAccent, singleVC|2)
-		} else if item.badge != "" {
-			bw := p(22)
-			if len(item.badge) > 2 {
-				bw = p(28)
+			if hovered {
+				rowBg := clrPillBg
+				textColor = clrPillFg
+				if item.danger {
+					rowBg = clrDangerBg
+					textColor = clrDanger
+				}
+				drawRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), rowBg, rowBg)
 			}
-			bh := p(17)
-			by := item.top + (item.bottom-item.top-bh)/2
-			bx := w - p(12) - bw
-			fill(dc, rect{bx, by, bx + bw, by + bh}, rgb(219, 234, 254))
-			call(gdi, "SelectObject", dc, t.fontSmall)
-			draw(dc, item.badge, rect{bx, by, bx + bw, by + bh}, rgb(29, 78, 216), 0x20|0x04|0x01)
+			call(gdi, "SelectObject", dc, t.fontBody)
+			draw(dc, item.label, rect{p(14), item.top, w - p(48), item.bottom}, textColor, singleVC)
+			if item.checked {
+				call(gdi, "SelectObject", dc, t.fontBold)
+				draw(dc, "✓", rect{w - p(34), item.top, w - p(12), item.bottom}, clrAccent, singleVC|2)
+			} else if item.badge != "" {
+				bw := p(24)
+				if len(item.badge) > 2 {
+					bw = p(30)
+				}
+				bh := p(18)
+				by := item.top + (item.bottom-item.top-bh)/2
+				bx := w - p(12) - bw
+				drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(8), clrPillBg, clrPillBg)
+				call(gdi, "SelectObject", dc, t.fontSmall)
+				draw(dc, item.badge, rect{bx, by, bx + bw, by + bh}, clrPillFg, 0x20|0x04|0x01)
+			}
 		}
-	}
+	})
 }
 
 func (t *tray) menuProc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
+	case 0x0014: // WM_ERASEBKGND
+		return 1
 	case wmPaint:
 		t.paintMenu(hwnd)
 		return 0

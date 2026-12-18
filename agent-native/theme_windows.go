@@ -18,18 +18,24 @@ type initCommonControlsEx struct {
 }
 
 var (
-	clrBg       = rgb(246, 248, 252) // #F6F8FC
-	clrCard     = rgb(255, 255, 255) // #FFFFFF
-	clrBorder   = rgb(226, 232, 240) // #E2E8F0
-	clrHeader   = rgb(15, 23, 42)    // #0F172A
-	clrHeaderFg = rgb(248, 250, 252) // #F8FAFC
-	clrHeaderMu = rgb(148, 163, 184) // #94A3B8
-	clrText     = rgb(30, 41, 59)    // #1E293B
-	clrMuted    = rgb(100, 116, 139) // #64748B
-	clrAccent   = rgb(37, 99, 235)   // #2563EB
-	clrSuccess  = rgb(22, 163, 74)   // #16A34A
-	clrWarning  = rgb(217, 119, 6)   // #D97706
-	clrDanger   = rgb(220, 38, 38)   // #DC2626
+	clrBg        = rgb(244, 247, 252) // #F4F7FC
+	clrCard      = rgb(255, 255, 255) // #FFFFFF
+	clrCardAlt   = rgb(248, 250, 252) // #F8FAFC
+	clrBorder    = rgb(222, 229, 240) // #DEE5F0
+	clrHeader    = rgb(15, 23, 42)    // #0F172A
+	clrHeaderFg  = rgb(248, 250, 252) // #F8FAFC
+	clrHeaderMu  = rgb(148, 163, 184) // #94A3B8
+	clrText      = rgb(22, 33, 54)    // #162136
+	clrMuted     = rgb(100, 116, 139) // #64748B
+	clrAccent    = rgb(37, 99, 235)   // #2563EB
+	clrPillBg    = rgb(232, 241, 255) // #E8F1FF
+	clrPillFg    = rgb(29, 78, 216)   // #1D4ED8
+	clrSuccess   = rgb(22, 163, 74)   // #16A34A
+	clrSuccessBg = rgb(220, 252, 231) // #DCFCE7
+	clrWarning   = rgb(217, 119, 6)   // #D97706
+	clrWarnBg    = rgb(254, 243, 199) // #FEF3C7
+	clrDanger    = rgb(220, 38, 38)   // #DC2626
+	clrDangerBg  = rgb(254, 226, 226) // #FEE2E2
 )
 
 func initVisualStyles() {
@@ -69,7 +75,9 @@ func applyWindowChrome(hwnd, bigIcon, smallIcon uintptr) {
 	if smallIcon != 0 {
 		call(user32, "SendMessageW", hwnd, 0x0080, 0, smallIcon)
 	}
-	// Best-effort rounded corners on Windows 11; ignored gracefully on Windows 10.
+	// Best-effort dark titlebar and rounded corners on Windows 10/11.
+	dark := uint32(1)
+	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
 	pref := uint32(2)
 	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 33, uintptr(unsafe.Pointer(&pref)), 4)
 }
@@ -86,17 +94,74 @@ func makeFont(dpi int32, pt int, weight int) uintptr {
 	return f
 }
 
+func fillFast(dc uintptr, area rect, color uintptr) {
+	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
+	call(gdi, "SetDCBrushColor", dc, color)
+	call(user32, "FillRect", dc, ptr(&area), call(gdi, "GetStockObject", 18))
+	call(gdi, "SelectObject", dc, oldBrush)
+}
+
 func drawOutlinedBox(dc uintptr, r rect, fillColor, borderColor uintptr) {
-	fill(dc, r, fillColor)
-	pen := call(gdi, "CreatePen", 0, 1, borderColor)
-	if pen != 0 {
-		oldPen := call(gdi, "SelectObject", dc, pen)
-		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
-		call(gdi, "Rectangle", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
-		call(gdi, "SelectObject", dc, oldBrush)
-		call(gdi, "SelectObject", dc, oldPen)
-		call(gdi, "DeleteObject", pen)
+	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
+	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
+	call(gdi, "SetDCBrushColor", dc, fillColor)
+	call(gdi, "SetDCPenColor", dc, borderColor)
+	call(gdi, "Rectangle", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+	call(gdi, "SelectObject", dc, oldPen)
+	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+func drawRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
+	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
+	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
+	call(gdi, "SetDCBrushColor", dc, fillColor)
+	call(gdi, "SetDCPenColor", dc, borderColor)
+	call(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
+	call(gdi, "SelectObject", dc, oldPen)
+	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
+	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
+	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
+	call(gdi, "SetDCBrushColor", dc, fillColor)
+	call(gdi, "SetDCPenColor", dc, fillColor)
+	call(gdi, "Ellipse", dc, int(cx-r), int(cy-r), int(cx+r), int(cy+r))
+	call(gdi, "SelectObject", dc, oldPen)
+	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
+	var ps paintStruct
+	dc := call(user32, "BeginPaint", hwnd, ptr(&ps))
+	if dc == 0 {
+		return
 	}
+	defer call(user32, "EndPaint", hwnd, ptr(&ps))
+	var cr rect
+	call(user32, "GetClientRect", hwnd, ptr(&cr))
+	w, h := cr.Right-cr.Left, cr.Bottom-cr.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+	memDC := call(gdi, "CreateCompatibleDC", dc)
+	var bmp uintptr
+	if memDC != 0 {
+		bmp = call(gdi, "CreateCompatibleBitmap", dc, int(w), int(h))
+	}
+	if memDC != 0 && bmp != 0 {
+		oldBmp := call(gdi, "SelectObject", memDC, bmp)
+		drawFn(memDC, w, h)
+		call(gdi, "BitBlt", dc, 0, 0, int(w), int(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
+		call(gdi, "SelectObject", memDC, oldBmp)
+		call(gdi, "DeleteObject", bmp)
+		call(gdi, "DeleteDC", memDC)
+		return
+	}
+	if memDC != 0 {
+		call(gdi, "DeleteDC", memDC)
+	}
+	drawFn(dc, w, h)
 }
 
 func copyUTF16(dst []uint16, s string) {

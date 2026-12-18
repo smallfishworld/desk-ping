@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
+
+const maxInboxEntries = 5000
 
 type entry struct {
 	Notice notice
@@ -39,7 +42,27 @@ func (h *inbox) add(n notice) {
 	}
 	n.Displayed = nil
 	n.URL = reportURL(n.URL)
-	*h = append(inbox{{Notice: n}}, (*h)[:min(99, len(*h))]...)
+	*h = append(inbox{{Notice: n}}, (*h)[:min(maxInboxEntries-1, len(*h))]...)
+}
+
+func (h *inbox) prune(retentionDays int, now time.Time) bool {
+	if retentionDays <= 0 {
+		retentionDays = defaultHistoryDays
+	}
+	cutoff := now.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	kept := (*h)[:0]
+	removed := false
+	for _, item := range *h {
+		if !item.Notice.Received.IsZero() && item.Notice.Received.Before(cutoff) {
+			removed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if removed {
+		*h = append(inbox(nil), kept...)
+	}
+	return removed
 }
 
 func (h inbox) mark(id string) bool {
@@ -80,7 +103,16 @@ func savePreferences(path string, cfg config) error {
 	if !cfg.valid() {
 		return errors.New("配置无效")
 	}
-	prefs := map[string]any{"durationSec": cfg.Duration, "sound": cfg.Sound, "systemNotify": cfg.systemNotifyEnabled()}
+	days := cfg.historyRetentionDays()
+	if days < minHistoryDays || days > maxHistoryDays {
+		return errors.New("通知记录保留天数必须是 1–3650 的整数")
+	}
+	prefs := map[string]any{
+		"durationSec":  cfg.Duration,
+		"sound":        cfg.Sound,
+		"systemNotify": cfg.systemNotifyEnabled(),
+		"historyDays":  days,
+	}
 	if cfg.Host != "" {
 		prefs["host"], prefs["port"] = cfg.Host, cfg.Port
 	}

@@ -22,12 +22,19 @@ var bundleDefaults string
 // Only the matching offline configurator can initialize this reserved region.
 var offlineSlot = provision.DefaultSlot
 
+const (
+	defaultHistoryDays = 365
+	minHistoryDays     = 1
+	maxHistoryDays     = 3650
+)
+
 type config struct {
 	Host         string `json:"host"`
 	Port         int    `json:"port"`
 	Duration     int    `json:"durationSec"`
 	Sound        bool   `json:"sound"`
 	SystemNotify *bool  `json:"systemNotify,omitempty"`
+	HistoryDays  *int   `json:"historyDays,omitempty"`
 	TrustCode    string `json:"-"`
 }
 
@@ -35,10 +42,18 @@ func (c config) systemNotifyEnabled() bool {
 	return c.SystemNotify == nil || *c.SystemNotify
 }
 
+func (c config) historyRetentionDays() int {
+	if c.HistoryDays == nil {
+		return defaultHistoryDays
+	}
+	return *c.HistoryDays
+}
+
 type settings struct {
 	Duration     int
 	Sound        bool
 	SystemNotify bool
+	HistoryDays  int
 }
 
 func (c config) valid() bool {
@@ -115,7 +130,7 @@ func loadConfigFile(path string) (config, error) {
 			return base, errors.New("检测到旧版 TLS 或远程设置；没有自动改用明文。请按部署说明更新 config.json，或用新版同批工具重新生成 EXE")
 		case "allowhttplan":
 			return base, errors.New("检测到旧版 allowHttpLan；请从 config.json 删除该字段。客户端只连接本机或可信的 IPv4 私网")
-		case "host", "port", "durationsec", "sound", "systemnotify":
+		case "host", "port", "durationsec", "sound", "systemnotify", "historydays":
 			if bytes.Equal(value, []byte("null")) || seen[key] {
 				return base, errors.New("配置字段不能重复或为 null")
 			}
@@ -134,6 +149,9 @@ func loadConfigFile(path string) (config, error) {
 	local.Host = strings.TrimSpace(local.Host)
 	if seen["host"] && local.Host == "" {
 		return base, errors.New("设置或覆盖网关时 host 不能为空")
+	}
+	if local.HistoryDays != nil && (*local.HistoryDays < minHistoryDays || *local.HistoryDays > maxHistoryDays) {
+		return base, errors.New("通知记录保留天数必须是 1–3650 的整数")
 	}
 	if !local.valid() {
 		return base, errors.New("网关配置无效；只支持本机或可信的 IPv4 私网地址")
