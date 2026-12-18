@@ -491,60 +491,26 @@ export const ADMIN_JS = String.raw`
     const base = 'http://' + host + ':' + port;
     const notifyUrl = base + '/api/v1/notify';
     const healthUrl = base + '/healthz';
-    const wsUrl = 'ws://' + host + ':' + port + '/ws';
     const receiver = currentTestUser || 'test_user';
     if (byId('apiNotifyUrl')) byId('apiNotifyUrl').textContent = notifyUrl;
     if (byId('apiHealthUrl')) byId('apiHealthUrl').textContent = healthUrl;
-    if (byId('apiWsUrl')) byId('apiWsUrl').textContent = wsUrl;
     const codeEl = byId('apiExampleCode');
     if (!codeEl) return;
     for (const btn of queryAll('.code-tab[data-lang]')) {
       btn.setAttribute('aria-pressed', btn.dataset.lang === activeLang ? 'true' : 'false');
     }
     const payload = JSON.stringify({
-      items: [{
-        receiverUid: receiver,
-        title: 'API 连通性测试',
-        body: '来自业务系统的测试消息',
-        url: 'http://example.internal/report/1',
-        level: 'info',
-        priority: 'normal'
-      }]
-    }, null, 2);
+      items: [{ receiverUid: receiver, title: 'API 测试', body: '连通正常' }]
+    });
     const snippets = {
       curl:
         'curl -X POST "' + notifyUrl + '" \\\n' +
-        '  -H "Content-Type: application/json" \\\n' +
-        '  -H "X-API-Key: <你的应用密钥>" \\\n' +
+        '  -H "Content-Type: application/json" -H "X-API-Key: <密钥>" \\\n' +
         "  -d '" + payload + "'",
       powershell:
-        '$headers = @{ "X-API-Key" = "<你的应用密钥>" }\n' +
-        '$body = @{\n' +
-        '  items = @(@{\n' +
-        '    receiverUid = "' + receiver + '"\n' +
-        '    title = "API 连通性测试"\n' +
-        '    body = "来自 PowerShell 的测试消息"\n' +
-        '    level = "info"\n' +
-        '  })\n' +
-        '} | ConvertTo-Json -Depth 4\n' +
-        'Invoke-RestMethod -Uri "' + notifyUrl + '" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body',
-      python:
-        'import urllib.request, json\n\n' +
-        'req = urllib.request.Request(\n' +
-        '    "' + notifyUrl + '",\n' +
-        '    data=json.dumps(' + payload + ').encode("utf-8"),\n' +
-        '    headers={"Content-Type": "application/json", "X-API-Key": "<你的应用密钥>"},\n' +
-        '    method="POST",\n' +
-        ')\n' +
-        'with urllib.request.urlopen(req, timeout=5) as resp:\n' +
-        '    print(resp.status, resp.read().decode("utf-8"))',
-      node:
-        'const res = await fetch("' + notifyUrl + '", {\n' +
-        '  method: "POST",\n' +
-        '  headers: { "Content-Type": "application/json", "X-API-Key": "<你的应用密钥>" },\n' +
-        '  body: JSON.stringify(' + payload + '),\n' +
-        '});\n' +
-        'console.log(res.status, await res.json());'
+        '$headers = @{ "X-API-Key" = "<密钥>" }\n' +
+        '$body = \'' + payload.replace(/'/g, "''") + '\'\n' +
+        'Invoke-RestMethod -Uri "' + notifyUrl + '" -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body'
     };
     codeEl.textContent = snippets[activeLang] || snippets.curl;
   }

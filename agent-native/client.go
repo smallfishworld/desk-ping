@@ -271,11 +271,7 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 	defer conn.CloseNow()
 	ctx, cancel := context.WithCancel(root)
 	defer cancel()
-	suffix := "（HTTP 未加密）"
-	if routes != nil {
-		suffix = "（身份已验证 · HTTP 未加密）"
-	}
-	c.ui.status("已连接 " + s.cfg.Host + ":" + fmt.Sprint(s.cfg.Port) + suffix)
+	c.ui.status("已连接 " + s.cfg.Host + ":" + fmt.Sprint(s.cfg.Port))
 
 	type frame struct {
 		data []byte

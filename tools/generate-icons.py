@@ -204,13 +204,79 @@ def build_group_icon(images: list[tuple[int, bytes]]) -> bytes:
     return bytes(out)
 
 
-def build_rsrc_coff(machine: int, images: list[tuple[int, bytes]], manifest: bytes) -> bytes:
+def _align4(buf: bytearray):
+    while len(buf) % 4 != 0:
+        buf.append(0)
+
+
+def _version_block(key: str, w_type: int, value: bytes, w_value_len: int, children: list[bytes]) -> bytes:
+    buf = bytearray(struct.pack("<HHH", 0, w_value_len, w_type))
+    buf.extend((key + "\0").encode("utf-16-le"))
+    _align4(buf)
+    if value:
+        buf.extend(value)
+        if children:
+            _align4(buf)
+    for idx, child in enumerate(children):
+        buf.extend(child)
+        if idx + 1 < len(children):
+            _align4(buf)
+    struct.pack_into("<H", buf, 0, len(buf))
+    return bytes(buf)
+
+
+def build_version_info(file_desc: str, product_name: str, orig_filename: str, version=(0, 1, 0, 10)) -> bytes:
+    """Build a Win32 VS_VERSION_INFO (RT_VERSION) UTF-16LE resource block."""
+    v0, v1, v2, v3 = version
+    ver_str = f"{v0}.{v1}.{v2}.{v3}"
+    prod_str = f"{v0}.{v1}.{v2}"
+    strings = [
+        ("CompanyName", "DeskPing"),
+        ("FileDescription", file_desc),
+        ("FileVersion", ver_str),
+        ("InternalName", orig_filename.removesuffix(".exe")),
+        ("OriginalFilename", orig_filename),
+        ("ProductName", product_name),
+        ("ProductVersion", prod_str),
+    ]
+    string_nodes = []
+    for k, v in strings:
+        v_bytes = (v + "\0").encode("utf-16-le")
+        string_nodes.append(_version_block(k, 1, v_bytes, len(v_bytes) // 2, []))
+    string_table = _version_block("040904B0", 1, b"", 0, string_nodes)
+    string_file_info = _version_block("StringFileInfo", 1, b"", 0, [string_table])
+    trans_val = struct.pack("<HH", 0x0409, 0x04B0)
+    var_node = _version_block("Translation", 0, trans_val, len(trans_val), [])
+    var_file_info = _version_block("VarFileInfo", 1, b"", 0, [var_node])
+    ver_ms = (v0 << 16) | v1
+    ver_ls = (v2 << 16) | v3
+    fixed = struct.pack(
+        "<13I",
+        0xFEEF04BD,
+        0x00010000,
+        ver_ms,
+        ver_ls,
+        ver_ms,
+        ver_ls,
+        0x3F,
+        0,
+        0x00040004,
+        1,
+        0,
+        0,
+        0,
+    )
+    return _version_block("VS_VERSION_INFO", 0, fixed, len(fixed), [string_file_info, var_file_info])
+
+
+def build_rsrc_coff(machine: int, images: list[tuple[int, bytes]], manifest: bytes, version_info: bytes) -> bytes:
     """Build a valid Windows COFF .syso file containing .rsrc section with
-    RT_ICON (3), RT_GROUP_ICON (14), and RT_MANIFEST (24)."""
+    RT_ICON (3), RT_GROUP_ICON (14), RT_VERSION (16), and RT_MANIFEST (24)."""
     # Resource tree: type_id -> name_id -> lang_id (0x0409) -> data_bytes
     tree: dict[int, dict[int, dict[int, bytes]]] = {
         3: {i: {0x0409: png} for i, (_, png) in enumerate(images, start=1)},
         14: {1: {0x0409: build_group_icon(images)}},
+        16: {1: {0x0409: version_info}},
         24: {1: {0x0409: manifest}},
     }
 
@@ -332,12 +398,12 @@ def main():
 
     manifest_bytes = MANIFEST_XML.encode("utf-8")
     targets = [
-        ROOT / "agent-native",
-        ROOT / "agent-native" / "cmd" / "configurator",
+        (ROOT / "agent-native", build_version_info("DeskPing", "DeskPing", "DeskPingNative.exe")),
+        (ROOT / "agent-native" / "cmd" / "configurator", build_version_info("DeskPing Configurator", "DeskPing", "DeskPingConfigurator.exe")),
     ]
-    for target in targets:
-        (target / "rsrc_windows_amd64.syso").write_bytes(build_rsrc_coff(0x8664, images, manifest_bytes))
-        (target / "rsrc_windows_386.syso").write_bytes(build_rsrc_coff(0x014C, images, manifest_bytes))
+    for target, version_bytes in targets:
+        (target / "rsrc_windows_amd64.syso").write_bytes(build_rsrc_coff(0x8664, images, manifest_bytes, version_bytes))
+        (target / "rsrc_windows_386.syso").write_bytes(build_rsrc_coff(0x014C, images, manifest_bytes, version_bytes))
     print(f"Generated SVG ({len(DESKPING_SVG)} B), ICO ({len(ico_bytes)} B), icon.ts, and 4 Windows .syso files.")
 
 

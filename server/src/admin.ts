@@ -268,7 +268,8 @@ tbody tr:last-child td{border-block-end:0}
 .routing-card>summary{min-block-size:32px;font-weight:700;padding-block:4px}
 .routing-card[open]>summary{margin-block-end:8px}
 .routing-controls{display:grid;gap:14px;margin-block:12px}
-.routing-trust{display:grid;grid-template-columns:minmax(0,400px) auto;gap:8px}
+.routing-trust{display:grid;grid-template-columns:minmax(0,460px) max-content;align-items:end;gap:10px}
+.routing-trust button{justify-self:start}
 .routing-trust input{font-family:ui-monospace,Consolas,monospace}
 .routing-scope,.routing-targets{margin-block:6px}
 .routing-form [aria-invalid=true]{border-color:var(--danger)}
@@ -461,32 +462,31 @@ tbody tr:last-child td{border-block-end:0}
           <div class="stack">
             <section class="panel">
               <h2>API 接入说明</h2>
-              <p class="muted">推送 API 与 Web 管理后台使用独立端口，外部系统仅需访问 API 端口。</p>
+              <p class="muted">外部系统仅需访问独立 API 端口；在右侧向测试账号发送消息即可验证连通性。</p>
               <div class="endpoint-grid">
                 <div class="endpoint-item"><small>推送接口 (POST)</small><code id="apiNotifyUrl">http://127.0.0.1:8443/api/v1/notify</code></div>
-                <div class="endpoint-item"><small>健康检查 (GET)</small><code id="apiHealthUrl">http://127.0.0.1:8443/healthz</code></div>
-                <div class="endpoint-item"><small>客户端 WS 端口</small><code id="apiWsUrl">ws://127.0.0.1:8443/ws</code></div>
-                <div class="endpoint-item"><small>认证请求头</small><code>X-API-Key: &lt;应用密钥&gt;</code></div>
+                <div class="endpoint-item"><small>认证请求头 · 健康检查</small><code>X-API-Key: &lt;密钥&gt;</code><small style="margin-top:4px"><code id="apiHealthUrl">http://127.0.0.1:8443/healthz</code></small></div>
               </div>
-              <div class="table-scroll">
-                <table aria-label="API 请求字段说明">
-                  <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
-                  <tbody>
-                    <tr><td><code>items[].receiverUid</code></td><td>string</td><td>是</td><td>Windows 登录用户名（小写匹配）或虚拟测试账号 <code>test_user</code></td></tr>
-                    <tr><td><code>items[].title</code></td><td>string</td><td>是</td><td>通知标题（1–200 字符）</td></tr>
-                    <tr><td><code>items[].body</code></td><td>string</td><td>否</td><td>通知正文（最多 2000 字符）</td></tr>
-                    <tr><td><code>items[].url</code></td><td>string</td><td>否</td><td>点击通知打开的 HTTP(S) 报告链接</td></tr>
-                    <tr><td><code>items[].level</code></td><td>enum</td><td>否</td><td><code>info</code> / <code>success</code> / <code>warning</code> / <code>error</code></td></tr>
-                    <tr><td><code>items[].priority</code></td><td>enum</td><td>否</td><td><code>normal</code> / <code>high</code> / <code>critical</code></td></tr>
-                  </tbody>
-                </table>
-              </div>
-              <div class="section-bar" style="margin-top:12px">
+              <details class="fold">
+                <summary>请求字段说明（receiverUid、title、body、url、level、priority）</summary>
+                <div class="table-scroll">
+                  <table aria-label="API 请求字段说明">
+                    <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>items[].receiverUid</code></td><td>string</td><td>是</td><td>Windows 用户名（小写）或虚拟测试账号 <code>test_user</code></td></tr>
+                      <tr><td><code>items[].title</code></td><td>string</td><td>是</td><td>通知标题（1–200 字符）</td></tr>
+                      <tr><td><code>items[].body</code></td><td>string</td><td>否</td><td>通知正文（最多 2000 字符）</td></tr>
+                      <tr><td><code>items[].url</code></td><td>string</td><td>否</td><td>HTTP(S) 报告链接</td></tr>
+                      <tr><td><code>items[].level</code></td><td>enum</td><td>否</td><td><code>info</code> / <code>success</code> / <code>warning</code> / <code>error</code></td></tr>
+                      <tr><td><code>items[].priority</code></td><td>enum</td><td>否</td><td><code>normal</code> / <code>high</code> / <code>critical</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+              <div class="section-bar" style="margin-top:10px">
                 <div class="code-tabs" role="group" aria-label="调用示例语言">
                   <button type="button" class="code-tab" data-lang="curl" aria-pressed="true">cURL</button>
                   <button type="button" class="code-tab" data-lang="powershell" aria-pressed="false">PowerShell</button>
-                  <button type="button" class="code-tab" data-lang="python" aria-pressed="false">Python</button>
-                  <button type="button" class="code-tab" data-lang="node" aria-pressed="false">Node.js</button>
                 </div>
                 <button id="copyApiExample" class="secondary" type="button">复制示例</button>
               </div>

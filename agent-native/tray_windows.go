@@ -130,6 +130,8 @@ type tray struct {
 	connectedAt    time.Time
 	center         centerWindow
 	options        settingsWindow
+	menuWnd        uintptr
+	menuState      trayMenuState
 	shown          map[string]bool
 	order          []string
 	status         string
@@ -176,9 +178,9 @@ func utf16(s string) *uint16 {
 	return p
 }
 
-func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
+func registerStyled(winClass string, style uint32, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
 	c := wndClass{
-		Size: uint32(unsafe.Sizeof(wndClass{})), Proc: proc, Inst: inst, Icon: bigIcon, IconSmall: smallIcon,
+		Size: uint32(unsafe.Sizeof(wndClass{})), Style: style, Proc: proc, Inst: inst, Icon: bigIcon, IconSmall: smallIcon,
 		Background: bgBrush, Cursor: call(user32, "LoadCursorW", 0, 32512), ClassName: utf16(winClass),
 	}
 	if call(user32, "RegisterClassExW", ptr(&c)) == 0 {
@@ -186,6 +188,10 @@ func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) 
 	}
 	runtime.KeepAlive(c)
 	return nil
+}
+
+func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
+	return registerStyled(winClass, 0, inst, proc, bigIcon, smallIcon, bgBrush)
 }
 
 func main() {
@@ -300,6 +306,9 @@ func (t *tray) setup() error {
 	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
 		return err
 	}
+	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, syscall.NewCallback(windowProc), 0, 0, 0); err != nil {
+		return err
+	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
 	root := call(user32, "CreateWindowExW", 0, ptr(utf16(class)), ptr(utf16("DeskPing")), 0,
 		0, 0, 0, 0, 0, 0, inst, 0)
@@ -392,6 +401,8 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			call(shell, "Shell_NotifyIconW", 4, ptr(&ver))
 			return 0
 		}
+	} else if hwnd != 0 && hwnd == t.menuWnd {
+		return t.menuProc(hwnd, msg, w, l)
 	} else if hwnd != 0 && (hwnd == t.center.hwnd || hwnd == t.options.hwnd) {
 		return t.panelProc(hwnd, msg, w, l)
 	} else {
@@ -699,47 +710,6 @@ func (t *tray) open(uri string) bool {
 		return false
 	}
 	return call(shell, "ShellExecuteW", t.root, ptr(utf16("open")), ptr(utf16(uri)), 0, 0, 1) > 32
-}
-
-func (t *tray) menu() {
-	menu := call(user32, "CreatePopupMenu")
-	if menu == 0 {
-		return
-	}
-	defer call(user32, "DestroyMenu", menu)
-	call(user32, "AppendMenuW", menu, 1, 0, ptr(utf16("状态："+t.status)))
-	call(user32, "AppendMenuW", menu, 0x800, 0, 0)
-	call(user32, "AppendMenuW", menu, 0, 4, ptr(utf16(fmt.Sprintf("通知中心（%d 未读）", t.history.unread()))))
-	call(user32, "AppendMenuW", menu, 0, 5, ptr(utf16("网关与通知设置")))
-	call(user32, "AppendMenuW", menu, 0x800, 0, 0)
-	if !t.noAutostart {
-		flags := uintptr(0)
-		if t.autostart() {
-			flags = 8
-		}
-		call(user32, "AppendMenuW", menu, flags, 1, ptr(utf16("开机自启")))
-	}
-	call(user32, "AppendMenuW", menu, 0, 3, ptr(utf16("第三方许可")))
-	call(user32, "AppendMenuW", menu, 0, 2, ptr(utf16("退出")))
-	var pt point
-	call(user32, "GetCursorPos", ptr(&pt))
-	call(user32, "SetForegroundWindow", t.root)
-	chosen := call(user32, "TrackPopupMenu", menu, 0x100|2, uintptr(pt.X), uintptr(pt.Y), 0, t.root, 0)
-	call(user32, "PostMessageW", t.root, 0, 0, 0)
-	switch {
-	case chosen == 1 && !t.noAutostart:
-		if err := t.setAutostart(!t.autostart()); err != nil {
-			t.setStatus("无法更新自启动")
-		}
-	case chosen == 3:
-		showLicenses(t.root)
-	case chosen == 2:
-		call(user32, "PostMessageW", t.root, wmClose, 0, 0)
-	case chosen == 4:
-		t.showCenter()
-	case chosen == 5:
-		t.showSettings()
-	}
 }
 
 const runKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
