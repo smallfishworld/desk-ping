@@ -31,6 +31,7 @@ const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
 const PRIORITIES: Priority[] = ['normal', 'high', 'critical'];
 const MAX_TITLE = 200;
 const MAX_BODY = 2000;
+const MAX_FRAME_BYTES = 64 * 1024;
 
 interface AgentConn {
   ws: WebSocket;
@@ -93,7 +94,7 @@ export class Gateway {
     const suppress = this.store.getSetting('suppressSuccess');
     if (suppress !== null) cfg.suppressSuccess = suppress === '1';
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
-    this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: 64 * 1024 });
+    this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: MAX_FRAME_BYTES });
     this.server.on('upgrade', (req, socket, head) => {
       if (this.stopping || req.headers.origin !== undefined || !isDirectPrivateRequest(req)) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -728,14 +729,14 @@ export class Gateway {
 
   private sendNotice(agent: AgentConn, m: StoredMessage, now = Date.now()): void {
     if (m.expiresAt <= now || agent.ws.readyState !== WebSocket.OPEN) return;
-    const frame = toNotifyMessage(m);
-    if (frameTooLarge(m)) {
+    const frame = JSON.stringify(toNotifyMessage(m));
+    if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) {
       this.store.rejectOversize(m.id);
       return;
     }
     const delay = Math.min(300_000, (agent.retry.get(m.id)?.delay ?? 15_000) * 2);
     agent.retry.set(m.id, { due: now + delay, delay });
-    if (agent.ws.bufferedAmount < 1024 * 1024) send(agent.ws, frame);
+    if (agent.ws.bufferedAmount < 1024 * 1024) agent.ws.send(frame);
   }
 
   private retryPending(now = Date.now()): void {
@@ -770,7 +771,7 @@ export class Gateway {
 }
 
 function frameTooLarge(m: StoredMessage): boolean {
-  return Buffer.byteLength(JSON.stringify(toNotifyMessage(m))) > 64 * 1024;
+  return Buffer.byteLength(JSON.stringify(toNotifyMessage(m))) > MAX_FRAME_BYTES;
 }
 
 function validateItem(item: NotifyItem): string | null {

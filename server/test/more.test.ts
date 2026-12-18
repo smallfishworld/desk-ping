@@ -511,5 +511,9 @@ test('登录并发受限，改密时注销的令牌无法提交新密码', async
   const login = () => fetch(base + '/api/v1/admin/login', { method:'POST', body: JSON.stringify({ password }) });
   assert.equal((await login()).status, 429);
   gw['activeLogins'] = 0;
+  gw['attempts'].set('127.0.0.1', { count: 10, until: Date.now() + 60000 });
+  assert.equal((await login()).status, 429);
+  gw['attempts'].set('127.0.0.1', { count: 10, until: Date.now() - 1 });
   assert.equal((await login()).status, 200);
+  assert.equal(gw['attempts'].size, 0);
 });

@@ -27,6 +27,7 @@ type notice struct {
 func (n notice) sticky() bool {
 	return n.Level == "error" || n.Priority == "high" || n.Priority == "critical"
 }
+
 // Keep important cards visible until there is demand for their slot.
 func yieldCard(active []notice, waiting int, now time.Time) int {
 	if waiting == 0 || len(active) < 3 {
