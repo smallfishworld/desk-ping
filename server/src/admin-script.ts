@@ -24,6 +24,8 @@ export const ADMIN_JS = String.raw`
   let activeLang = 'curl';
   let activeView = 'overview';
   let inboxRenderKey = '';
+  let upgradeVersion = 0;
+  let upgradeEnabled = false;
   let upgradeRenderKey = '';
   let upgradeBusy = false;
 
@@ -170,6 +172,8 @@ export const ADMIN_JS = String.raw`
     historyQuery = '';
     historyRenderKey = '';
     historyUpdated = '';
+    upgradeVersion++;
+    upgradeEnabled = false;
     upgradeRenderKey = '';
     upgradeBusy = false;
     byId('upgradeUploadForm')?.reset();
@@ -891,15 +895,18 @@ export const ADMIN_JS = String.raw`
   async function loadUpgrades(manual = false) {
     if (!appActive) return;
     const session = token;
+    const turn = ++upgradeVersion;
     try {
       const state = await api('upgrades', { token: session });
-      if (!appActive || token !== session) return;
+      if (!appActive || token !== session || turn !== upgradeVersion) return;
       const enabled = state.enabled === true;
+      upgradeEnabled = enabled;
       const elg = state.eligible || { total: 0, amd64: 0, '386': 0 };
       byId('upgradeState').textContent = !enabled
         ? '仅本机监听未启用签名身份时，无法签发客户端自动升级。'
         : ('已登记在线客户端 ' + elg.total + ' 台（amd64: ' + (elg.amd64 || 0) + '，386: ' + (elg['386'] || 0) + '）。仅已配置信任码的客户端会执行静默升级。');
       byId('upgradePublishBtn').disabled = !enabled;
+      if (byId('upgradeCancelBtn')) byId('upgradeCancelBtn').disabled = !enabled;
       const packages = Array.isArray(state.packages) ? state.packages : [];
       const plans = Array.isArray(state.plans) ? state.plans : [];
       const reports = Array.isArray(state.reports) ? state.reports : [];
@@ -958,6 +965,10 @@ export const ADMIN_JS = String.raw`
         body: file
       });
       const result = await res.json().catch(() => ({}));
+      if (res.status === 401 && session && session === token) {
+        clearSession('登录已失效，请重新输入管理员密码。');
+        return;
+      }
       if (!res.ok) throw new Error(result.error || ('上传失败 HTTP ' + res.status));
       if (!appActive || session !== token) return;
       const pkg = result.package;
@@ -1038,7 +1049,7 @@ export const ADMIN_JS = String.raw`
       if (appActive && token === session) status('upgradePublishMsg', error.message, 'err');
     } finally {
       form.dataset.busy = 'false';
-      btn.disabled = false;
+      btn.disabled = !upgradeEnabled;
     }
   }
 

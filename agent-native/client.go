@@ -398,6 +398,9 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				}
 				return nil, errUpgradeRestart
 			}
+			if source != nil {
+				c.ui.status("已连接 " + s.cfg.Host + ":" + fmt.Sprint(s.cfg.Port))
+			}
 		case outcome := <-candidate:
 			stopCandidate()
 			stopCandidate, candidate = nil, nil
@@ -503,7 +506,7 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 					upgradeReport(up.Sequence, up.Version, "expired")
 					continue
 				}
-				if upgradeDone != nil || (up.Sequence == lastUpgradeSeq && now.Sub(lastUpgradeAt) < 60*time.Second) {
+				if upgradeDone != nil || up.Sequence < lastUpgradeSeq || (up.Sequence == lastUpgradeSeq && now.Sub(lastUpgradeAt) < 60*time.Second) {
 					continue
 				}
 				lastUpgradeSeq, lastUpgradeAt = up.Sequence, now
@@ -518,9 +521,12 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: dlErrStatus}
 						return
 					}
-					patched, err := transplantConfigSlot(raw, offlineSlot, bundleDefaults, arch)
+					patched, slotErrStatus, err := transplantConfigSlot(raw, offlineSlot, bundleDefaults, arch)
 					if err != nil {
-						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: "slot_failed"}
+						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: slotErrStatus}
+						return
+					}
+					if upCtx.Err() != nil {
 						return
 					}
 					apply := c.applyUpgradeFn

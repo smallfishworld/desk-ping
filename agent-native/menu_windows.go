@@ -35,7 +35,7 @@ type trackMouseEvent struct {
 
 func (t *tray) buildMenuState() trayMenuState {
 	p := t.px
-	w := p(228)
+	w := p(256)
 	headerH := p(36)
 	y := headerH + p(5)
 
@@ -154,10 +154,10 @@ func (t *tray) paintMenu(hwnd uintptr) {
 		call(gdi, "SetBkMode", dc, 1)
 		const singleVC = 0x20 | 0x04 | 0x8000 // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
 		verText := "v" + normalizeUpgradeVersion(agentVersion)
-		verW := p(74)
+		verW := p(104)
 		call(gdi, "SelectObject", dc, t.fontSmall)
 		draw(dc, t.status, rect{p(27), 0, w - verW - p(8), headerH - 1}, clrText, singleVC)
-		draw(dc, verText, rect{w - verW - p(10), 0, w - p(10), headerH - 1}, clrMuted, singleVC|2)
+		draw(dc, verText, rect{w - verW - p(8), 0, w - p(10), headerH - 1}, clrMuted, singleVC|2)
 
 		for i, item := range t.menuState.items {
 			if item.separator {

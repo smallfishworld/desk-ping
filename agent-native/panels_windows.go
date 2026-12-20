@@ -75,7 +75,7 @@ func send(h uintptr, m, w int, l any) uintptr {
 func (t *tray) panel(title string, width, height int) uintptr {
 	inst := call(kernel, "GetModuleHandleW", 0)
 	d := func(n int) int { return n * int(t.dpi) / 96 }
-	style := uintptr(0x00ca0000)
+	style := uintptr(0x02ca0000) // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
 	area := rect{Right: int32(d(width)), Bottom: int32(d(height))}
 	call(user32, "AdjustWindowRect", ptr(&area), style, 0)
 	h := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
@@ -188,10 +188,17 @@ func (t *tray) renderHistoryRow(i int) {
 	if c.hwnd == 0 || i < 0 || i >= len(t.history) {
 		return
 	}
-	send(c.list, 0x000B, 0, 0) // WM_SETREDRAW = FALSE
-	send(c.list, 0x182, i, 0)    // LB_DELETESTRING
+	top := int(send(c.list, 0x18e, 0, 0)) // LB_GETTOPINDEX
+	cur := int(send(c.list, 0x188, 0, 0)) // LB_GETCURSEL
+	send(c.list, 0x000B, 0, 0)            // WM_SETREDRAW = FALSE
+	send(c.list, 0x182, i, 0)             // LB_DELETESTRING
 	send(c.list, 0x181, i, ptr(utf16(formatHistoryLine(t.history[i]))))
-	send(c.list, 0x186, i, 0) // LB_SETCURSEL
+	if cur >= 0 && cur < len(t.history) {
+		send(c.list, 0x186, cur, 0) // LB_SETCURSEL
+	}
+	if top > 0 && top < len(t.history) {
+		send(c.list, 0x197, top, 0) // LB_SETTOPINDEX
+	}
 	send(c.list, 0x000B, 1, 0)
 	call(user32, "InvalidateRect", c.list, 0, 0)
 }
@@ -273,8 +280,7 @@ func (t *tray) centerCommand(id, event int) {
 		}
 	case 13:
 		if call(user32, "MessageBoxW", c.hwnd, ptr(utf16("清空本机所有通知记录？此操作无法撤销。")), ptr(utf16("DeskPing")), 0x134) == 6 {
-			t.clearPendingHistorySave()
-			if err := os.Remove(t.historyPath); err != nil && !os.IsNotExist(err) {
+			if err := t.clearHistoryFile(); err != nil {
 				call(user32, "MessageBoxW", c.hwnd, ptr(utf16("无法删除本地通知文件")), ptr(utf16("DeskPing")), 0x10)
 				return
 			}
@@ -488,10 +494,20 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 		if hwnd == t.center.hwnd {
 			if l == t.center.headerTitle {
 				call(gdi, "SetTextColor", w, clrHeaderFg)
+				if t.headerBrush != 0 {
+					call(gdi, "SetBkMode", w, 2) // OPAQUE
+					call(gdi, "SetBkColor", w, clrHeader)
+					return t.headerBrush
+				}
 				return call(gdi, "GetStockObject", 5)
 			}
 			if l == t.center.count {
 				call(gdi, "SetTextColor", w, clrHeaderMu)
+				if t.headerBrush != 0 {
+					call(gdi, "SetBkMode", w, 2) // OPAQUE
+					call(gdi, "SetBkColor", w, clrHeader)
+					return t.headerBrush
+				}
 				return call(gdi, "GetStockObject", 5)
 			}
 			call(gdi, "SetTextColor", w, clrText)
@@ -503,10 +519,20 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 		if hwnd == t.options.hwnd {
 			if l == t.options.headerTitle {
 				call(gdi, "SetTextColor", w, clrHeaderFg)
+				if t.headerBrush != 0 {
+					call(gdi, "SetBkMode", w, 2) // OPAQUE
+					call(gdi, "SetBkColor", w, clrHeader)
+					return t.headerBrush
+				}
 				return call(gdi, "GetStockObject", 5)
 			}
 			if l == t.options.headerSub {
 				call(gdi, "SetTextColor", w, clrHeaderMu)
+				if t.headerBrush != 0 {
+					call(gdi, "SetBkMode", w, 2) // OPAQUE
+					call(gdi, "SetBkColor", w, clrHeader)
+					return t.headerBrush
+				}
 				return call(gdi, "GetStockObject", 5)
 			}
 			if l == t.options.result {

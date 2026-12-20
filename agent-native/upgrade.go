@@ -185,30 +185,30 @@ func resolveCurrentConfigSlot(currentSlot, currentBundle string) (string, bool, 
 	return "", false, nil
 }
 
-func transplantConfigSlot(template []byte, currentSlot, currentBundle, expectedArch string) ([]byte, error) {
+func transplantConfigSlot(template []byte, currentSlot, currentBundle, expectedArch string) ([]byte, string, error) {
 	desiredSlot, needsWrite, err := resolveCurrentConfigSlot(currentSlot, currentBundle)
 	if err != nil {
-		return nil, err
+		return nil, "slot_failed", err
 	}
 	if err := validateUpgradePE(template, expectedArch, needsWrite); err != nil {
-		return nil, err
+		return nil, "verify_failed", err
 	}
 	empty := blankSlotMarker()
 	offset := bytes.Index(template, empty)
 	if offset < 0 || bytes.Index(template[offset+len(empty):], empty) >= 0 {
-		return nil, errors.New("升级包中未找到唯一的空白 v3 配置槽")
+		return nil, "slot_failed", errors.New("升级包中未找到唯一的空白 v3 配置槽")
 	}
 	result := bytes.Clone(template)
 	if needsWrite {
 		if len(desiredSlot) != len(empty) {
-			return nil, errors.New("内嵌配置长度不符")
+			return nil, "slot_failed", errors.New("内嵌配置长度不符")
 		}
 		copy(result[offset:offset+len(empty)], desiredSlot)
 		if _, present, err := provision.Decode(string(result[offset : offset+len(empty)])); err != nil || !present {
-			return nil, errors.New("配置槽写入校验失败")
+			return nil, "slot_failed", errors.New("配置槽写入校验失败")
 		}
 	}
-	return result, nil
+	return result, "", nil
 }
 
 func downloadUpgrade(ctx context.Context, base config, sha256Hex string, expectedSize int64) ([]byte, string) {

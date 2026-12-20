@@ -91,13 +91,15 @@ type openFilename struct {
 type form struct {
 	root, instance                                        uintptr
 	fontTitle, fontBold, font, fontSmall                  uintptr
-	bgBrush, cardBrush                                    uintptr
+	bgBrush, cardBrush, headerBrush                       uintptr
 	headerTitle, headerSub, footerHint                    uintptr
 	input, output, host, port, trustCode, duration, sound uintptr
 	dpi                                                   int
 	localList, localApply, localHint, trustHint           uintptr
 	localSnapshot                                         localSnapshot
 	localChoices                                          []endpointChoice
+	probeCtx                                              context.Context
+	probeCancel                                           context.CancelFunc
 }
 
 type initComCtl struct {
@@ -153,8 +155,9 @@ func showGUI() {
 		win(user, "ReleaseDC", 0, dc)
 	}
 	ui.instance = win(kernel, "GetModuleHandleW", 0)
-	bigIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(32), ui.px(32), 0)
-	smallIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(16), ui.px(16), 0)
+	const lrShared = 0x8000
+	bigIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(32), ui.px(32), lrShared)
+	smallIcon := win(user, "LoadImageW", ui.instance, uintptr(1), 1, ui.px(16), ui.px(16), lrShared)
 	if bigIcon == 0 {
 		bigIcon = win(user, "LoadIconW", 0, 32516)
 		smallIcon = bigIcon
@@ -165,13 +168,16 @@ func showGUI() {
 	ui.fontSmall = makeFont(ui.dpi, 8, 400)
 	ui.bgBrush = win(gdi, "CreateSolidBrush", cfgBg)
 	ui.cardBrush = win(gdi, "CreateSolidBrush", cfgCard)
+	ui.headerBrush = win(gdi, "CreateSolidBrush", cfgHeader)
+	ui.probeCtx, ui.probeCancel = context.WithCancel(context.Background())
+	defer ui.probeCancel()
 	const className = "DeskPingOfflineConfigurator"
 	c := wndClass{Size: uint32(unsafe.Sizeof(wndClass{})), Proc: windows.NewCallback(wndProc), Instance: ui.instance,
 		Icon: bigIcon, SmallIcon: smallIcon, Cursor: win(user, "LoadCursorW", 0, 32512), Bg: ui.bgBrush, ClassName: utf16Ptr(className)}
 	if win(user, "RegisterClassExW", p(&c)) == 0 {
 		return
 	}
-	const style = 0x00CA0000
+	const style = 0x02CA0000 // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
 	area := rect{Right: int32(ui.px(700)), Bottom: int32(ui.px(526))}
 	win(user, "AdjustWindowRect", p(&area), uintptr(style), 0)
 	ui.root = win(user, "CreateWindowExW", 0, text(className), text("DeskPing · 客户端配置工具"), style,
@@ -472,10 +478,14 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 				params := ui.parameters()
 				testingEndpoint = true
 				set(ui.localHint, "正在验证网关…")
-				go func() {
-					probeResult <- provision.Probe(context.Background(), params)
+				go func(ctx context.Context) {
+					err := provision.Probe(ctx, params)
+					if ctx.Err() != nil {
+						return
+					}
+					probeResult <- err
 					win(user, "PostMessageW", hwnd, 0x8008, 0, 0)
-				}()
+				}(ui.probeCtx)
 			}
 			return 0
 		case readLocal:
@@ -510,10 +520,14 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 		switch l {
 		case ui.headerTitle:
 			win(gdi, "SetTextColor", w, cfgHeaderFg)
-			return win(gdi, "GetStockObject", 5)
+			win(gdi, "SetBkMode", w, 2)
+			win(gdi, "SetBkColor", w, cfgHeader)
+			return ui.headerBrush
 		case ui.headerSub:
 			win(gdi, "SetTextColor", w, cfgHeaderMu)
-			return win(gdi, "GetStockObject", 5)
+			win(gdi, "SetBkMode", w, 2)
+			win(gdi, "SetBkColor", w, cfgHeader)
+			return ui.headerBrush
 		case ui.footerHint:
 			win(gdi, "SetTextColor", w, cfgMuted)
 			return ui.bgBrush
@@ -525,7 +539,10 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 			return ui.cardBrush
 		}
 	case 0x0002: // WM_DESTROY
-		for _, obj := range []uintptr{ui.fontTitle, ui.fontBold, ui.font, ui.fontSmall, ui.bgBrush, ui.cardBrush} {
+		if ui.probeCancel != nil {
+			ui.probeCancel()
+		}
+		for _, obj := range []uintptr{ui.fontTitle, ui.fontBold, ui.font, ui.fontSmall, ui.bgBrush, ui.cardBrush, ui.headerBrush} {
 			if obj != 0 {
 				win(gdi, "DeleteObject", obj)
 			}

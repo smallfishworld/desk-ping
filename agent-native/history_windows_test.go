@@ -92,4 +92,34 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 	if err != nil || saved.Port != 8443 || ui.cfg.Port != 8443 {
 		t.Fatal("failed endpoint replaced previous settings")
 	}
+	// Verify clearHistoryFile removes disk file cleanly even after async save
+	ui.scheduleHistorySave()
+	ui.flushHistory()
+	if _, err := os.Stat(ui.historyPath); err != nil {
+		t.Fatalf("expected history file after flush: %v", err)
+	}
+	ui.clearHistoryFile()
+	if _, err := os.Stat(ui.historyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected history file removed after clearHistoryFile, got err=%v", err)
+	}
+}
+
+func TestWindowsInboxTrimUnderDPAPILimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big-notifications.dat")
+	payload := strings.Repeat("x", 64*1024)
+	var h inbox
+	// 256 * 64 KiB = ~16 MiB (> 12 MiB maxHistoryRawBytes), should trim oldest tail cleanly
+	for i := 0; i < 256; i++ {
+		h.add(notice{ID: string(rune('a' + (i % 26))) + strings.Repeat("0", 4) + string(rune('0'+(i/26))), Body: payload})
+	}
+	if err := h.save(path); err != nil {
+		t.Fatalf("oversized inbox save failed: %v", err)
+	}
+	restored, err := loadHistory(path)
+	if err != nil {
+		t.Fatalf("loadHistory after trim failed: %v", err)
+	}
+	if len(restored) == 0 || len(restored) >= 256 {
+		t.Fatalf("expected trimmed non-empty inbox (<256), got %d", len(restored))
+	}
 }

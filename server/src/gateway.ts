@@ -75,6 +75,7 @@ export class Gateway {
   private readonly attempts = new Map<string, { until: number; count: number }>();
   private virtualInbox: Array<StoredMessage & { receivedAt: number }> = [];
   private activeLogins = 0;
+  private activeUpgradeUploads = 0;
   private stopping = false;
   private readonly routing: RoutingIdentity | null = null;
   private routingPort = 0;
@@ -392,6 +393,9 @@ export class Gateway {
     } catch {
       return json(res, 404, { error: 'upgrade package missing' });
     }
+    if (stat.size !== pkg.size) {
+      return json(res, 409, { error: 'upgrade package corrupted on disk' });
+    }
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'content-length': String(stat.size),
@@ -403,6 +407,9 @@ export class Gateway {
     stream.on('error', () => {
       if (!res.destroyed) res.destroy();
     });
+    res.on('close', () => {
+      if (!res.writableEnded) stream.destroy();
+    });
     stream.pipe(res);
   }
 
@@ -413,36 +420,56 @@ export class Gateway {
     if (!version) {
       return json(res, 400, { error: '版本号格式无效，例如 0.1.0-preview.11' });
     }
+    const contentLength = Number(req.headers['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > MAX_UPGRADE_BYTES) {
+      res.setHeader('connection', 'close');
+      return json(res, 413, { error: '客户端文件超过 32 MiB 上限' });
+    }
+    if (this.activeUpgradeUploads >= 2) {
+      return json(res, 429, { error: '已有升级包正在上传，请稍后重试' });
+    }
     const rawName = url.searchParams.get('filename') ?? req.headers['x-upgrade-filename'];
     const filename = typeof rawName === 'string' && rawName.trim()
       ? path.basename(rawName.trim()).slice(0, 120)
       : 'DeskPingNative.exe';
+    this.activeUpgradeUploads++;
     readBinaryBody(req, MAX_UPGRADE_BYTES, (err, body, tooLarge) => {
-      if (err) return json(res, tooLarge ? 413 : 400, { error: tooLarge ? '客户端文件超过 32 MiB 上限' : err.message });
-      if (this.stopping || !this.checkAdmin(req, res)) return;
-      const inspected = inspectUpgradeBinary(body);
-      if (!inspected.ok) return json(res, 400, { error: inspected.error });
       try {
-        const previous = this.store.getUpgradePackage(version, inspected.arch);
-        this.upgradeStorage.save(inspected.sha256, body);
-        const pkg = {
-          version,
-          arch: inspected.arch,
-          sha256: inspected.sha256,
-          size: inspected.size,
-          filename,
-          uploadedAt: Date.now(),
-        };
-        this.store.saveUpgradePackage(pkg);
-        if (previous && previous.sha256 !== pkg.sha256 && !this.store.findUpgradePackageBySha256(previous.sha256)) {
-          this.upgradeStorage.remove(previous.sha256);
+        if (err) {
+          if (tooLarge) {
+            res.setHeader('connection', 'close');
+            json(res, 413, { error: '客户端文件超过 32 MiB 上限' });
+            return;
+          }
+          if (!res.destroyed && !res.headersSent) json(res, 400, { error: err.message });
+          return;
         }
-        this.store.audit('upgrade_upload', `${pkg.version} ${pkg.arch} sha256=${pkg.sha256.slice(0, 12)} size=${pkg.size}`);
-        this.logger.info(`已上传客户端升级包 version=${pkg.version} arch=${pkg.arch} size=${pkg.size}`);
-        json(res, 200, { package: pkg });
-      } catch {
-        this.logger.error('保存客户端升级包失败；请检查数据目录权限');
-        json(res, 500, { error: '保存升级包失败，请检查网关数据目录权限' });
+        if (this.stopping || res.destroyed || !this.checkAdmin(req, res)) return;
+        const inspected = inspectUpgradeBinary(body);
+        if (!inspected.ok) return json(res, 400, { error: inspected.error });
+        try {
+          this.upgradeStorage.save(inspected.sha256, body);
+          const pkg = {
+            version,
+            arch: inspected.arch,
+            sha256: inspected.sha256,
+            size: inspected.size,
+            filename,
+            uploadedAt: Date.now(),
+          };
+          const { previousSha256ToDelete } = this.store.upsertUpgradePackage(pkg);
+          if (previousSha256ToDelete) {
+            this.upgradeStorage.remove(previousSha256ToDelete);
+          }
+          this.store.audit('upgrade_upload', `${pkg.version} ${pkg.arch} sha256=${pkg.sha256.slice(0, 12)} size=${pkg.size}`);
+          this.logger.info(`已上传客户端升级包 version=${pkg.version} arch=${pkg.arch} size=${pkg.size}`);
+          json(res, 200, { package: pkg });
+        } catch {
+          this.logger.error('保存客户端升级包失败；请检查数据目录权限');
+          json(res, 500, { error: '保存升级包失败，请检查网关数据目录权限' });
+        }
+      } finally {
+        this.activeUpgradeUploads--;
       }
     });
   }
@@ -509,26 +536,27 @@ export class Gateway {
         }
       }
       const now = Date.now();
-      const plans: ClientUpgrade[] = [];
+      let plans: ClientUpgrade[];
       try {
-        for (const pkg of packages) {
-          const plan = this.store.publishUpgradePlan(
-            sequence => identity.upgrade({
-              version: pkg.version,
-              arch: pkg.arch,
-              sha256: pkg.sha256,
-              size: pkg.size,
-              sequence,
-              targetUid,
-              targetMachine,
-              now,
-            }),
+        const created = this.store.publishUpgradePlans(
+          packages.map(pkg => (sequence: number) => identity.upgrade({
+            version: pkg.version,
+            arch: pkg.arch,
+            sha256: pkg.sha256,
+            size: pkg.size,
+            sequence,
+            targetUid,
+            targetMachine,
             now,
-          );
-          if (!plan) return json(res, 409, { error: '在途升级计划过多；请先取消旧计划或清理过期项' });
-          plans.push(plan);
+          })),
+          now,
+        );
+        if (!created) return json(res, 409, { error: '在途升级计划过多；请先取消旧计划或清理过期项' });
+        plans = created;
+      } catch (err) {
+        if ((err as Error).message === 'UPGRADE_PLANS_FULL') {
+          return json(res, 409, { error: '在途升级计划过多；请先取消旧计划或清理过期项' });
         }
-      } catch {
         return json(res, 500, { error: '签发升级计划失败，请检查数据目录' });
       }
       let eligible = 0;
@@ -1319,18 +1347,19 @@ function readBinaryBody(
   cb: (err: Error | null, body: Buffer, tooLarge: boolean) => void,
 ): void {
   let finished = false;
+  const chunks: Buffer[] = [];
+  let size = 0;
   const finish = (err: Error | null, body = Buffer.alloc(0), tooLarge = false): void => {
     if (finished) return;
     finished = true;
+    chunks.length = 0;
     cb(err, body, tooLarge);
   };
-  const chunks: Buffer[] = [];
-  let size = 0;
   req.on('data', (c: Buffer) => {
     if (finished) return;
     size += c.length;
     if (size > maxBytes) {
-      req.destroy();
+      req.pause();
       finish(new Error('body too large'), Buffer.alloc(0), true);
       return;
     }
@@ -1338,6 +1367,9 @@ function readBinaryBody(
   });
   req.on('end', () => finish(null, Buffer.concat(chunks), false));
   req.on('error', (e) => finish(e, Buffer.alloc(0), false));
+  req.on('close', () => {
+    if (!req.complete) finish(new Error('upload aborted'), Buffer.alloc(0), false);
+  });
 }
 
 function timingSafeEqual(a: string, b: string): boolean {

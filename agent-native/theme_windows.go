@@ -54,8 +54,9 @@ func loadAppIcons(inst uintptr, dpi int32) (uintptr, uintptr) {
 	if smW <= 0 || smH <= 0 {
 		smW, smH = int(dpi*16/96), int(dpi*16/96)
 	}
-	big := call(user32, "LoadImageW", inst, uintptr(1), 1, bigW, bigH, 0)
-	small := call(user32, "LoadImageW", inst, uintptr(1), 1, smW, smH, 0)
+	const lrShared = 0x8000
+	big := call(user32, "LoadImageW", inst, uintptr(1), 1, bigW, bigH, lrShared)
+	small := call(user32, "LoadImageW", inst, uintptr(1), 1, smW, smH, lrShared)
 	if big == 0 {
 		big = call(user32, "LoadIconW", 0, 32516)
 	}
@@ -151,7 +152,11 @@ func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
 	}
 	if memDC != 0 && bmp != 0 {
 		oldBmp := call(gdi, "SelectObject", memDC, bmp)
+		oldFont := call(gdi, "GetCurrentObject", memDC, 6) // OBJ_FONT
 		drawFn(memDC, w, h)
+		if oldFont != 0 {
+			call(gdi, "SelectObject", memDC, oldFont)
+		}
 		call(gdi, "BitBlt", dc, 0, 0, int(w), int(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
 		call(gdi, "SelectObject", memDC, oldBmp)
 		call(gdi, "DeleteObject", bmp)

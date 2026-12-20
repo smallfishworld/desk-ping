@@ -22,11 +22,12 @@ import (
 )
 
 var (
-	kernel = windows.NewLazySystemDLL("kernel32.dll")
-	user32 = windows.NewLazySystemDLL("user32.dll")
-	shell  = windows.NewLazySystemDLL("shell32.dll")
-	gdi    = windows.NewLazySystemDLL("gdi32.dll")
-	active *tray
+	kernel   = windows.NewLazySystemDLL("kernel32.dll")
+	user32   = windows.NewLazySystemDLL("user32.dll")
+	shell    = windows.NewLazySystemDLL("shell32.dll")
+	gdi      = windows.NewLazySystemDLL("gdi32.dll")
+	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
+	active   *tray
 )
 
 //go:embed licenses/*.txt
@@ -104,6 +105,7 @@ type uiEvent struct {
 	probe      *probeOutcome
 	status     *string
 	notice     *notice
+	historyErr *bool
 	restart    bool
 }
 type card struct {
@@ -145,6 +147,7 @@ type tray struct {
 	dpi            int32
 	bgBrush        uintptr
 	cardBrush      uintptr
+	headerBrush    uintptr
 	bigIcon        uintptr
 	smallIcon      uintptr
 	fontBody       uintptr
@@ -154,6 +157,7 @@ type tray struct {
 	lastBalloon    *notice
 	taskbarRestart uintptr
 	cardTimerOn    bool
+	saveFileMu     sync.Mutex
 	saveMu         sync.Mutex
 	pendingSave    *inbox
 	saveSig        chan struct{}
@@ -209,7 +213,7 @@ func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) 
 func acquireSingleInstanceMutex(waitForUpgrade bool) uintptr {
 	deadline := time.Now()
 	if waitForUpgrade {
-		deadline = deadline.Add(10 * time.Second)
+		deadline = deadline.Add(15 * time.Second)
 	}
 	for {
 		mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
@@ -244,6 +248,7 @@ func main() {
 		return
 	}
 	defer call(kernel, "CloseHandle", mutex)
+	removeStaleNewFile(exe)
 	if *flagUpgraded {
 		go removeStaleUpgradeFiles(exe, 5*time.Second)
 	} else {
@@ -316,7 +321,7 @@ func main() {
 func windowsUsername() string {
 	var username [257]uint16
 	length := uint32(len(username))
-	if call(windows.NewLazySystemDLL("advapi32.dll"), "GetUserNameW", ptr(&username[0]), ptr(&length)) == 0 {
+	if call(advapi32, "GetUserNameW", ptr(&username[0]), ptr(&length)) == 0 {
 		return ""
 	}
 	return syscall.UTF16ToString(username[:])
@@ -340,18 +345,20 @@ func (t *tray) setup() error {
 	t.fontSmall = makeFont(t.dpi, 8, 400)
 	t.bgBrush = call(gdi, "CreateSolidBrush", clrBg)
 	t.cardBrush = call(gdi, "CreateSolidBrush", clrCard)
+	t.headerBrush = call(gdi, "CreateSolidBrush", clrHeader)
 
+	proc := syscall.NewCallback(windowProc)
 	class := "DeskPingNativeTray"
-	if err := register(class, inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, 0); err != nil {
+	if err := register(class, inst, proc, t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingNativeCard", inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, 0); err != nil {
+	if err := register("DeskPingNativeCard", inst, proc, t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingPanel", inst, syscall.NewCallback(windowProc), t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
+	if err := register("DeskPingPanel", inst, proc, t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
 		return err
 	}
-	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, syscall.NewCallback(windowProc), 0, 0, 0); err != nil {
+	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, proc, 0, 0, 0); err != nil {
 		return err
 	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
@@ -383,12 +390,19 @@ func (t *tray) startHistorySaver() {
 	go func() {
 		defer close(t.saveDone)
 		for range t.saveSig {
+			t.saveFileMu.Lock()
 			t.saveMu.Lock()
 			snap := t.pendingSave
 			t.pendingSave = nil
 			t.saveMu.Unlock()
+			var err error
 			if snap != nil {
-				_ = snap.save(t.historyPath)
+				err = snap.save(t.historyPath)
+			}
+			t.saveFileMu.Unlock()
+			if err != nil {
+				failed := true
+				t.post(t.ctx, uiEvent{historyErr: &failed})
 			}
 		}
 	}()
@@ -422,10 +436,16 @@ func (t *tray) flushHistory() {
 	<-t.saveDone
 }
 
-func (t *tray) clearPendingHistorySave() {
+func (t *tray) clearHistoryFile() error {
+	t.saveFileMu.Lock()
+	defer t.saveFileMu.Unlock()
 	t.saveMu.Lock()
 	t.pendingSave = nil
 	t.saveMu.Unlock()
+	if err := os.Remove(t.historyPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func (t *tray) pruneHistory() {
@@ -501,7 +521,7 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			}
 			call(user32, "KillTimer", hwnd, timerPruneID)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
-			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush} {
+			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush, t.headerBrush} {
 				if obj != 0 {
 					call(gdi, "DeleteObject", obj)
 				}
@@ -562,10 +582,21 @@ func (t *tray) drain() {
 				t.applyProbe(e.probe)
 				continue
 			}
+			if e.historyErr != nil {
+				t.historyError = *e.historyErr
+				t.renderCenterHeader()
+				continue
+			}
 			if e.generation != t.generation {
 				continue
 			}
 			if e.restart {
+				for _, c := range t.cards {
+					if c.wnd != 0 {
+						call(user32, "DestroyWindow", c.wnd)
+					}
+				}
+				t.cards = nil
 				for _, hwnd := range []uintptr{t.menuWnd, t.center.hwnd, t.options.hwnd} {
 					if hwnd != 0 {
 						call(user32, "DestroyWindow", hwnd)
@@ -670,6 +701,20 @@ func (t *tray) showSystemToast(n notice) bool {
 	return true
 }
 
+func (t *tray) ensureCardTimer() {
+	if !t.cardTimerOn && t.root != 0 {
+		call(user32, "SetTimer", t.root, timerCardID, 100, 0)
+		t.cardTimerOn = true
+	}
+}
+
+func (t *tray) stopCardTimerIfIdle() {
+	if len(t.cards) == 0 && len(t.queue) == 0 && t.cardTimerOn && t.root != 0 {
+		call(user32, "KillTimer", t.root, timerCardID)
+		t.cardTimerOn = false
+	}
+}
+
 func (t *tray) displayPending() {
 	for len(t.cards) < 3 && len(t.queue) > 0 {
 		n := t.queue[0]
@@ -687,6 +732,7 @@ func (t *tray) displayPending() {
 		wnd := call(user32, "CreateWindowExW", exStylesPopup, ptr(utf16("DeskPingNativeCard")), ptr(utf16(n.Title)),
 			uintptr(wsPopup), 0, 0, uintptr(width), uintptr(height), 0, 0, inst, 0)
 		if wnd == 0 {
+			t.ensureCardTimer()
 			return
 		} // Retry later; do not ACK a card that did not open.
 		t.queue = t.queue[1:]
@@ -700,12 +746,10 @@ func (t *tray) displayPending() {
 			t.cards = t.cards[:len(t.cards)-1]
 			call(user32, "DestroyWindow", wnd)
 			t.queue = append([]notice{n}, t.queue...)
+			t.ensureCardTimer()
 			return
 		}
-		if !t.cardTimerOn {
-			call(user32, "SetTimer", t.root, timerCardID, 100, 0)
-			t.cardTimerOn = true
-		}
+		t.ensureCardTimer()
 		if t.pref.Sound {
 			call(user32, "MessageBeep", 0x40)
 		}
@@ -721,9 +765,8 @@ func (t *tray) closeCard(c *card) {
 		}
 	}
 	call(user32, "DestroyWindow", c.wnd)
-	if len(t.cards) == 0 && t.cardTimerOn {
-		call(user32, "KillTimer", t.root, timerCardID)
-		t.cardTimerOn = false
+	if len(t.cards) == 0 {
+		t.stopCardTimerIfIdle()
 	} else {
 		t.relayout()
 	}
@@ -764,10 +807,7 @@ func (t *tray) tick() {
 		}
 	}
 	t.displayPending()
-	if len(t.cards) == 0 && t.cardTimerOn {
-		call(user32, "KillTimer", t.root, timerCardID)
-		t.cardTimerOn = false
-	}
+	t.stopCardTimerIfIdle()
 }
 
 func (t *tray) px(n int32) int32 { return n * t.dpi / 96 }

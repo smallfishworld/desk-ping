@@ -10,10 +10,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,9 +123,9 @@ func TestTransplantConfigSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	patched, err := transplantConfigSlot(generic, encodedSlot, "", "amd64")
-	if err != nil {
-		t.Fatalf("transplant failed: %v", err)
+	patched, errStatus, err := transplantConfigSlot(generic, encodedSlot, "", "amd64")
+	if err != nil || errStatus != "" {
+		t.Fatalf("transplant failed: status=%q err=%v", errStatus, err)
 	}
 	if len(patched) != len(generic) {
 		t.Fatalf("size mismatch: %d != %d", len(patched), len(generic))
@@ -138,14 +140,14 @@ func TestTransplantConfigSlot(t *testing.T) {
 		t.Fatalf("unexpected decoded config: %+v present=%v err=%v", decoded, present, err)
 	}
 
-	if _, err := transplantConfigSlot(generic, encodedSlot, "", "386"); err == nil {
-		t.Fatal("expected arch mismatch error")
+	if _, status, err := transplantConfigSlot(generic, encodedSlot, "", "386"); err == nil || status != "verify_failed" {
+		t.Fatalf("expected arch mismatch verify_failed, got status=%q err=%v", status, err)
 	}
-	if _, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", true, false), encodedSlot, "", "amd64"); err == nil {
-		t.Fatal("expected signed PE rejection")
+	if _, status, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", true, false), encodedSlot, "", "amd64"); err == nil || status != "verify_failed" {
+		t.Fatalf("expected signed PE verify_failed, got status=%q err=%v", status, err)
 	}
-	if _, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", false, true), encodedSlot, "", "amd64"); err == nil {
-		t.Fatal("expected missing v3 slot rejection")
+	if _, status, err := transplantConfigSlot(buildSyntheticPEFixture(t, "amd64", false, true), encodedSlot, "", "amd64"); err == nil || status != "slot_failed" {
+		t.Fatalf("expected missing v3 slot slot_failed, got status=%q err=%v", status, err)
 	}
 }
 
@@ -302,4 +304,158 @@ func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
 	if len(st.Reports) != 1 || st.Reports[0].Status != "applied" || st.Reports[0].Username != "upuser" || st.Reports[0].Version != "0.1.0-preview.11" {
 		t.Fatalf("unexpected upgrade reports: %+v", st.Reports)
 	}
+}
+
+func TestSignedGatewayUpgradeFailureRestoresConnectedStatus(t *testing.T) {
+	entry := os.Getenv("DESKPING_GATEWAY_TEST_ENTRY")
+	if entry == "" {
+		t.Skip("set DESKPING_GATEWAY_TEST_ENTRY to server/dist/src/index.js")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	host := fixturePrivateAddress(t)
+	gw := startSignedGatewayProcess(t, ctx, entry, t.TempDir(), host, 0, 0, false)
+	pe := buildSyntheticPEFixture(t, "amd64", false, false)
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades/upload?version=0.1.0-preview.12", gw.Host, gw.adminPort),
+		bytes.NewReader(pe))
+	req.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+	req.Header.Set("content-type", "application/octet-stream")
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("upload failed with %d", resp.StatusCode)
+	}
+
+	prevSlot := offlineSlot
+	encodedSlot, err := provision.Encode(provision.Parameters{
+		Host:      gw.Host,
+		Port:      gw.Port,
+		Duration:  8,
+		Sound:     false,
+		TrustCode: gw.trustCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineSlot = encodedSlot
+	defer func() { offlineSlot = prevSlot }()
+
+	var mu sync.Mutex
+	var statuses []string
+	restoredCh := make(chan struct{}, 1)
+	wantConnected := fmt.Sprintf("已连接 %s:%d", gw.Host, gw.Port)
+	sawUpgrading := false
+	c := &client{
+		cfg:            config{Host: gw.Host, Port: gw.Port, Duration: 8, TrustCode: gw.trustCode},
+		user:           "failuser",
+		machine:        "FAIL-PC",
+		arch:           "amd64",
+		version:        "0.1.0-preview.11",
+		routeStatePath: t.TempDir() + "/route.json",
+		applyUpgradeFn: func([]byte) (string, error) {
+			return "replace_failed", errors.New("simulated replace failure")
+		},
+		ui: hooks{
+			status: func(s string) {
+				mu.Lock()
+				statuses = append(statuses, s)
+				if strings.Contains(s, "正在静默下载客户端更新") {
+					sawUpgrading = true
+				}
+				if sawUpgrading && s == wantConnected {
+					select {
+					case restoredCh <- struct{}{}:
+					default:
+					}
+				}
+				mu.Unlock()
+			},
+			notify:  func(notice) {},
+			restart: func() { t.Error("unexpected restart on failed upgrade") },
+		},
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.run(clientCtx)
+	}()
+	defer func() {
+		stopClient()
+		<-done
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ovReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/overview", gw.Host, gw.adminPort), nil)
+		ovReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+		ovResp, err := (&http.Client{}).Do(ovReq)
+		if err == nil {
+			var ov struct {
+				Agents []struct{ Username string }
+			}
+			_ = json.NewDecoder(ovResp.Body).Decode(&ov)
+			ovResp.Body.Close()
+			if len(ov.Agents) > 0 {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	pubBody, _ := json.Marshal(map[string]any{
+		"version":       "0.1.0-preview.12",
+		"targetUid":     "failuser",
+		"targetMachine": "FAIL-PC",
+	})
+	pubReq, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades/publish", gw.Host, gw.adminPort),
+		bytes.NewReader(pubBody))
+	pubReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+	pubReq.Header.Set("content-type", "application/json")
+	pubResp, err := (&http.Client{}).Do(pubReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubResp.Body.Close()
+	if pubResp.StatusCode != 200 {
+		t.Fatalf("publish failed with %d", pubResp.StatusCode)
+	}
+
+	select {
+	case <-restoredCh:
+	case <-ctx.Done():
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("timed out waiting for connected status restore; statuses=%q", statuses)
+	}
+
+	// Verify gateway recorded replace_failed
+	waitReport := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitReport) {
+		stReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades", gw.Host, gw.adminPort), nil)
+		stReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+		stResp, err := (&http.Client{}).Do(stReq)
+		if err == nil {
+			var st struct {
+				Reports []struct {
+					Username string
+					Status   string
+				}
+			}
+			_ = json.NewDecoder(stResp.Body).Decode(&st)
+			stResp.Body.Close()
+			if len(st.Reports) == 1 && st.Reports[0].Status == "replace_failed" && st.Reports[0].Username == "failuser" {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("gateway did not record replace_failed report")
 }

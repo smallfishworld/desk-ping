@@ -250,3 +250,95 @@ test('gateway uploads, signs, pushes, serves download, records feedback, cancels
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('overwrite upload invalidates stale active plan and deleting duplicate-sha version preserves active sibling plan', async (t) => {
+  const nic = privateInterface();
+  if (!nic) { t.skip('no RFC1918 IPv4 interface for live private-LAN sockets'); return; }
+  const host = nic.address;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-up-edge-'));
+  const adminKey = 'test-admin-secret-for-upgrade-edge';
+  const gw = new Gateway({
+    host,
+    port: 0,
+    adminPort: 0,
+    adminKey,
+    apps: [],
+    dataDir: dir,
+    queueTtlDays: 7,
+    maxQueuePerUser: 100,
+    heartbeatSec: 30,
+    logRetentionDays: 7,
+    historyRetentionDays: 7,
+    suppressSuccess: false,
+    routing: { discoveryPort: 0, advertiseHost: host },
+  });
+  const apiPort = await gw.start();
+  const adminPort = gw.adminPort;
+
+  try {
+    const binA = buildSyntheticPE('amd64');
+    const binB = Buffer.concat([buildSyntheticPE('amd64'), Buffer.from('DIFF_PAYLOAD_B')]);
+    const shaA = crypto.createHash('sha256').update(binA).digest('hex');
+    const shaB = crypto.createHash('sha256').update(binB).digest('hex');
+    assert.notEqual(shaA, shaB);
+
+    // 1) Upload binA for v1.0.0 and publish it
+    const upA = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/upload?version=1.0.0`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey },
+      body: new Uint8Array(binA),
+    });
+    assert.equal(upA.status, 200);
+    const pubA = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/publish`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.0', confirmAll: true }),
+    });
+    assert.equal(pubA.status, 200);
+
+    // Overwrite same (1.0.0, amd64) with binB -> stale plan for shaA must be invalidated and shaA deleted
+    const upB = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/upload?version=1.0.0`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey },
+      body: new Uint8Array(binB),
+    });
+    assert.equal(upB.status, 200);
+    const stAfterOverwrite = await (await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades`, {
+      headers: { 'x-admin-key': adminKey },
+    })).json() as { plans: Array<{ version: string; sha256: string }> };
+    assert.equal(stAfterOverwrite.plans.length, 0);
+    assert.equal((await fetch(`http://${host}:${apiPort}/api/v1/upgrade/download?sha256=${shaA}`)).status, 404);
+    assert.equal((await fetch(`http://${host}:${apiPort}/api/v1/upgrade/download?sha256=${shaB}`)).status, 200);
+
+    // 2) Upload same binary binB under 1.0.1 as well, publish 1.0.1, then delete 1.0.0 -> 1.0.1 plan & file must survive
+    const upB2 = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/upload?version=1.0.1`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey },
+      body: new Uint8Array(binB),
+    });
+    assert.equal(upB2.status, 200);
+    const pubB2 = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/publish`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.1', confirmAll: true }),
+    });
+    assert.equal(pubB2.status, 200);
+    const delOld = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/delete`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.0', arch: 'amd64' }),
+    });
+    assert.equal(delOld.status, 200);
+
+    const stAfterDel = await (await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades`, {
+      headers: { 'x-admin-key': adminKey },
+    })).json() as { plans: Array<{ version: string; sha256: string }> };
+    assert.equal(stAfterDel.plans.length, 1);
+    assert.equal(stAfterDel.plans[0].version, '1.0.1');
+    assert.equal(stAfterDel.plans[0].sha256, shaB);
+    assert.equal((await fetch(`http://${host}:${apiPort}/api/v1/upgrade/download?sha256=${shaB}`)).status, 200);
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

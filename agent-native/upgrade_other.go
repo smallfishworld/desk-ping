@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+func removeStaleNewFile(string) {}
+
 func removeStaleUpgradeFiles(string, time.Duration) {}
 
 func stageAndLaunchUpgrade(string, []byte, bool) (string, error) {

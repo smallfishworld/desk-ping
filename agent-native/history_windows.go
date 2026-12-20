@@ -48,10 +48,24 @@ func loadHistory(path string) (inbox, error) {
 	return h[:min(maxInboxEntries, len(h))], nil
 }
 
+const maxHistoryRawBytes = 12 << 20 // Keep headroom under the 16 MiB DPAPI blob limit.
+
 func (h inbox) save(path string) error {
-	raw, err := json.Marshal(h)
+	trimmed := h
+	raw, err := json.Marshal(trimmed)
 	if err != nil {
 		return err
+	}
+	for len(raw) > maxHistoryRawBytes && len(trimmed) > 1 {
+		nextLen := len(trimmed) * 3 / 4
+		if nextLen == len(trimmed) {
+			nextLen = len(trimmed) - 1
+		}
+		trimmed = trimmed[:nextLen]
+		raw, err = json.Marshal(trimmed)
+		if err != nil {
+			return err
+		}
 	}
 	data, err := protectHistory(raw, false)
 	if err != nil {

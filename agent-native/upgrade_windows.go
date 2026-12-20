@@ -12,11 +12,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func removeStaleUpgradeFiles(exePath string, retryWindow time.Duration) {
+func removeStaleNewFile(exePath string) {
 	if exePath == "" {
 		return
 	}
 	_ = os.Remove(exePath + ".new")
+}
+
+func removeStaleUpgradeFiles(exePath string, retryWindow time.Duration) {
+	if exePath == "" {
+		return
+	}
 	oldPath := exePath + ".old"
 	if err := os.Remove(oldPath); err == nil || errors.Is(err, os.ErrNotExist) {
 		return

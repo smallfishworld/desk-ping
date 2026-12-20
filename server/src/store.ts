@@ -178,6 +178,31 @@ export class Store {
     ).run(pkg.version, pkg.arch, pkg.sha256, pkg.size, pkg.filename, pkg.uploadedAt);
   }
 
+  upsertUpgradePackage(pkg: UpgradePackage): { previousSha256ToDelete: string | null } {
+    return this.transaction(() => {
+      const previous = this.getUpgradePackage(pkg.version, pkg.arch);
+      this.saveUpgradePackage(pkg);
+      if (!previous || previous.sha256 === pkg.sha256) {
+        return { previousSha256ToDelete: null };
+      }
+      const plans = this.db.prepare('SELECT target_uid, target_machine, envelope FROM upgrade_plans WHERE arch = ?')
+        .all(pkg.arch) as Record<string, unknown>[];
+      for (const row of plans) {
+        try {
+          const parsed = JSON.parse(String(row.envelope)) as ClientUpgrade;
+          if (parsed.version === pkg.version && parsed.sha256 === previous.sha256) {
+            this.db.prepare('DELETE FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?')
+              .run(pkg.arch, String(row.target_uid), String(row.target_machine));
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+      const ref = this.db.prepare('SELECT 1 FROM upgrade_packages WHERE sha256 = ? LIMIT 1').get(previous.sha256);
+      return { previousSha256ToDelete: ref ? null : previous.sha256 };
+    });
+  }
+
   listUpgradePackages(): UpgradePackage[] {
     const rows = this.db.prepare(
       'SELECT version, arch, sha256, size, filename, uploaded_at FROM upgrade_packages ORDER BY uploaded_at DESC, version DESC, arch ASC',
@@ -246,7 +271,7 @@ export class Store {
       for (const row of plans) {
         try {
           const parsed = JSON.parse(String(row.envelope)) as ClientUpgrade;
-          if (parsed.version === version || parsed.sha256 === removed.sha256) {
+          if (parsed.version === version) {
             this.db.prepare('DELETE FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?')
               .run(arch, String(row.target_uid), String(row.target_machine));
           }
@@ -266,21 +291,35 @@ export class Store {
   }
 
   publishUpgradePlan(make: (sequence: number) => ClientUpgrade, now: number): ClientUpgrade | null {
+    const result = this.publishUpgradePlans([make], now);
+    return result ? result[0] : null;
+  }
+
+  publishUpgradePlans(makers: Array<(sequence: number) => ClientUpgrade>, now: number): ClientUpgrade[] | null {
+    if (!makers.length) return [];
     return this.transaction(() => {
-      const sequence = Math.max(now, this.upgradeFloor() + 1);
-      if (!Number.isSafeInteger(sequence)) throw new Error('invalid next upgrade sequence');
-      const plan = make(sequence);
       this.db.prepare('DELETE FROM upgrade_plans WHERE expires_at < ?').run(now - 7 * 86_400_000);
-      const existing = this.db.prepare(
-        'SELECT 1 FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?',
-      ).get(plan.arch, plan.targetUid, plan.targetMachine);
-      if (!existing && Number(this.db.prepare('SELECT COUNT(*) AS n FROM upgrade_plans').get()?.n) >= 512) return null;
-      this.db.prepare(
-        'INSERT INTO upgrade_plans (arch, target_uid, target_machine, sequence, expires_at, envelope) VALUES (?, ?, ?, ?, ?, ?) ' +
-        'ON CONFLICT (arch, target_uid, target_machine) DO UPDATE SET sequence=excluded.sequence, expires_at=excluded.expires_at, envelope=excluded.envelope',
-      ).run(plan.arch, plan.targetUid, plan.targetMachine, plan.sequence, plan.expiresAt, JSON.stringify(plan));
-      this.setSetting('upgradeSequence', String(sequence));
-      return plan;
+      let floor = this.upgradeFloor();
+      const plans: ClientUpgrade[] = [];
+      for (const make of makers) {
+        const sequence = Math.max(now, floor + 1);
+        if (!Number.isSafeInteger(sequence)) throw new Error('invalid next upgrade sequence');
+        const plan = make(sequence);
+        const existing = this.db.prepare(
+          'SELECT 1 FROM upgrade_plans WHERE arch = ? AND target_uid = ? AND target_machine = ?',
+        ).get(plan.arch, plan.targetUid, plan.targetMachine);
+        if (!existing && Number(this.db.prepare('SELECT COUNT(*) AS n FROM upgrade_plans').get()?.n) >= 512) {
+          throw new Error('UPGRADE_PLANS_FULL');
+        }
+        this.db.prepare(
+          'INSERT INTO upgrade_plans (arch, target_uid, target_machine, sequence, expires_at, envelope) VALUES (?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT (arch, target_uid, target_machine) DO UPDATE SET sequence=excluded.sequence, expires_at=excluded.expires_at, envelope=excluded.envelope',
+        ).run(plan.arch, plan.targetUid, plan.targetMachine, plan.sequence, plan.expiresAt, JSON.stringify(plan));
+        floor = sequence;
+        plans.push(plan);
+      }
+      this.setSetting('upgradeSequence', String(floor));
+      return plans;
     });
   }
 
