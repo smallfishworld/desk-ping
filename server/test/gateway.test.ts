@@ -310,3 +310,46 @@ test('Hub v0.2.8 四字段契约：HTTP(S) 链接，缺省级别为 info，不�
     agent.ws.close();
   }
 });
+
+test('客户端注册收到默认策略，后台更新后实时广播给在线客户端', async () => {
+  const agent = await connectAgent('policy-user');
+  try {
+    const reg = await agent.waitFor('registered');
+    const initial = reg.clientPolicy;
+    assert.ok(initial);
+    assert.equal(initial.durationSec, 60);
+    assert.equal(initial.historyDays, 365);
+    assert.equal(initial.systemNotify, true);
+    assert.equal(initial.sound, false);
+    assert.equal(initial.force, false);
+
+    const beforeCount = agent.messages.filter((m) => m.type === 'client_policy').length;
+    const res = await fetch(`${base}/api/v1/admin/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-key': 'test-admin' },
+      body: JSON.stringify({
+        clientDurationSec: 45,
+        clientSound: true,
+        clientSystemNotify: false,
+        clientHistoryDays: 180,
+        clientPolicyForce: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+    // Wait for broadcasted frame
+    const deadline = Date.now() + 2000;
+    while (agent.messages.filter((m) => m.type === 'client_policy').length <= beforeCount && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const pushed = agent.messages.filter((m) => m.type === 'client_policy').at(-1);
+    assert.ok(pushed);
+    assert.equal(pushed.durationSec, 45);
+    assert.equal(pushed.sound, true);
+    assert.equal(pushed.systemNotify, false);
+    assert.equal(pushed.historyDays, 180);
+    assert.equal(pushed.force, true);
+    assert.ok(pushed.rev > initial.rev);
+  } finally {
+    agent.ws.close();
+  }
+});

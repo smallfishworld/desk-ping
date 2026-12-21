@@ -88,7 +88,7 @@ def build(destination):
             count = int(record[:8], 16)
             packed = record[72:72+count]
             configured = json.loads(base64.b64decode(packed + b"=" * (-len(packed) % 4)))
-            if configured != {"host": "192.168.44.10", "port": 18443, "durationSec": 8, "sound": False}:
+            if configured != {"host": "192.168.44.10", "port": 18443, "durationSec": 60, "sound": False}:
                 raise ValueError("Unexpected or legacy fields in HTTP-only output")
             same_before = sha(new_file)
             denied = subprocess.run(tool + args + ["--allow-plaintext"], cwd=SRC, capture_output=True, timeout=60)
@@ -114,7 +114,7 @@ def build(destination):
             count = int(record[:8], 16)
             packed = record[72:72+count]
             decoded = json.loads(base64.b64decode(packed + b"=" * (-len(packed) % 4)))
-            if decoded != {"host": "", "port": 18443, "durationSec": 8, "sound": False, "trustCode": code}:
+            if decoded != {"host": "", "port": 18443, "durationSec": 60, "sound": False, "trustCode": code}:
                 raise ValueError("Unexpected parameters in discovery-only v3 output")
             print(f"{name}: fixed-region v3 manual and enrolled output; rejects malformed trust, overwrite and missing consent", flush=True)
 

@@ -18,8 +18,8 @@ export const ADMIN_JS = String.raw`
   let historyUpdated = '';
   let routingVersion = 0;
   let routingRenderKey = '';
-  let currentApiPort = 8443;
-  let currentAdminPort = 8444;
+  let currentApiPort = 3303;
+  let currentAdminPort = 3304;
   let currentTestUser = 'test_user';
   let activeLang = 'curl';
   let activeView = 'overview';
@@ -518,7 +518,7 @@ export const ADMIN_JS = String.raw`
 
   function renderApiExamples() {
     const host = currentHost();
-    const port = currentApiPort || 8443;
+    const port = currentApiPort || 3303;
     const base = 'http://' + host + ':' + port;
     const notifyUrl = base + '/api/v1/notify';
     const healthUrl = base + '/healthz';
@@ -617,7 +617,7 @@ export const ADMIN_JS = String.raw`
       const s = await api('settings');
       if (!appActive || token !== session) return;
       renderSenders(s.apps || []);
-      currentApiPort = Number(s.apiPort || s.port || 8443);
+      currentApiPort = Number(s.apiPort || s.port || 3303);
       currentAdminPort = Number(s.adminPort || currentApiPort);
       currentTestUser = typeof s.testUser === 'string' && s.testUser.trim() ? s.testUser.trim() : 'test_user';
       if (byId('portBadges')) {
@@ -644,6 +644,14 @@ export const ADMIN_JS = String.raw`
       byId('histDays').value = s.historyRetentionDays;
       byId('suppressSuccess').checked = Boolean(s.suppressSuccess);
       byId('settingsSave').disabled = false;
+      if (byId('clientDurationSec')) {
+        byId('clientDurationSec').value = s.clientDurationSec ?? 60;
+        byId('clientHistoryDays').value = s.clientHistoryDays ?? 365;
+        byId('clientSystemNotify').checked = s.clientSystemNotify !== false;
+        byId('clientSound').checked = Boolean(s.clientSound);
+        byId('clientPolicyForce').checked = Boolean(s.clientPolicyForce);
+        byId('clientPolicySave').disabled = false;
+      }
       renderApiExamples();
     } catch (e) { if (appActive) status('setMsg', e.message, 'err'); }
   }
@@ -1273,6 +1281,18 @@ export const ADMIN_JS = String.raw`
     history();
     return '已保存，清理已执行。';
   });
+  if (byId('clientPolicyForm')) {
+    bindForm('clientPolicyForm', 'clientPolicyMsg', '正在保存并下发…', async () => {
+      await api('settings', {method:'POST',body:{
+        clientDurationSec:Number(byId('clientDurationSec').value),
+        clientHistoryDays:Number(byId('clientHistoryDays').value),
+        clientSystemNotify:byId('clientSystemNotify').checked,
+        clientSound:byId('clientSound').checked,
+        clientPolicyForce:byId('clientPolicyForce').checked
+      }});
+      return '已保存并实时推送给在线客户端。';
+    });
+  }
   restore();
 })();
 `;

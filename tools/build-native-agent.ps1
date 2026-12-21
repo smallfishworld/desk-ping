@@ -1,10 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$GatewayHost,
-    [ValidateRange(1,65535)][int]$GatewayPort = 8443,
+    [ValidateRange(1,65535)][int]$GatewayPort = 3303,
     [Parameter(Mandatory)][switch]$AllowPlaintext,
     [ValidateSet("x86","x64")][string]$Architecture = "x64",
-    [ValidateRange(3,60)][int]$DurationSec = 8,
+    [ValidateRange(3,60)][int]$DurationSec = 60,
     [switch]$Sound,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist\deskping-native'),
     [switch]$Force

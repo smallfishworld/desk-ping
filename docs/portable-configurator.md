@@ -14,7 +14,7 @@
 ## 命令行（可选）
 
 ```powershell
-$p = Start-Process .\DeskPingConfigurator.exe -ArgumentList '--input "DeskPingNative.exe" --output "DeskPing.exe" --host gateway.example.internal --port 8443 --duration 8 --allow-plaintext' -PassThru -Wait
+$p = Start-Process .\DeskPingConfigurator.exe -ArgumentList '--input "DeskPingNative.exe" --output "DeskPing.exe" --host gateway.example.internal --port 3303 --duration 60 --allow-plaintext' -PassThru -Wait
 $p.ExitCode
 ```
 

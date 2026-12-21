@@ -5,8 +5,17 @@ import type { Store } from './store';
 const limits = {
   logRetentionDays: [0, 36500], historyRetentionDays: [0, 36500], auditRetentionDays: [1, 36500],
   queueTtlDays: [1, 36500], maxQueuePerUser: [1, 100000], heartbeatSec: [1, 86400],
+  clientDurationSec: [3, 60], clientHistoryDays: [1, 3650],
 } as const;
-type Policy = Record<keyof typeof limits, number> & { suppressSuccess: boolean; testUser: string };
+const CLIENT_POLICY_KEYS = new Set(['clientDurationSec', 'clientSound', 'clientSystemNotify', 'clientHistoryDays', 'clientPolicyForce']);
+type Policy = Record<keyof typeof limits, number> & {
+  suppressSuccess: boolean;
+  testUser: string;
+  clientSound: boolean;
+  clientSystemNotify: boolean;
+  clientPolicyForce: boolean;
+  clientPolicyRev: number;
+};
 type Sender = { id: string; enabled: boolean; digest: string };
 const digest = (key: string) => createHash('sha256').update(key).digest('hex');
 const DEFAULT_TEST_USER = 'test_user';
@@ -26,8 +35,14 @@ export class Management {
       historyRetentionDays: cfg.historyRetentionDays,
       suppressSuccess: cfg.suppressSuccess,
       queueTtlDays: cfg.queueTtlDays, maxQueuePerUser: cfg.maxQueuePerUser,
-      heartbeatSec: cfg.heartbeatSec, auditRetentionDays: 90,
+      heartbeatSec: cfg.heartbeatSec, auditRetentionDays: 365,
       testUser: DEFAULT_TEST_USER,
+      clientDurationSec: 60,
+      clientSound: false,
+      clientSystemNotify: true,
+      clientHistoryDays: 365,
+      clientPolicyForce: false,
+      clientPolicyRev: 1,
     };
     this.policy = saved ? { ...defaults, ...JSON.parse(saved) } : defaults;
     if (typeof this.policy.testUser !== 'string' || !this.policy.testUser.trim()) {
@@ -38,7 +53,12 @@ export class Management {
   }
 
   private apply(cfg: GatewayConfig, startup: boolean) {
-    const { auditRetentionDays, heartbeatSec, testUser: _testUser, ...live } = this.policy;
+    const {
+      auditRetentionDays, heartbeatSec, testUser: _testUser,
+      clientDurationSec: _cd, clientSound: _cs, clientSystemNotify: _csn,
+      clientHistoryDays: _chd, clientPolicyForce: _cpf, clientPolicyRev: _cpr,
+      ...live
+    } = this.policy;
     Object.assign(cfg, live);
     if (startup) cfg.heartbeatSec = heartbeatSec;
   }
@@ -46,10 +66,12 @@ export class Management {
   update(input: unknown, cfg: GatewayConfig): boolean {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
     const normalized: Record<string, unknown> = {};
+    let touchedClientPolicy = false;
     for (const [k, v] of Object.entries(input)) {
-      if (k === 'suppressSuccess') {
+      if (k === 'suppressSuccess' || k === 'clientSound' || k === 'clientSystemNotify' || k === 'clientPolicyForce') {
         if (typeof v !== 'boolean') return false;
         normalized[k] = v;
+        if (CLIENT_POLICY_KEYS.has(k)) touchedClientPolicy = true;
       } else if (k === 'testUser') {
         if (typeof v !== 'string') return false;
         const trimmed = v.trim();
@@ -60,7 +82,11 @@ export class Management {
         const [min, max] = limits[k as keyof typeof limits];
         if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) return false;
         normalized[k] = v;
+        if (CLIENT_POLICY_KEYS.has(k)) touchedClientPolicy = true;
       }
+    }
+    if (touchedClientPolicy) {
+      normalized.clientPolicyRev = Math.max(Date.now(), (this.policy.clientPolicyRev || 0) + 1);
     }
     const next = { ...this.policy, ...normalized } as Policy;
     this.store.setSetting('policy.v1', JSON.stringify(next));

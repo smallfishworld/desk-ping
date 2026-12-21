@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"deskping/nativeagent/internal/provision"
 )
@@ -149,17 +151,35 @@ func main() {
 	target := flags.String("output", "", "new output .exe; cannot overwrite")
 	params := provision.Parameters{}
 	flags.StringVar(&params.Host, "host", "", "gateway hostname or IP (optional when trust code enables discovery)")
-	flags.IntVar(&params.Port, "port", 8443, "gateway HTTP port")
+	flags.IntVar(&params.Port, "port", 3303, "gateway HTTP port")
 	flags.StringVar(&params.TrustCode, "trust-code", "", "optional DP1 trust code obtained through a trusted channel")
-	flags.IntVar(&params.Duration, "duration", 8, "popup seconds (3–60)")
+	flags.IntVar(&params.Duration, "duration", 60, "popup seconds (3–60)")
 	flags.BoolVar(&params.Sound, "sound", false, "enable notification sounds by default")
 	consent := flags.Bool("allow-plaintext", false, "explicitly confirm unencrypted HTTP/WS for a trusted LAN")
+	discover := flags.Bool("discover", false, "probe local LAN for DeskPing gateways and print IP/hostname")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
 		os.Exit(2)
+	}
+	if *discover {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		gws, err := provision.DiscoverGateways(ctx, params.Port, params.TrustCode)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if len(gws) == 0 {
+			fmt.Fprintln(os.Stderr, "未在局域网探测到 DeskPing 网关")
+			os.Exit(1)
+		}
+		for _, gw := range gws {
+			fmt.Printf("%s\t%s\t%d\t%s\n", gw.IP, gw.Hostname, gw.Port, gw.Source)
+		}
+		return
 	}
 	if !*consent {
 		fmt.Fprintln(os.Stderr, "选用未加密的内网 HTTP 时须加 --allow-plaintext，且不要在不可信网络中使用。")

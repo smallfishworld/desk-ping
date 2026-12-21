@@ -827,8 +827,12 @@ export class Gateway {
             if (!result) return json(res, 400, { error: '请检查应用标识是否重复、操作是否有效' });
             return json(res, 200, result);
           }
+          const prevPolicyRev = this.management.policy.clientPolicyRev;
           if (!this.management.update(data, this.cfg)) return json(res, 400, { error: 'invalid settings' });
           this.retentionTick();
+          if (this.management.policy.clientPolicyRev !== prevPolicyRev) {
+            this.broadcastClientPolicy();
+          }
           this.logger.info('管理后台已更新通知与清理策略');
           json(res, 200, settings());
         } catch { json(res, 503, { error: '请检查存储并重新载入设置' }); }
@@ -1136,6 +1140,7 @@ export class Gateway {
           v: PROTOCOL_VERSION,
           serverTime: Date.now(),
           heartbeatSec: this.cfg.heartbeatSec,
+          clientPolicy: this.currentClientPolicy(),
         });
         if (routingVerified) {
           const uid = normalizeRoutingLabel(username);
@@ -1209,6 +1214,35 @@ export class Gateway {
     if (this.virtualInbox.length > 50) this.virtualInbox.length = 50;
     this.store.acknowledge(msg.receiver, msg.id);
     return true;
+  }
+
+  private currentClientPolicy() {
+    const p = this.management.policy;
+    return {
+      rev: p.clientPolicyRev,
+      durationSec: p.clientDurationSec,
+      sound: p.clientSound,
+      systemNotify: p.clientSystemNotify,
+      historyDays: p.clientHistoryDays,
+      force: p.clientPolicyForce,
+    };
+  }
+
+  private clientPolicyFrame(): GatewayMessage {
+    return {
+      type: 'client_policy',
+      v: PROTOCOL_VERSION,
+      ...this.currentClientPolicy(),
+    };
+  }
+
+  private broadcastClientPolicy(): void {
+    const frame = this.clientPolicyFrame();
+    for (const set of this.agents.values()) {
+      for (const agent of set) {
+        send(agent.ws, frame);
+      }
+    }
   }
 
   private deliver(msg: StoredMessage): void {

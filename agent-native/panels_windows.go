@@ -2,19 +2,15 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
+	"unsafe"
 
 	"deskping/nativeagent/internal/provision"
 	"golang.org/x/sys/windows"
 )
-
-type centerWindow struct {
-	hwnd, list, body, open, count, headerTitle uintptr
-	selected                                 string
-}
 
 type settingsWindow struct {
 	hwnd, info, host, port, duration, historyDays, sound, sysNotify, result, test, save, headerTitle, headerSub uintptr
@@ -53,6 +49,7 @@ func (t *tray) connect() {
 	c.ui = hooks{
 		status:  func(s string) { t.post(ctx, uiEvent{generation: generation, status: &s}) },
 		notify:  func(n notice) { t.post(ctx, uiEvent{generation: generation, notice: &n}) },
+		policy:  func(p clientPolicy) { t.post(ctx, uiEvent{generation: generation, policy: &p}) },
 		restart: func() { t.post(ctx, uiEvent{generation: generation, restart: true}) },
 	}
 	go c.run(ctx)
@@ -73,6 +70,10 @@ func send(h uintptr, m, w int, l any) uintptr {
 }
 
 func (t *tray) panel(title string, width, height int) uintptr {
+	return t.panelTheme(title, width, height, true)
+}
+
+func (t *tray) panelTheme(title string, width, height int, darkTitlebar bool) uintptr {
 	inst := call(kernel, "GetModuleHandleW", 0)
 	d := func(n int) int { return n * int(t.dpi) / 96 }
 	style := uintptr(0x02ca0000) // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
@@ -80,7 +81,7 @@ func (t *tray) panel(title string, width, height int) uintptr {
 	call(user32, "AdjustWindowRect", ptr(&area), style, 0)
 	h := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
 		uintptr(0x80000000), 0, int(area.Right-area.Left), int(area.Bottom-area.Top), 0, 0, inst, 0)
-	applyWindowChrome(h, t.bigIcon, t.smallIcon)
+	applyWindowChromeTheme(h, t.bigIcon, t.smallIcon, darkTitlebar)
 	return h
 }
 
@@ -107,125 +108,6 @@ func raisePanel(h uintptr) {
 	call(user32, "SetForegroundWindow", h)
 }
 
-func (t *tray) showCenter() {
-	c := &t.center
-	if c.hwnd == 0 {
-		c.hwnd = t.panel("DeskPing · 通知中心", 760, 524)
-		if c.hwnd == 0 {
-			return
-		}
-		h := c.hwnd
-		c.headerTitle = t.controlFont(h, "Static", "通知中心", 0, t.fontTitle, 0, 22, 14, 240, 24)
-		c.count = t.controlFont(h, "Static", "", 0, t.fontSmall, 0, 22, 40, 480, 20)
-		t.controlFont(h, "Button", "全部已读", 0x10000, t.fontBold, 12, 536, 18, 96, 32)
-		t.controlFont(h, "Button", "清空记录", 0x10000, t.fontBody, 13, 642, 18, 96, 32)
-		t.controlFont(h, "Static", "消息列表", 0, t.fontBold, 0, 28, 86, 200, 20)
-		c.list = t.control(h, "ListBox", "", 0x00a10101, 10, 28, 110, 704, 178)
-		send(c.list, 0x01a0, 0, int(t.px(26))) // LB_SETITEMHEIGHT
-		t.controlFont(h, "Static", "详情预览", 0, t.fontBold, 0, 28, 306, 200, 20)
-		c.body = t.control(h, "Edit", "", 0x00a10844, 0, 28, 330, 704, 132)
-		t.control(h, "Button", "标为未读", 0x10000, 14, 20, 476, 116, 34)
-		c.open = t.controlFont(h, "Button", "打开报告", 0x10001, t.fontBold, 11, 606, 476, 134, 34)
-	}
-	t.renderHistory()
-	raisePanel(c.hwnd)
-}
-
-func formatHistoryLine(item entry) string {
-	n := item.Notice
-	dot := "     "
-	if !item.Read {
-		dot = "●  "
-	}
-	title := strings.Join(strings.Fields(n.Title), " ")
-	return dot + n.Received.Format("01-02 15:04") + "   " + title
-}
-
-func (t *tray) renderCenterHeader() {
-	c := &t.center
-	if c.hwnd == 0 {
-		return
-	}
-	days := t.pref.HistoryDays
-	if days <= 0 {
-		days = t.cfg.historyRetentionDays()
-	}
-	head := fmt.Sprintf("%d 条未读  ·  共 %d 条记录  ·  自动清理 %d 天前", t.history.unread(), len(t.history), days)
-	if t.historyError {
-		head = "本地记录读写失败，当前仅保存在内存"
-	}
-	put(c.count, head)
-}
-
-func (t *tray) renderCenterDetail() {
-	c := &t.center
-	if c.hwnd == 0 {
-		return
-	}
-	i := t.history.index(c.selected)
-	if i >= 0 {
-		send(c.list, 0x186, i, 0)
-		n := t.history[i].Notice
-		put(c.body, n.Title+"\r\n"+n.Received.Format("2006-01-02 15:04:05")+"  ·  "+n.Level+"\r\n\r\n"+strings.ReplaceAll(strings.ReplaceAll(n.Body, "\r\n", "\n"), "\n", "\r\n"))
-		if reportURL(n.URL) != "" {
-			call(user32, "EnableWindow", c.open, 1)
-		} else {
-			call(user32, "EnableWindow", c.open, 0)
-		}
-		return
-	}
-	c.selected = ""
-	msg := "选择一条通知查看完整内容"
-	if len(t.history) == 0 {
-		msg = "还没有已展示的通知。新通知到达后可在这里回看。"
-	}
-	put(c.body, msg)
-	call(user32, "EnableWindow", c.open, 0)
-}
-
-func (t *tray) renderHistoryRow(i int) {
-	c := &t.center
-	if c.hwnd == 0 || i < 0 || i >= len(t.history) {
-		return
-	}
-	top := int(send(c.list, 0x18e, 0, 0)) // LB_GETTOPINDEX
-	cur := int(send(c.list, 0x188, 0, 0)) // LB_GETCURSEL
-	send(c.list, 0x000B, 0, 0)            // WM_SETREDRAW = FALSE
-	send(c.list, 0x182, i, 0)             // LB_DELETESTRING
-	send(c.list, 0x181, i, ptr(utf16(formatHistoryLine(t.history[i]))))
-	if cur >= 0 && cur < len(t.history) {
-		send(c.list, 0x186, cur, 0) // LB_SETCURSEL
-	}
-	if top > 0 && top < len(t.history) {
-		send(c.list, 0x197, top, 0) // LB_SETTOPINDEX
-	}
-	send(c.list, 0x000B, 1, 0)
-	call(user32, "InvalidateRect", c.list, 0, 0)
-}
-
-func (t *tray) renderHistory() {
-	c := &t.center
-	if c.hwnd == 0 {
-		return
-	}
-	t.renderCenterHeader()
-	top := int(send(c.list, 0x18e, 0, 0))
-	send(c.list, 0x000B, 0, 0) // WM_SETREDRAW = FALSE
-	send(c.list, 0x184, 0, 0)    // LB_RESETCONTENT
-	if len(t.history) > 0 {
-		send(c.list, 0x01a8, len(t.history), len(t.history)*128) // LB_INITSTORAGE
-	}
-	for _, item := range t.history {
-		send(c.list, 0x180, 0, ptr(utf16(formatHistoryLine(item))))
-	}
-	t.renderCenterDetail()
-	if top > 0 && top < len(t.history) {
-		send(c.list, 0x197, top, 0)
-	}
-	send(c.list, 0x000B, 1, 0)
-	call(user32, "InvalidateRect", c.list, 0, 0)
-}
-
 func (t *tray) historyChanged() {
 	t.scheduleHistorySave()
 	t.renderHistory()
@@ -238,61 +120,12 @@ func (t *tray) markRead(id string) {
 			if i := t.history.index(id); i >= 0 {
 				t.renderCenterHeader()
 				t.renderHistoryRow(i)
-				return
-			}
-			t.renderHistory()
-		}
-	}
-}
-
-func (t *tray) centerCommand(id, event int) {
-	c := &t.center
-	switch id {
-	case 10:
-		if event == 1 {
-			i := int(send(c.list, 0x188, 0, 0))
-			if i >= 0 && i < len(t.history) {
-				c.selected = t.history[i].Notice.ID
-				if t.history.mark(c.selected) {
-					t.scheduleHistorySave()
-					t.renderCenterHeader()
-					t.renderHistoryRow(i)
-					t.renderCenterDetail()
-				} else {
+				if t.center.selected == id {
 					t.renderCenterDetail()
 				}
-			}
-		}
-	case 11:
-		if i := t.history.index(c.selected); i >= 0 && t.open(t.history[i].Notice.URL) {
-			t.markRead(c.selected)
-		}
-	case 12:
-		changed := false
-		for i := range t.history {
-			if !t.history[i].Read {
-				t.history[i].Read = true
-				changed = true
-			}
-		}
-		if changed {
-			t.historyChanged()
-		}
-	case 13:
-		if call(user32, "MessageBoxW", c.hwnd, ptr(utf16("清空本机所有通知记录？此操作无法撤销。")), ptr(utf16("DeskPing")), 0x134) == 6 {
-			if err := t.clearHistoryFile(); err != nil {
-				call(user32, "MessageBoxW", c.hwnd, ptr(utf16("无法删除本地通知文件")), ptr(utf16("DeskPing")), 0x10)
 				return
 			}
-			t.history, t.historyError = nil, false
 			t.renderHistory()
-		}
-	case 14:
-		if i := t.history.index(c.selected); i >= 0 && t.history[i].Read {
-			t.history[i].Read = false
-			t.scheduleHistorySave()
-			t.renderCenterHeader()
-			t.renderHistoryRow(i)
 		}
 	}
 }
@@ -351,16 +184,18 @@ func (t *tray) showSettings() {
 		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x812080, 0, 30, 241, 130, 28)
 		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x812080, 0, 204, 241, 130, 28)
 		s.sound = t.control(h, "Button", "通知提示音", 0x10003, 0, 384, 241, 150, 28)
+		applyDarkCheckboxTheme(s.sound)
 		if t.cfg.Sound {
 			send(s.sound, 0xf1, 1, 0)
 		}
 		s.sysNotify = t.control(h, "Button", "使用 Windows 系统通知（操作中心）", 0x10003, 0, 30, 286, 380, 28)
+		applyDarkCheckboxTheme(s.sysNotify)
 		if t.cfg.systemNotifyEnabled() {
 			send(s.sysNotify, 0xf1, 1, 0)
 		}
 		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 20, 344, 540, 40)
-		s.test = t.control(h, "Button", "测试连接", 0x10000, 21, 20, 394, 128, 34)
-		s.save = t.controlFont(h, "Button", "保存设置", 0x10001, t.fontBold, 22, 432, 394, 128, 34)
+		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 20, 394, 128, 34)
+		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 432, 394, 128, 34)
 	}
 	t.updateInfo()
 	raisePanel(s.hwnd)
@@ -416,6 +251,55 @@ func (t *tray) checkOptions(save bool) {
 	}()
 }
 
+func (t *tray) applyClientPolicy(p clientPolicy) {
+	if !p.valid() {
+		return
+	}
+	// Respect user's local customization unless admin explicitly pushed a newer forced revision.
+	if t.source == "个人设置" {
+		if !p.Force || p.Rev <= t.cfg.PolicyRev {
+			return
+		}
+	}
+	sysNotify := p.SystemNotify
+	days := p.HistoryDays
+	t.cfg.Duration = p.DurationSec
+	t.cfg.Sound = p.Sound
+	t.cfg.SystemNotify = &sysNotify
+	t.cfg.HistoryDays = &days
+	if p.Rev > t.cfg.PolicyRev {
+		t.cfg.PolicyRev = p.Rev
+	}
+	t.pref = settings{
+		Duration:     p.DurationSec,
+		Sound:        p.Sound,
+		SystemNotify: p.SystemNotify,
+		HistoryDays:  p.HistoryDays,
+	}
+	if p.Force && t.prefsPath != "" && t.cfg.valid() {
+		if savePreferences(t.prefsPath, t.cfg) == nil {
+			t.source = "个人设置"
+		}
+	}
+	t.pruneHistory()
+	t.renderCenterHeader()
+	if t.options.hwnd != 0 {
+		put(t.options.duration, strconv.Itoa(t.pref.Duration))
+		put(t.options.historyDays, strconv.Itoa(t.pref.HistoryDays))
+		soundVal := 0
+		if t.pref.Sound {
+			soundVal = 1
+		}
+		sysVal := 0
+		if t.pref.SystemNotify {
+			sysVal = 1
+		}
+		send(t.options.sound, 0xf1, soundVal, 0)
+		send(t.options.sysNotify, 0xf1, sysVal, 0)
+		t.updateInfo()
+	}
+}
+
 func (t *tray) applyProbe(out *probeOutcome) {
 	s := &t.options
 	if s.pending != out || s.hwnd == 0 {
@@ -462,24 +346,71 @@ func (t *tray) applyProbe(out *probeOutcome) {
 
 func (t *tray) paintPanel(hwnd uintptr) {
 	paintBuffered(hwnd, func(dc uintptr, w, h int32) {
-		p := t.px
-		fill(dc, rect{0, 0, w, h}, clrBg)
-		fill(dc, rect{0, 0, w, p(68)}, clrHeader)
-		fill(dc, rect{0, p(68), w, p(70)}, clrAccent)
 		if hwnd == t.center.hwnd {
-			drawRoundedBox(dc, rect{p(18), p(78), w - p(18), p(294)}, p(10), clrCard, clrBorder)
-			drawRoundedBox(dc, rect{p(18), p(300), w - p(18), p(468)}, p(10), clrCard, clrBorder)
+			t.paintCenterBackground(dc, w, h)
+			return
 		}
+		p := t.px
+		fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
+		fillGradient(dc, rect{0, 0, w, p(68)}, clrHeader, clrHeaderBot, false)
+		drawFeatheredDivider(dc, 0, p(67), w, clrDivider, clrHeaderGlow)
 		if hwnd == t.options.hwnd {
-			drawRoundedBox(dc, rect{p(18), p(78), w - p(18), p(134)}, p(10), clrCard, clrBorder)
-			drawRoundedBox(dc, rect{p(18), p(144), w - p(18), p(332)}, p(10), clrCard, clrBorder)
-			dotColor := clrWarning
+			drawGradientRoundedBox(dc, rect{p(18), p(78), w - p(18), p(134)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			drawGradientRoundedBox(dc, rect{p(18), p(144), w - p(18), p(332)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			dotColor := clrWarnBar
 			if strings.HasPrefix(t.status, "已连接 ") {
-				dotColor = clrSuccess
+				dotColor = clrSuccessBar
 			}
 			drawCircle(dc, p(31), p(106), p(5), dotColor)
 		}
 	})
+}
+
+func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
+	if dis == nil || dis.HDC == 0 || dis.CtlType != 4 {
+		return 0
+	}
+	p := t.px
+	r := dis.RcItem
+	pressed := (dis.ItemState & 1) != 0
+	disabled := (dis.ItemState & 4) != 0
+	label := value(dis.HwndItem)
+	fillFast(dis.HDC, r, clrBgBot)
+	if dis.CtlID == 22 { // 保存设置 (primary aurora gradient)
+		if disabled {
+			drawRoundedBox(dis.HDC, r, p(8), clrDisabledBg, clrDivider)
+			oldFont := call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBold))
+			draw(dis.HDC, label, r, clrDisabledFg, 0x0825)
+			call(gdi, "SelectObject", dis.HDC, oldFont)
+		} else {
+			c1, c2, bdr := clrAccentTop, clrAccentEnd, clrAccent
+			if pressed {
+				c1, c2, bdr = clrAccentPrs, clrAccentEnd, clrAccentPrs
+			}
+			drawGradientRoundedBox(dis.HDC, r, p(8), c1, c2, bdr, true)
+			oldFont := call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBold))
+			draw(dis.HDC, label, r, clrText, 0x0825)
+			call(gdi, "SelectObject", dis.HDC, oldFont)
+		}
+		return 1
+	}
+	// 测试连接 (secondary dark gradient)
+	if disabled {
+		drawRoundedBox(dis.HDC, r, p(8), clrDisabledBg, clrDivider)
+		oldFont := call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBody))
+		draw(dis.HDC, label, r, clrDisabledFg, 0x0825)
+		call(gdi, "SelectObject", dis.HDC, oldFont)
+	} else {
+		c1, c2, bdr, fg := clrBtnTop, clrBtnBot, clrBtnBorder, clrText
+		if pressed {
+			c1, c2, bdr, fg = clrSelBg, clrSelBg2, clrSelBorder, clrPillFg
+		}
+		drawGradientRoundedBox(dis.HDC, r, p(8), c1, c2, bdr, false)
+		oldFont := call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBody))
+		draw(dis.HDC, label, r, fg, 0x0825)
+		call(gdi, "SelectObject", dis.HDC, oldFont)
+	}
+	return 1
 }
 
 func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
@@ -489,32 +420,40 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 	case wmPaint:
 		t.paintPanel(hwnd)
 		return 0
-	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
-		call(gdi, "SetBkMode", w, 1)
+	case 0x002B: // WM_DRAWITEM
 		if hwnd == t.center.hwnd {
-			if l == t.center.headerTitle {
-				call(gdi, "SetTextColor", w, clrHeaderFg)
-				if t.headerBrush != 0 {
-					call(gdi, "SetBkMode", w, 2) // OPAQUE
-					call(gdi, "SetBkColor", w, clrHeader)
-					return t.headerBrush
-				}
-				return call(gdi, "GetStockObject", 5)
-			}
-			if l == t.center.count {
-				call(gdi, "SetTextColor", w, clrHeaderMu)
-				if t.headerBrush != 0 {
-					call(gdi, "SetBkMode", w, 2) // OPAQUE
-					call(gdi, "SetBkColor", w, clrHeader)
-					return t.headerBrush
-				}
-				return call(gdi, "GetStockObject", 5)
-			}
+			return t.drawCenterItem((*drawItemStruct)(unsafe.Pointer(l)))
+		}
+		if hwnd == t.options.hwnd {
+			return t.drawSettingsButton((*drawItemStruct)(unsafe.Pointer(l)))
+		}
+	case 0x0133: // WM_CTLCOLOREDIT
+		if hwnd == t.center.hwnd || hwnd == t.options.hwnd {
 			call(gdi, "SetTextColor", w, clrText)
+			call(gdi, "SetBkColor", w, clrInputBg)
+			if t.inputBrush != 0 {
+				return t.inputBrush
+			}
+			return call(gdi, "GetStockObject", 4) // BLACK_BRUSH
+		}
+	case 0x0134: // WM_CTLCOLORLISTBOX
+		if hwnd == t.center.hwnd {
+			call(gdi, "SetTextColor", w, clrText)
+			call(gdi, "SetBkColor", w, clrCard)
 			if t.cardBrush != 0 {
 				return t.cardBrush
 			}
-			return call(gdi, "GetStockObject", 0)
+			return call(gdi, "GetStockObject", 4)
+		}
+	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
+		call(gdi, "SetBkMode", w, 1)
+		if hwnd == t.center.hwnd {
+			call(gdi, "SetTextColor", w, clrTextSub)
+			call(gdi, "SetBkColor", w, clrCard)
+			if t.cardBrush != 0 {
+				return t.cardBrush
+			}
+			return call(gdi, "GetStockObject", 4)
 		}
 		if hwnd == t.options.hwnd {
 			if l == t.options.headerTitle {
@@ -547,6 +486,16 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 				return t.cardBrush
 			}
 			return call(gdi, "GetStockObject", 0)
+		}
+	case wmTimer:
+		if hwnd == t.center.hwnd && w == 99 {
+			call(user32, "KillTimer", hwnd, 99)
+			t.center.copiedUntil = time.Time{}
+			if t.center.copyBtn != 0 {
+				put(t.center.copyBtn, "复制内容")
+				call(user32, "InvalidateRect", t.center.copyBtn, 0, 0)
+			}
+			return 0
 		}
 	case wmDestroy:
 		if hwnd == t.center.hwnd {

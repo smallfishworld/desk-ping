@@ -116,6 +116,9 @@ func savePreferences(path string, cfg config) error {
 	if cfg.Host != "" {
 		prefs["host"], prefs["port"] = cfg.Host, cfg.Port
 	}
+	if cfg.PolicyRev > 0 {
+		prefs["policyRev"] = cfg.PolicyRev
+	}
 	data, err := json.Marshal(prefs)
 	if err != nil {
 		return err

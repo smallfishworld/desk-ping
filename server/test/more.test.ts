@@ -524,8 +524,8 @@ test('启动文件仅允许网络和存储参数，拒绝动态端口与拼写�
     fs.writeFileSync(file, JSON.stringify(input));
     assert.throws(() => loadConfig(file));
   }
-  fs.writeFileSync(file, JSON.stringify({ port: 8443 }));
-  assert.equal(loadConfig(file).adminPort, 8444);
+  fs.writeFileSync(file, JSON.stringify({ port: 3303 }));
+  assert.equal(loadConfig(file).adminPort, 3304);
   fs.writeFileSync(file, JSON.stringify({ port: 9000, adminPort: 9001 }));
   assert.equal(loadConfig(file).adminPort, 9001);
 });

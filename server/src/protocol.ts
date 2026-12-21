@@ -89,12 +89,27 @@ export interface UpgradeResult {
 
 export type AgentMessage = RegisterMessage | AckMessage | PongMessage | RoutingVerify | RoutingResult | UpgradeResult;
 
+export interface ClientPolicy {
+  rev: number;
+  durationSec: number;
+  sound: boolean;
+  systemNotify: boolean;
+  historyDays: number;
+  force: boolean;
+}
+
+export interface ClientPolicyMessage extends ClientPolicy {
+  type: 'client_policy';
+  v: number;
+}
+
 // ---- gateway -> agent ----
 export interface RegisteredMessage {
   type: 'registered';
   v: number;
   serverTime: number;
   heartbeatSec: number;
+  clientPolicy?: ClientPolicy;
 }
 
 export interface NotifyMessage {
@@ -162,7 +177,8 @@ export type GatewayMessage =
   | PingMessage
   | RoutingProof
   | RoutingMigration
-  | ClientUpgrade;
+  | ClientUpgrade
+  | ClientPolicyMessage;
 
 export function toNotifyMessage(m: StoredMessage): NotifyMessage {
   return {

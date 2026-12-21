@@ -8,8 +8,10 @@ import (
 )
 
 var (
-	comctl = windows.NewLazySystemDLL("comctl32.dll")
-	dwmapi = windows.NewLazySystemDLL("dwmapi.dll")
+	comctl  = windows.NewLazySystemDLL("comctl32.dll")
+	dwmapi  = windows.NewLazySystemDLL("dwmapi.dll")
+	msimg32 = windows.NewLazySystemDLL("msimg32.dll")
+	uxtheme = windows.NewLazySystemDLL("uxtheme.dll")
 )
 
 type initCommonControlsEx struct {
@@ -17,25 +19,71 @@ type initCommonControlsEx struct {
 	ICC  uint32
 }
 
+type triVertex struct {
+	X, Y                    int32
+	Red, Green, Blue, Alpha uint16
+}
+
+type gradientRect struct {
+	UpperLeft, LowerRight uint32
+}
+
 var (
-	clrBg        = rgb(244, 247, 252) // #F4F7FC
-	clrCard      = rgb(255, 255, 255) // #FFFFFF
-	clrCardAlt   = rgb(248, 250, 252) // #F8FAFC
-	clrBorder    = rgb(222, 229, 240) // #DEE5F0
-	clrHeader    = rgb(15, 23, 42)    // #0F172A
-	clrHeaderFg  = rgb(248, 250, 252) // #F8FAFC
-	clrHeaderMu  = rgb(148, 163, 184) // #94A3B8
-	clrText      = rgb(22, 33, 54)    // #162136
-	clrMuted     = rgb(100, 116, 139) // #64748B
-	clrAccent    = rgb(37, 99, 235)   // #2563EB
-	clrPillBg    = rgb(232, 241, 255) // #E8F1FF
-	clrPillFg    = rgb(29, 78, 216)   // #1D4ED8
-	clrSuccess   = rgb(22, 163, 74)   // #16A34A
-	clrSuccessBg = rgb(220, 252, 231) // #DCFCE7
-	clrWarning   = rgb(217, 119, 6)   // #D97706
-	clrWarnBg    = rgb(254, 243, 199) // #FEF3C7
-	clrDanger    = rgb(220, 38, 38)   // #DC2626
-	clrDangerBg  = rgb(254, 226, 226) // #FEE2E2
+	// Charcoal Aurora (暗夜极光 · 纯正黑曜底 + 靛蓝点睛)
+	clrBg         = rgb(8, 9, 12)      // #08090C
+	clrBgBot      = rgb(13, 14, 18)    // #0D0E12
+	clrCard       = rgb(19, 20, 25)    // #131419
+	clrCardBot    = rgb(14, 15, 19)    // #0E0F13
+	clrCardAlt    = rgb(23, 24, 31)    // #17181F
+	clrCardAltBot = rgb(18, 19, 24)    // #121318
+	clrBorder     = rgb(35, 37, 46)    // #23252E
+	clrHeader     = rgb(19, 20, 26)    // #13141A
+	clrHeaderBot  = rgb(13, 14, 18)    // #0D0E12
+	clrHeaderGlow = rgb(62, 82, 132)   // subtle feathered indigo-cyan hairline
+	clrHeaderFg   = rgb(244, 244, 245) // #F4F4F5
+	clrHeaderMu   = rgb(145, 148, 161) // #9194A1
+	clrText       = rgb(244, 244, 245) // #F4F4F5
+	clrTextSub    = rgb(212, 212, 216) // #D4D4D8
+	clrMuted      = rgb(145, 148, 161) // #9194A1
+	clrAccent     = rgb(59, 130, 246)  // #3B82F6
+	clrAccentTop  = rgb(14, 165, 233)  // #0EA5E9
+	clrAccentEnd  = rgb(99, 102, 241)  // #6366F1
+	clrAccentPrs  = rgb(29, 78, 216)   // #1D4ED8
+	clrDotUnread  = rgb(56, 189, 248)  // #38BDF8
+	clrPillBg     = rgb(27, 35, 62)    // #1B233E
+	clrPillFg     = rgb(199, 210, 254) // #C7D2FE
+	clrSuccess    = rgb(134, 239, 172) // #86EFAC
+	clrSuccessBg  = rgb(16, 52, 32)    // #103420
+	clrSuccessBar = rgb(52, 211, 153)  // #34D399
+	clrWarning    = rgb(253, 230, 138) // #FDE68A
+	clrWarnBg     = rgb(66, 34, 14)    // #42220E
+	clrWarnBar    = rgb(251, 191, 36)  // #FBBF24
+	clrDanger     = rgb(252, 165, 165) // #FCA5A5
+	clrDangerBg   = rgb(69, 20, 24)    // #451418
+	clrDangerBar  = rgb(248, 113, 113) // #F87171
+	clrInfoFg     = rgb(186, 230, 253) // #BAE6FD
+	clrInfoBg     = rgb(16, 44, 68)    // #102C44
+	clrInfoBar    = rgb(56, 189, 248)  // #38BDF8
+	clrTrackBg    = rgb(9, 10, 13)     // #090A0D
+	clrInputBg    = rgb(9, 10, 13)     // #090A0D
+	clrInputBdr   = rgb(37, 39, 50)    // #252732
+	clrSelBg      = rgb(21, 30, 52)    // #151E34
+	clrSelBg2     = rgb(28, 29, 58)    // #1C1D3A
+	clrSelBorder  = rgb(91, 141, 239)  // #5B8DEF
+	clrDivider    = rgb(29, 31, 39)    // #1D1F27
+	clrRowBg      = rgb(22, 23, 30)    // #16171E
+	clrRowBorder  = rgb(28, 29, 37)    // #1C1D25
+	clrBtnTop     = rgb(30, 31, 39)    // #1E1F27
+	clrBtnBot     = rgb(22, 23, 30)    // #16171E
+	clrBtnBorder  = rgb(45, 48, 61)    // #2D303D
+	clrTabActTop  = rgb(31, 34, 46)    // #1F222E
+	clrTabActBot  = rgb(24, 26, 36)    // #181A24
+	clrTabActBdr  = rgb(59, 66, 92)    // #3B425C
+	clrTabActFg   = rgb(224, 231, 255) // #E0E7FF
+	clrDisabledBg = rgb(24, 25, 31)    // #18191F
+	clrDisabledFg = rgb(90, 93, 108)   // #5A5D6C
+	clrNeutralBg  = rgb(29, 31, 39)    // #1D1F27
+	clrNeutralFg  = rgb(212, 212, 216) // #D4D4D8
 )
 
 func initVisualStyles() {
@@ -66,7 +114,18 @@ func loadAppIcons(inst uintptr, dpi int32) (uintptr, uintptr) {
 	return big, small
 }
 
+func applyDarkCheckboxTheme(hwnd uintptr) {
+	if hwnd != 0 {
+		// Disable light visual-style text override so WM_CTLCOLORSTATIC renders crisp light text on dark cards.
+		call(uxtheme, "SetWindowTheme", hwnd, ptr(utf16("")), ptr(utf16("")))
+	}
+}
+
 func applyWindowChrome(hwnd, bigIcon, smallIcon uintptr) {
+	applyWindowChromeTheme(hwnd, bigIcon, smallIcon, true)
+}
+
+func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool) {
 	if hwnd == 0 {
 		return
 	}
@@ -76,8 +135,11 @@ func applyWindowChrome(hwnd, bigIcon, smallIcon uintptr) {
 	if smallIcon != 0 {
 		call(user32, "SendMessageW", hwnd, 0x0080, 0, smallIcon)
 	}
-	// Best-effort dark titlebar and rounded corners on Windows 10/11.
-	dark := uint32(1)
+	// Best-effort titlebar theme and rounded corners on Windows 10/11.
+	var dark uint32
+	if darkTitlebar {
+		dark = 1
+	}
 	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
 	pref := uint32(2)
 	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 33, uintptr(unsafe.Pointer(&pref)), 4)
@@ -120,6 +182,65 @@ func drawRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor uin
 	call(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
 	call(gdi, "SelectObject", dc, oldPen)
 	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+func fillGradient(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
+	if r.Right <= r.Left || r.Bottom <= r.Top {
+		return
+	}
+	v := [2]triVertex{
+		{
+			X: r.Left, Y: r.Top,
+			Red:   uint16((c1 & 0xff) << 8),
+			Green: uint16(((c1 >> 8) & 0xff) << 8),
+			Blue:  uint16(((c1 >> 16) & 0xff) << 8),
+		},
+		{
+			X: r.Right, Y: r.Bottom,
+			Red:   uint16((c2 & 0xff) << 8),
+			Green: uint16(((c2 >> 8) & 0xff) << 8),
+			Blue:  uint16(((c2 >> 16) & 0xff) << 8),
+		},
+	}
+	gr := gradientRect{UpperLeft: 0, LowerRight: 1}
+	mode := uintptr(1) // GRADIENT_FILL_RECT_V
+	if horizontal {
+		mode = 0 // GRADIENT_FILL_RECT_H
+	}
+	_, _, _ = msimg32.NewProc("GradientFill").Call(dc, uintptr(unsafe.Pointer(&v[0])), 2, uintptr(unsafe.Pointer(&gr)), 1, mode)
+}
+
+func drawGradientRoundedBox(dc uintptr, r rect, radius int32, c1, c2, borderColor uintptr, horizontal bool) {
+	if r.Right <= r.Left || r.Bottom <= r.Top {
+		return
+	}
+	saved := call(gdi, "SaveDC", dc)
+	rgn := call(gdi, "CreateRoundRectRgn", int(r.Left), int(r.Top), int(r.Right+1), int(r.Bottom+1), int(radius), int(radius))
+	if rgn != 0 {
+		call(gdi, "SelectClipRgn", dc, rgn)
+		fillGradient(dc, r, c1, c2, horizontal)
+		call(gdi, "DeleteObject", rgn)
+	} else {
+		fillGradient(dc, r, c1, c2, horizontal)
+	}
+	if saved != 0 {
+		call(gdi, "RestoreDC", dc, saved)
+	}
+	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
+	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
+	call(gdi, "SetDCPenColor", dc, borderColor)
+	call(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
+	call(gdi, "SelectObject", dc, oldPen)
+	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+func drawFeatheredDivider(dc uintptr, x1, y, x2 int32, edgeClr, midClr uintptr) {
+	if x2 <= x1 {
+		return
+	}
+	mid := (x1 + x2) / 2
+	fillGradient(dc, rect{x1, y, mid, y + 1}, edgeClr, midClr, true)
+	fillGradient(dc, rect{mid, y, x2, y + 1}, midClr, edgeClr, true)
 }
 
 func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
@@ -186,4 +307,47 @@ func copyUTF16(dst []uint16, s string) {
 		n--
 	}
 	copy(dst[:n], clean[:n])
+}
+
+func measureTextWidth(dc, font uintptr, text string) int32 {
+	if text == "" {
+		return 0
+	}
+	if font == 0 {
+		font = call(gdi, "GetStockObject", 17)
+	}
+	old := call(gdi, "SelectObject", dc, font)
+	var r rect
+	call(user32, "DrawTextW", dc, ptr(utf16(text)), ^uintptr(0), ptr(&r), 0x0C20) // DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX
+	call(gdi, "SelectObject", dc, old)
+	return r.Right - r.Left
+}
+
+func copyTextToClipboard(hwnd uintptr, text string) bool {
+	encoded := u16.Encode([]rune(text))
+	encoded = append(encoded, 0)
+	byteLen := len(encoded) * 2
+	hMem := call(kernel, "GlobalAlloc", 0x0002, byteLen) // GMEM_MOVEABLE
+	if hMem == 0 {
+		return false
+	}
+	locked := call(kernel, "GlobalLock", hMem)
+	if locked == 0 {
+		call(kernel, "GlobalFree", hMem)
+		return false
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(locked)), len(encoded))
+	copy(dst, encoded)
+	call(kernel, "GlobalUnlock", hMem)
+	if call(user32, "OpenClipboard", hwnd) == 0 {
+		call(kernel, "GlobalFree", hMem)
+		return false
+	}
+	call(user32, "EmptyClipboard")
+	ok := call(user32, "SetClipboardData", 13, hMem) != 0 // CF_UNICODETEXT
+	call(user32, "CloseClipboard")
+	if !ok {
+		call(kernel, "GlobalFree", hMem)
+	}
+	return ok
 }

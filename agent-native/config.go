@@ -35,6 +35,7 @@ type config struct {
 	Sound        bool   `json:"sound"`
 	SystemNotify *bool  `json:"systemNotify,omitempty"`
 	HistoryDays  *int   `json:"historyDays,omitempty"`
+	PolicyRev    int64  `json:"policyRev,omitempty"`
 	TrustCode    string `json:"-"`
 }
 
@@ -84,7 +85,7 @@ func strictJSON(raw []byte, to any) error {
 }
 
 func loadConfigFile(path string) (config, error) {
-	base := config{Port: 8443, Duration: 8}
+	base := config{Port: 3303, Duration: 60}
 	if bundleDefaults != "" {
 		raw, err := base64.StdEncoding.DecodeString(bundleDefaults)
 		var defaults provision.Parameters
@@ -130,7 +131,7 @@ func loadConfigFile(path string) (config, error) {
 			return base, errors.New("检测到旧版 TLS 或远程设置；没有自动改用明文。请按部署说明更新 config.json，或用新版同批工具重新生成 EXE")
 		case "allowhttplan":
 			return base, errors.New("检测到旧版 allowHttpLan；请从 config.json 删除该字段。客户端只连接本机或可信的 IPv4 私网")
-		case "host", "port", "durationsec", "sound", "systemnotify", "historydays":
+		case "host", "port", "durationsec", "sound", "systemnotify", "historydays", "policyrev":
 			if bytes.Equal(value, []byte("null")) || seen[key] {
 				return base, errors.New("配置字段不能重复或为 null")
 			}
@@ -152,6 +153,9 @@ func loadConfigFile(path string) (config, error) {
 	}
 	if local.HistoryDays != nil && (*local.HistoryDays < minHistoryDays || *local.HistoryDays > maxHistoryDays) {
 		return base, errors.New("通知记录保留天数必须是 1–3650 的整数")
+	}
+	if local.PolicyRev < 0 {
+		return base, errors.New("策略版本号无效")
 	}
 	if !local.valid() {
 		return base, errors.New("网关配置无效；只支持本机或可信的 IPv4 私网地址")

@@ -65,13 +65,13 @@ jobs:
         with:
           name: deskping-preview
           path: release
-      - name: Publish verified GitHub prerelease
+      - name: Publish verified GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag=$(cat .github/preview-version)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$ ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[1-9][0-9]*)?$ ]]
           (cd release && sha256sum -c SHA256SUMS.txt)
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::Release already exists"
@@ -81,6 +81,11 @@ jobs:
             echo "::error::Tag already exists"
             exit 1
           fi
-          gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "DeskPing $tag" --notes-file docs/preview.md
+          if [[ "$tag" == *-preview.* ]]; then
+            gh release create "$tag" release/* --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "DeskPing $tag" --notes-file docs/preview.md
+          else
+            gh release create "$tag" release/* --target "$GITHUB_SHA" --latest=true \
+              --title "DeskPing $tag" --notes-file docs/preview.md
+          fi
           gh release view "$tag" --json url,isPrerelease,assets --jq '{url,isPrerelease,files:[.assets[].name]}'

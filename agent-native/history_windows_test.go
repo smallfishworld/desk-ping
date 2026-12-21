@@ -52,20 +52,45 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 		historyPath: filepath.Join(dir, "test.dat"), prefsPath: filepath.Join(dir, "prefs.json")}
 	active = ui
 	defer func() { active = nil }()
-	ui.history.add(notice{ID: "a", Title: "first", Body: "message body", URL: "https://example.test"})
+	ui.history.add(notice{ID: "b", App: "ops-monitor", Title: "gateway healthy", Body: "all green", Level: "info"})
+	ui.history.add(notice{ID: "a", App: "codereview-hub", Title: "first alert", Body: "message body", Level: "error", URL: "https://example.test"})
 	ui.showCenter()
 	defer call(user32, "DestroyWindow", ui.center.hwnd)
-	if ui.center.hwnd == 0 || send(ui.center.list, 0x18b, 0, 0) != 1 {
+	if ui.center.hwnd == 0 || send(ui.center.list, 0x18b, 0, 0) != 2 {
 		t.Fatal("inbox missing")
 	}
 	send(ui.center.list, 0x186, 0, 0)
 	send(ui.center.hwnd, wmCommand, 1<<16|10, ui.center.list)
-	if ui.history.unread() != 0 || !strings.Contains(value(ui.center.body), "message body") ||
+	if ui.history.unread() != 1 || !strings.Contains(value(ui.center.body), "message body") ||
 		call(user32, "IsWindowEnabled", ui.center.open) == 0 {
 		t.Fatal("selection failed")
 	}
+	// Filter tabs: unread (only "b"), alert (only "a"), all (both)
+	send(ui.center.hwnd, wmCommand, centerTabUnreadID, 0)
+	if send(ui.center.list, 0x18b, 0, 0) != 1 {
+		t.Fatal("unread filter failed")
+	}
+	send(ui.center.hwnd, wmCommand, centerTabAlertID, 0)
+	if send(ui.center.list, 0x18b, 0, 0) != 1 {
+		t.Fatal("alert filter failed")
+	}
+	send(ui.center.hwnd, wmCommand, centerTabAllID, 0)
+	if send(ui.center.list, 0x18b, 0, 0) != 2 {
+		t.Fatal("all filter restore failed")
+	}
+	// Search box filter
+	put(ui.center.search, "ops-monitor")
+	send(ui.center.hwnd, wmCommand, 0x0300<<16|centerSearchID, ui.center.search)
+	if send(ui.center.list, 0x18b, 0, 0) != 1 {
+		t.Fatal("search filter failed")
+	}
+	put(ui.center.search, "")
+	send(ui.center.hwnd, wmCommand, 0x0300<<16|centerSearchID, ui.center.search)
+	send(ui.center.list, 0x186, 0, 0)
+	send(ui.center.hwnd, wmCommand, 1<<16|10, ui.center.list)
+
 	send(ui.center.hwnd, wmCommand, 14, 0)
-	if ui.history.unread() != 1 {
+	if ui.history.unread() != 2 {
 		t.Fatal("mark unread failed")
 	}
 	send(ui.center.hwnd, wmCommand, 12, 0)
@@ -101,6 +126,30 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 	ui.clearHistoryFile()
 	if _, err := os.Stat(ui.historyPath); !os.IsNotExist(err) {
 		t.Fatalf("expected history file removed after clearHistoryFile, got err=%v", err)
+	}
+	// Verify applyClientPolicy respects local customization unless forced with higher rev
+	ui.source = "EXE 初始配置"
+	ui.applyClientPolicy(clientPolicy{Rev: 10, DurationSec: 45, Sound: true, SystemNotify: false, HistoryDays: 120, Force: false})
+	if ui.pref.Duration != 45 || !ui.pref.Sound || ui.pref.SystemNotify || ui.pref.HistoryDays != 120 {
+		t.Fatalf("default client did not adopt server policy: %+v", ui.pref)
+	}
+	ui.source = "个人设置"
+	ui.applyClientPolicy(clientPolicy{Rev: 11, DurationSec: 30, Sound: false, SystemNotify: true, HistoryDays: 90, Force: false})
+	if ui.pref.Duration != 45 {
+		t.Fatalf("customized client should ignore non-forced policy, got duration=%d", ui.pref.Duration)
+	}
+	ui.applyClientPolicy(clientPolicy{Rev: 12, DurationSec: 60, Sound: false, SystemNotify: true, HistoryDays: 365, Force: true})
+	if ui.pref.Duration != 60 || ui.pref.HistoryDays != 365 || ui.cfg.PolicyRev != 12 {
+		t.Fatalf("forced policy did not override: pref=%+v rev=%d", ui.pref, ui.cfg.PolicyRev)
+	}
+	reloaded, err := loadConfigFile(ui.prefsPath)
+	if err != nil || reloaded.PolicyRev != 12 || reloaded.Duration != 60 || reloaded.historyRetentionDays() != 365 {
+		t.Fatalf("loadConfigFile failed to reload persisted policyRev: cfg=%+v err=%v", reloaded, err)
+	}
+	ui.pref.Duration = 20
+	ui.applyClientPolicy(clientPolicy{Rev: 12, DurationSec: 50, Sound: true, SystemNotify: false, HistoryDays: 30, Force: true})
+	if ui.pref.Duration != 20 {
+		t.Fatalf("duplicate forced rev should not re-override: %+v", ui.pref)
 	}
 }
 

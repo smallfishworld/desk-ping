@@ -105,6 +105,7 @@ type uiEvent struct {
 	probe      *probeOutcome
 	status     *string
 	notice     *notice
+	policy     *clientPolicy
 	historyErr *bool
 	restart    bool
 }
@@ -148,6 +149,7 @@ type tray struct {
 	bgBrush        uintptr
 	cardBrush      uintptr
 	headerBrush    uintptr
+	inputBrush     uintptr
 	bigIcon        uintptr
 	smallIcon      uintptr
 	fontBody       uintptr
@@ -346,6 +348,7 @@ func (t *tray) setup() error {
 	t.bgBrush = call(gdi, "CreateSolidBrush", clrBg)
 	t.cardBrush = call(gdi, "CreateSolidBrush", clrCard)
 	t.headerBrush = call(gdi, "CreateSolidBrush", clrHeader)
+	t.inputBrush = call(gdi, "CreateSolidBrush", clrInputBg)
 
 	proc := syscall.NewCallback(windowProc)
 	class := "DeskPingNativeTray"
@@ -521,7 +524,7 @@ func windowProc(hwnd, msg, w, l uintptr) uintptr {
 			}
 			call(user32, "KillTimer", hwnd, timerPruneID)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
-			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush, t.headerBrush} {
+			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush, t.headerBrush, t.inputBrush} {
 				if obj != 0 {
 					call(gdi, "DeleteObject", obj)
 				}
@@ -614,6 +617,9 @@ func (t *tray) drain() {
 			}
 			if e.notice != nil {
 				t.enqueue(*e.notice)
+			}
+			if e.policy != nil {
+				t.applyClientPolicy(*e.policy)
 			}
 		default:
 			return
@@ -844,46 +850,64 @@ func draw(dc uintptr, content string, area rect, color, style uintptr) {
 func (t *tray) paint(c *card) {
 	paintBuffered(c.wnd, func(dc uintptr, w, h int32) {
 		p := t.px
-		tone := clrAccent
-		badgeBg, badgeText := clrPillBg, "信息"
-		switch c.n.Level {
-		case "error":
-			tone = clrDanger
-			badgeBg, badgeText = clrDangerBg, "错误"
-		case "warning":
-			tone = clrWarning
-			badgeBg, badgeText = clrWarnBg, "提醒"
-		case "success":
-			tone = clrSuccess
-			badgeBg, badgeText = clrSuccessBg, "成功"
-		}
-		drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
-		fill(dc, rect{0, 0, p(4), h}, tone)
+		badgeText, tone, badgeBg, bar := noticeLevelMeta(c.n.Level)
+		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
+		// Subtle 1px outer border
+		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
+		oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
+		call(gdi, "SetDCPenColor", dc, clrBorder)
+		call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
+		call(gdi, "SelectObject", dc, oldPen)
+		call(gdi, "SelectObject", dc, oldBrush)
+
+		// Left rounded 4px level bar
+		drawRoundedBox(dc, rect{p(1), p(10), p(5), h - p(12)}, p(2), bar, bar)
 		call(gdi, "SetBkMode", dc, 1)
 		const single = 0x20 | 0x800 | 0x8000
 
-		bw, bh := p(36), p(18)
-		bx, by := p(14), p(12)
-		drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(6), badgeBg, badgeBg)
-		call(gdi, "SelectObject", dc, t.fontSmall)
+		// Level badge + optional app pill
+		bx, by := p(14), p(11)
+		bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeText) + p(14)
+		bh := p(18)
+		drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(9), badgeBg, badgeBg)
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 		draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
 
-		call(gdi, "SelectObject", dc, t.fontBold)
-		draw(dc, c.n.Title, rect{bx + bw + p(8), p(10), w - p(40), p(33)}, clrText, single)
-		call(gdi, "SelectObject", dc, t.fontSmall)
-		draw(dc, "×", rect{w - p(30), p(9), w - p(8), p(30)}, clrMuted, single|1)
+		titleL := bx + bw + p(8)
+		if app := strings.TrimSpace(c.n.App); app != "" {
+			appW := min(measureTextWidth(dc, t.fontOrStock(t.fontSmall), app)+p(12), p(120))
+			appBox := rect{titleL, by, titleL + appW, by + bh}
+			drawRoundedBox(dc, appBox, p(6), clrNeutralBg, clrNeutralBg)
+			draw(dc, app, rect{appBox.Left + p(4), appBox.Top, appBox.Right - p(4), appBox.Bottom}, clrNeutralFg, 0x8825)
+		}
+
+		// Time + close X on top right
+		draw(dc, "×", rect{w - p(28), p(9), w - p(8), p(30)}, clrMuted, single|1)
+		if !c.n.Received.IsZero() {
+			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{w - p(96), p(11), w - p(30), p(29)}, clrMuted, single|2)
+		}
+
+		// Title & body
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+		draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
 		if c.n.Body != "" {
-			call(gdi, "SelectObject", dc, t.fontBody)
-			draw(dc, c.n.Body, rect{p(16), p(39), w - p(16), h - p(31)}, clrMuted, 0x10|0x800|0x40000)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), h - p(26)}, clrTextSub, 0x10|0x800|0x40000)
 		}
-		call(gdi, "SelectObject", dc, t.fontSmall)
-		draw(dc, c.n.App+" · "+c.n.Received.Format("15:04"), rect{p(16), h - p(24), w - p(116), h - p(6)}, clrMuted, single)
 		if c.n.URL != "" {
-			draw(dc, "打开报告 →", rect{w - p(108), h - p(24), w - p(12), h - p(6)}, tone, single|2)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, "点击查看完整报告 ↗", rect{p(14), h - p(23), w - p(14), h - p(6)}, clrDotUnread, single)
 		}
+		// Bottom countdown bar
+		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
 		if !c.n.sticky() {
 			remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
-			fill(dc, rect{0, h - p(3), int32(float64(w) * remaining), h}, tone)
+			barW := int32(float64(w-2) * remaining)
+			if barW > 0 {
+				fillFast(dc, rect{1, h - p(3), 1 + barW, h - 1}, bar)
+			}
+		} else {
+			fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, bar)
 		}
 	})
 }

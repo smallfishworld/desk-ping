@@ -63,6 +63,7 @@ type localSnapshot struct {
 type endpointChoice struct {
 	host, label string
 	rank        int
+	port        int
 	isIP        bool
 }
 

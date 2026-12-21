@@ -20,8 +20,10 @@ var (
 	kernel = windows.NewLazySystemDLL("kernel32.dll")
 	gdi    = windows.NewLazySystemDLL("gdi32.dll")
 	dialog = windows.NewLazySystemDLL("comdlg32.dll")
-	comctl = windows.NewLazySystemDLL("comctl32.dll")
-	dwmapi = windows.NewLazySystemDLL("dwmapi.dll")
+	comctl  = windows.NewLazySystemDLL("comctl32.dll")
+	dwmapi  = windows.NewLazySystemDLL("dwmapi.dll")
+	msimg32 = windows.NewLazySystemDLL("msimg32.dll")
+	uxtheme = windows.NewLazySystemDLL("uxtheme.dll")
 )
 
 func win(dll *windows.LazyDLL, name string, values ...any) uintptr {
@@ -88,10 +90,23 @@ type openFilename struct {
 	CustData, Hook, Template, Reserved uintptr
 	ReservedWord, FlagsEx              uint32
 }
+type triVertex struct {
+	X, Y                    int32
+	Red, Green, Blue, Alpha uint16
+}
+type gradientRect struct {
+	UpperLeft, LowerRight uint32
+}
+type drawItemStruct struct {
+	CtlType, CtlID, ItemID, ItemAction, ItemState uint32
+	HwndItem, HDC                                 uintptr
+	RcItem                                        rect
+	ItemData                                      uintptr
+}
 type form struct {
 	root, instance                                        uintptr
 	fontTitle, fontBold, font, fontSmall                  uintptr
-	bgBrush, cardBrush, headerBrush                       uintptr
+	bgBrush, cardBrush, headerBrush, inputBrush           uintptr
 	headerTitle, headerSub, footerHint                    uintptr
 	input, output, host, port, trustCode, duration, sound uintptr
 	dpi                                                   int
@@ -108,20 +123,45 @@ type initComCtl struct {
 }
 
 var (
-	cfgBg       = rgb(244, 247, 252) // #F4F7FC
-	cfgCard     = rgb(255, 255, 255) // #FFFFFF
-	cfgBorder   = rgb(222, 229, 240) // #DEE5F0
-	cfgHeader   = rgb(15, 23, 42)    // #0F172A
-	cfgHeaderFg = rgb(248, 250, 252) // #F8FAFC
-	cfgHeaderMu = rgb(148, 163, 184) // #94A3B8
-	cfgText     = rgb(22, 33, 54)    // #162136
-	cfgMuted    = rgb(100, 116, 139) // #64748B
-	cfgAccent   = rgb(37, 99, 235)   // #2563EB
+	// Charcoal Aurora (暗夜极光 · 纯正黑曜底 + 靛蓝点睛)
+	cfgBg         = rgb(8, 9, 12)      // #08090C
+	cfgBgBot      = rgb(13, 14, 18)    // #0D0E12
+	cfgCard       = rgb(19, 20, 25)    // #131419
+	cfgCardBot    = rgb(14, 15, 19)    // #0E0F13
+	cfgBorder     = rgb(35, 37, 46)    // #23252E
+	cfgDivider    = rgb(29, 31, 39)    // #1D1F27
+	cfgHeader     = rgb(19, 20, 26)    // #13141A
+	cfgHeaderBot  = rgb(13, 14, 18)    // #0D0E12
+	cfgHeaderGlow = rgb(62, 82, 132)   // feathered indigo-cyan hairline
+	cfgHeaderFg   = rgb(244, 244, 245) // #F4F4F5
+	cfgHeaderMu   = rgb(145, 148, 161) // #9194A1
+	cfgText       = rgb(244, 244, 245) // #F4F4F5
+	cfgMuted      = rgb(145, 148, 161) // #9194A1
+	cfgInputBg    = rgb(9, 10, 13)     // #090A0D
+	cfgAccent     = rgb(59, 130, 246)  // #3B82F6
+	cfgAccentTop  = rgb(14, 165, 233)  // #0EA5E9
+	cfgAccentEnd  = rgb(99, 102, 241)  // #6366F1
+	cfgAccentPrs  = rgb(29, 78, 216)   // #1D4ED8
+	cfgBtnTop     = rgb(30, 31, 39)    // #1E1F27
+	cfgBtnBot     = rgb(22, 23, 30)    // #16171E
+	cfgBtnBdr     = rgb(45, 48, 61)    // #2D303D
+	cfgSelBg      = rgb(21, 30, 52)    // #151E34
+	cfgSelBg2     = rgb(28, 29, 58)    // #1C1D3A
+	cfgSelBdr     = rgb(91, 141, 239)  // #5B8DEF
+	cfgDisabledBg = rgb(24, 25, 31)    // #18191F
+	cfgDisabledFg = rgb(90, 93, 108)   // #5A5D6C
 )
 
 var ui form
 var probeResult = make(chan error, 1)
+var discoverResult = make(chan discoverOutcome, 1)
 var testingEndpoint bool
+var discoveringGateway bool
+
+type discoverOutcome struct {
+	gateways []provision.DiscoveredGateway
+	err      error
+}
 
 const (
 	defaultOutputName = "DeskPing.exe"
@@ -131,6 +171,7 @@ const (
 	readLocal         = 105
 	selectLocal       = 106
 	applyLocal        = 107
+	probeLAN          = 109
 )
 
 func makeFont(dpi, pt, weight int) uintptr {
@@ -169,6 +210,7 @@ func showGUI() {
 	ui.bgBrush = win(gdi, "CreateSolidBrush", cfgBg)
 	ui.cardBrush = win(gdi, "CreateSolidBrush", cfgCard)
 	ui.headerBrush = win(gdi, "CreateSolidBrush", cfgHeader)
+	ui.inputBrush = win(gdi, "CreateSolidBrush", cfgInputBg)
 	ui.probeCtx, ui.probeCancel = context.WithCancel(context.Background())
 	defer ui.probeCancel()
 	const className = "DeskPingOfflineConfigurator"
@@ -229,22 +271,23 @@ func (f *form) makeControls() {
 
 	f.label("通用模板", 32, 97, 96, 20)
 	f.input = f.edit("", 136, 93, 434)
-	f.button("浏览…", 580, 92, 88, 28, 0, f.font, selectInput)
+	f.button("浏览…", 580, 92, 88, 28, 0x0B, f.font, selectInput)
 
 	f.label("生成文件", 32, 132, 96, 20)
 	f.output = f.edit("", 136, 128, 434)
-	f.button("另存为…", 580, 127, 88, 28, 0, f.font, selectOutput)
+	f.button("另存为…", 580, 127, 88, 28, 0x0B, f.font, selectOutput)
 
 	f.label("网关主机 / IP", 32, 194, 96, 20)
-	f.host = f.edit("", 136, 190, 292)
-	f.button("读取本机地址", 438, 189, 116, 28, 0, f.font, readLocal)
+	f.host = f.edit("", 136, 190, 228)
+	f.button("探测网关", 372, 189, 88, 28, 0x0B, f.font, probeLAN)
+	f.button("本机地址", 468, 189, 88, 28, 0x0B, f.font, readLocal)
 	f.label("端口", 564, 194, 36, 20)
-	f.port = f.edit("8443", 602, 190, 66)
+	f.port = f.edit("3303", 602, 190, 66)
 
-	f.controlFont("Static", "本机候选", 32, 229, 96, 20, 0, f.font, 0)
+	f.controlFont("Static", "探测/候选", 32, 229, 96, 20, 0, f.font, 0)
 	f.localList = f.controlFont("ComboBox", "", 136, 225, 418, 155, 0x00210003, f.font, selectLocal)
-	f.localApply = f.button("填入主机", 564, 225, 104, 28, 0, f.font, applyLocal)
-	f.localHint = f.controlFont("Static", "仅在网关也运行在这台电脑时使用；请选择其他客户端能访问的地址。", 136, 258, 532, 32, 0, f.fontSmall, 0)
+	f.localApply = f.button("填入主机", 564, 225, 104, 28, 0x0B, f.font, applyLocal)
+	f.localHint = f.controlFont("Static", "可点击「探测网关」自动发现局域网网关 IP 与主机名，或点「本机地址」读取本机网卡。", 136, 258, 532, 32, 0, f.fontSmall, 0)
 	win(user, "EnableWindow", f.localList, 0)
 	win(user, "EnableWindow", f.localApply, 0)
 
@@ -253,12 +296,13 @@ func (f *form) makeControls() {
 	f.trustHint = f.controlFont("Static", "粘贴网关 DP1 信任码后，支持同网段自动发现与服务端静默自动升级。", 136, 327, 532, 32, 0, f.fontSmall, 0)
 
 	f.label("显示时长（秒）", 32, 368, 100, 20)
-	f.duration = f.edit("8", 136, 364, 84)
+	f.duration = f.edit("60", 136, 364, 84)
 	f.sound = f.button("通知提示音", 242, 364, 140, 26, 3, f.font, 0)
+	win(uxtheme, "SetWindowTheme", f.sound, text(""), text(""))
 
 	f.footerHint = f.controlFont("Static", "局域网 HTTP / WS 不加密；点击「生成 DeskPing.exe」将输出单文件可执行客户端。", 20, 440, 660, 22, 0, f.fontSmall, 0)
-	f.button("测试连接", 20, 474, 124, 34, 0, f.font, 108)
-	f.button("生成 "+defaultOutputName, 504, 474, 176, 34, 1, f.fontBold, generateOutput)
+	f.button("测试连接", 20, 474, 124, 34, 0x0B, f.font, 108)
+	f.button("生成 "+defaultOutputName, 504, 474, 176, 34, 0x0B, f.fontBold, generateOutput)
 	if path, err := os.Executable(); err == nil {
 		source := filepath.Join(filepath.Dir(path), "DeskPingNative.exe")
 		if _, err := os.Stat(source); err == nil {
@@ -360,7 +404,12 @@ func (f *form) updateLocalSelection() {
 func (f *form) fillLocalSelection() {
 	if candidate, ok := f.selectedLocal(); ok {
 		set(f.host, candidate.host)
-		set(f.localHint, "已填入本机地址。请确认其他客户端能访问；端口和连接设置不变。")
+		if candidate.port > 0 {
+			set(f.port, strconv.Itoa(candidate.port))
+			set(f.localHint, fmt.Sprintf("已填入 %s（端口 %d）。可点击「测试连接」验证。", candidate.host, candidate.port))
+		} else {
+			set(f.localHint, "已填入本机地址。请确认其他客户端能访问；端口和连接设置不变。")
+		}
 	}
 }
 
@@ -415,6 +464,87 @@ func drawCard(dc uintptr, r rect, radius int32, fillClr, borderClr uintptr) {
 	win(gdi, "SelectObject", dc, oldBrush)
 }
 
+func fillGrad(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
+	if r.Right <= r.Left || r.Bottom <= r.Top {
+		return
+	}
+	v := [2]triVertex{
+		{X: r.Left, Y: r.Top, Red: uint16((c1 & 0xff) << 8), Green: uint16(((c1 >> 8) & 0xff) << 8), Blue: uint16(((c1 >> 16) & 0xff) << 8)},
+		{X: r.Right, Y: r.Bottom, Red: uint16((c2 & 0xff) << 8), Green: uint16(((c2 >> 8) & 0xff) << 8), Blue: uint16(((c2 >> 16) & 0xff) << 8)},
+	}
+	gr := gradientRect{UpperLeft: 0, LowerRight: 1}
+	mode := uintptr(1)
+	if horizontal {
+		mode = 0
+	}
+	_, _, _ = msimg32.NewProc("GradientFill").Call(dc, uintptr(unsafe.Pointer(&v[0])), 2, uintptr(unsafe.Pointer(&gr)), 1, mode)
+}
+
+func drawGradCard(dc uintptr, r rect, radius int32, c1, c2, border uintptr, horizontal bool) {
+	saved := win(gdi, "SaveDC", dc)
+	rgn := win(gdi, "CreateRoundRectRgn", int(r.Left), int(r.Top), int(r.Right+1), int(r.Bottom+1), int(radius), int(radius))
+	if rgn != 0 {
+		win(gdi, "SelectClipRgn", dc, rgn)
+		fillGrad(dc, r, c1, c2, horizontal)
+		win(gdi, "DeleteObject", rgn)
+	} else {
+		fillGrad(dc, r, c1, c2, horizontal)
+	}
+	if saved != 0 {
+		win(gdi, "RestoreDC", dc, saved)
+	}
+	oldBrush := win(gdi, "SelectObject", dc, win(gdi, "GetStockObject", 5))
+	oldPen := win(gdi, "SelectObject", dc, win(gdi, "GetStockObject", 19))
+	win(gdi, "SetDCPenColor", dc, border)
+	win(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
+	win(gdi, "SelectObject", dc, oldPen)
+	win(gdi, "SelectObject", dc, oldBrush)
+}
+
+func drawCfgButton(dis *drawItemStruct) uintptr {
+	if dis == nil || dis.HDC == 0 || dis.CtlType != 4 {
+		return 0
+	}
+	r := dis.RcItem
+	rad := int32(ui.px(8))
+	pressed := (dis.ItemState & 1) != 0
+	disabled := (dis.ItemState & 4) != 0
+	label := get(dis.HwndItem)
+	parentBg := cfgCard
+	if dis.CtlID == 108 || dis.CtlID == generateOutput {
+		parentBg = cfgBgBot
+	}
+	fillColor(dis.HDC, r, parentBg)
+	var font uintptr = ui.font
+	var fg uintptr = cfgText
+	if dis.CtlID == generateOutput {
+		font = ui.fontBold
+		if disabled {
+			drawCard(dis.HDC, r, rad, cfgDisabledBg, cfgDivider)
+			fg = cfgDisabledFg
+		} else if pressed {
+			drawGradCard(dis.HDC, r, rad, cfgAccentPrs, cfgAccentEnd, cfgAccentPrs, true)
+		} else {
+			drawGradCard(dis.HDC, r, rad, cfgAccentTop, cfgAccentEnd, cfgAccent, true)
+		}
+	} else {
+		if disabled {
+			drawCard(dis.HDC, r, rad, cfgDisabledBg, cfgDivider)
+			fg = cfgDisabledFg
+		} else if pressed {
+			drawGradCard(dis.HDC, r, rad, cfgSelBg, cfgSelBg2, cfgSelBdr, false)
+		} else {
+			drawGradCard(dis.HDC, r, rad, cfgBtnTop, cfgBtnBot, cfgBtnBdr, false)
+		}
+	}
+	oldFont := win(gdi, "SelectObject", dis.HDC, font)
+	win(gdi, "SetBkMode", dis.HDC, 1)
+	win(gdi, "SetTextColor", dis.HDC, fg)
+	win(user, "DrawTextW", dis.HDC, text(label), ^uintptr(0), p(&r), 0x0825)
+	win(gdi, "SelectObject", dis.HDC, oldFont)
+	return 1
+}
+
 func paintConfigurator(hwnd uintptr) {
 	var ps paintStruct
 	dc := win(user, "BeginPaint", hwnd, p(&ps))
@@ -430,11 +560,13 @@ func paintConfigurator(hwnd uintptr) {
 	}
 	px := func(v int) int32 { return int32(ui.px(v)) }
 	render := func(target uintptr) {
-		fillColor(target, rect{0, 0, w, h}, cfgBg)
-		fillColor(target, rect{0, 0, w, px(68)}, cfgHeader)
-		fillColor(target, rect{0, px(68), w, px(70)}, cfgAccent)
-		drawCard(target, rect{px(18), px(80), w - px(18), px(166)}, px(10), cfgCard, cfgBorder)
-		drawCard(target, rect{px(18), px(176), w - px(18), px(426)}, px(10), cfgCard, cfgBorder)
+		fillGrad(target, rect{0, 0, w, h}, cfgBg, cfgBgBot, false)
+		fillGrad(target, rect{0, 0, w, px(68)}, cfgHeader, cfgHeaderBot, false)
+		mid := w / 2
+		fillGrad(target, rect{0, px(67), mid, px(68)}, cfgDivider, cfgHeaderGlow, true)
+		fillGrad(target, rect{mid, px(67), w, px(68)}, cfgHeaderGlow, cfgDivider, true)
+		drawGradCard(target, rect{px(18), px(80), w - px(18), px(166)}, px(10), cfgCard, cfgCardBot, cfgBorder, false)
+		drawGradCard(target, rect{px(18), px(176), w - px(18), px(426)}, px(10), cfgCard, cfgCardBot, cfgBorder, false)
 	}
 	memDC := win(gdi, "CreateCompatibleDC", dc)
 	var bmp uintptr
@@ -463,6 +595,12 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 	case 0x000F: // WM_PAINT
 		paintConfigurator(hwnd)
 		return 0
+	case 0x002B: // WM_DRAWITEM
+		return drawCfgButton((*drawItemStruct)(unsafe.Pointer(l)))
+	case 0x0133, 0x0134: // WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX
+		win(gdi, "SetTextColor", w, cfgText)
+		win(gdi, "SetBkColor", w, cfgInputBg)
+		return ui.inputBrush
 	case 0x8008:
 		testingEndpoint = false
 		if err := takeProbeResult(); err != nil {
@@ -471,8 +609,35 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 			set(ui.localHint, "提交测试的地址验证通过。修改配置后请重新测试。")
 		}
 		return 0
+	case 0x8009:
+		discoveringGateway = false
+		res := takeDiscoverResult()
+		ui.applyDiscoveredGateways(res.gateways, res.err)
+		return 0
 	case 0x0111: // WM_COMMAND
 		switch w & 0xffff {
+		case probeLAN:
+			if !discoveringGateway {
+				params := ui.parameters()
+				port := params.Port
+				if port < 1 || port > 65535 {
+					port = 3303
+				}
+				discoveringGateway = true
+				set(ui.localHint, fmt.Sprintf("正在探测局域网 DeskPing 网关（端口 %d）与主机名…", port))
+				go func(ctx context.Context, p int, tc string) {
+					gws, err := provision.DiscoverGateways(ctx, p, tc)
+					if ctx.Err() != nil {
+						return
+					}
+					select {
+					case discoverResult <- discoverOutcome{gateways: gws, err: err}:
+					default:
+					}
+					win(user, "PostMessageW", hwnd, 0x8009, 0, 0)
+				}(ui.probeCtx, port, params.TrustCode)
+			}
+			return 0
 		case 108:
 			if !testingEndpoint {
 				params := ui.parameters()
@@ -542,7 +707,7 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 		if ui.probeCancel != nil {
 			ui.probeCancel()
 		}
-		for _, obj := range []uintptr{ui.fontTitle, ui.fontBold, ui.font, ui.fontSmall, ui.bgBrush, ui.cardBrush, ui.headerBrush} {
+		for _, obj := range []uintptr{ui.fontTitle, ui.fontBold, ui.font, ui.fontSmall, ui.bgBrush, ui.cardBrush, ui.headerBrush, ui.inputBrush} {
 			if obj != 0 {
 				win(gdi, "DeleteObject", obj)
 			}
@@ -559,5 +724,62 @@ func takeProbeResult() error {
 		return result
 	default:
 		return fmt.Errorf("未收到测试结果")
+	}
+}
+
+func takeDiscoverResult() discoverOutcome {
+	select {
+	case res := <-discoverResult:
+		return res
+	default:
+		return discoverOutcome{err: fmt.Errorf("未收到探测结果")}
+	}
+}
+
+func (f *form) applyDiscoveredGateways(gws []provision.DiscoveredGateway, err error) {
+	const (
+		cbResetContent = 0x014b
+		cbAddString    = 0x0143
+		cbSetCurSel    = 0x014e
+	)
+	if err != nil {
+		set(f.localHint, "探测失败："+err.Error())
+		return
+	}
+	if len(gws) == 0 {
+		set(f.localHint, "未在当前局域网探测到 DeskPing 网关，请确认端口或手工输入主机 / IP。")
+		return
+	}
+	win(user, "SendMessageW", f.localList, cbResetContent, 0, 0)
+	f.localChoices = nil
+	for _, gw := range gws {
+		ipLabel := fmt.Sprintf("%s   ·   网关 IP   ·   端口 %d   ·   %s", gw.IP, gw.Port, gw.Source)
+		if gw.Hostname != "" {
+			ipLabel = fmt.Sprintf("%s   ·   主机名: %s   ·   端口 %d   ·   %s", gw.IP, gw.Hostname, gw.Port, gw.Source)
+		}
+		if int32(win(user, "SendMessageW", f.localList, cbAddString, 0, text(ipLabel))) >= 0 {
+			f.localChoices = append(f.localChoices, endpointChoice{host: gw.IP, label: ipLabel, port: gw.Port, isIP: true})
+		}
+		if gw.Hostname != "" && !strings.EqualFold(gw.Hostname, gw.IP) {
+			if _, vErr := (provision.Parameters{Host: gw.Hostname, Port: gw.Port, Duration: 60}).Validate(); vErr == nil {
+				hostLabel := fmt.Sprintf("%s   ·   网关主机名   ·   IP: %s   ·   端口 %d", gw.Hostname, gw.IP, gw.Port)
+				if int32(win(user, "SendMessageW", f.localList, cbAddString, 0, text(hostLabel))) >= 0 {
+					f.localChoices = append(f.localChoices, endpointChoice{host: gw.Hostname, label: hostLabel, port: gw.Port, isIP: false})
+				}
+			}
+		}
+	}
+	win(user, "EnableWindow", f.localList, boolParam(len(f.localChoices) != 0))
+	if len(f.localChoices) > 0 {
+		win(user, "SendMessageW", f.localList, cbSetCurSel, 0, 0)
+		f.updateLocalSelection()
+		first := gws[0]
+		set(f.host, first.IP)
+		set(f.port, strconv.Itoa(first.Port))
+		if first.Hostname != "" {
+			set(f.localHint, fmt.Sprintf("探测到 %d 台网关，已填入 %s（主机名：%s，端口 %d）；可在下拉框切换为主机名。", len(gws), first.IP, first.Hostname, first.Port))
+		} else {
+			set(f.localHint, fmt.Sprintf("探测到 %d 台网关，已填入 %s（端口 %d）。", len(gws), first.IP, first.Port))
+		}
 	}
 }

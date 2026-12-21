@@ -27,16 +27,16 @@ export interface GatewayConfig {
 
 const DEFAULTS: GatewayConfig = {
   host: '0.0.0.0',
-  port: 8443,
-  adminPort: 8444,
+  port: 3303,
+  adminPort: 3304,
   dataDir: './data',
   apps: [],
   adminKey: '',
   queueTtlDays: 7,
   maxQueuePerUser: 200,
   heartbeatSec: 30,
-  logRetentionDays: 30,
-  historyRetentionDays: 90,
+  logRetentionDays: 365,
+  historyRetentionDays: 365,
   // 评审成功无缺陷（level=success）默认不弹窗，只记录不推送
   suppressSuccess: true,
 };

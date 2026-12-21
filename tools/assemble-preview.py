@@ -30,8 +30,8 @@ def verify(files, arch, commit, field):
 
 def main(inputs, out):
     version = (ROOT / ".github/preview-version").read_text().strip()
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*", version):
-        raise ValueError("expected vX.Y.Z-preview.N")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[1-9][0-9]*)?", version):
+        raise ValueError("expected vX.Y.Z or vX.Y.Z-preview.N")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     out.mkdir(parents=True, exist_ok=False)
     for platform in ("windows-x64", "windows-x86", "linux-x64"):

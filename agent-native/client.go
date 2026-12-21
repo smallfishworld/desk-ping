@@ -51,9 +51,23 @@ func yieldCard(active []notice, waiting int, now time.Time) int {
 
 func (n notice) expired() bool { return n.ExpiresAt > 0 && time.Now().UnixMilli() >= n.ExpiresAt }
 
+type clientPolicy struct {
+	Rev          int64 `json:"rev"`
+	DurationSec  int   `json:"durationSec"`
+	Sound        bool  `json:"sound"`
+	SystemNotify bool  `json:"systemNotify"`
+	HistoryDays  int   `json:"historyDays"`
+	Force        bool  `json:"force"`
+}
+
+func (p clientPolicy) valid() bool {
+	return p.Rev >= 0 && p.DurationSec >= 3 && p.DurationSec <= 60 && p.HistoryDays >= minHistoryDays && p.HistoryDays <= maxHistoryDays
+}
+
 type hooks struct {
 	status  func(string)
 	notify  func(notice)
+	policy  func(clientPolicy)
 	restart func()
 }
 
@@ -257,10 +271,14 @@ func (c *client) openSession(ctx context.Context, cfg config, routes *trustedRou
 	var registration struct {
 		Type            string
 		V, HeartbeatSec int
+		ClientPolicy    *clientPolicy `json:"clientPolicy"`
 	}
 	if kind != websocket.MessageText || json.Unmarshal(data, &registration) != nil || registration.Type != "registered" ||
 		registration.V != 1 || registration.HeartbeatSec < 1 || registration.HeartbeatSec > 86400 {
 		return nil, errors.New("invalid gateway registration")
+	}
+	if registration.ClientPolicy != nil && registration.ClientPolicy.valid() && c.ui.policy != nil {
+		c.ui.policy(*registration.ClientPolicy)
 	}
 	success = true
 	return &registeredConn{conn: conn, cfg: cfg, heartbeatSec: registration.HeartbeatSec}, nil
@@ -457,6 +475,11 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 					}
 				}
 				c.ui.notify(n)
+			case "client_policy":
+				var p clientPolicy
+				if json.Unmarshal(wire.data, &p) == nil && p.valid() && c.ui.policy != nil {
+					c.ui.policy(p)
+				}
 			case "routing_migration":
 				if routes == nil || len(wire.data) > routeFrameLimit {
 					continue

@@ -141,13 +141,20 @@ func (t *tray) paintMenu(hwnd uintptr) {
 		w, h := t.menuState.width, t.menuState.height
 		headerH := t.menuState.headerH
 
-		drawOutlinedBox(dc, rect{0, 0, w, h}, clrCard, clrBorder)
-		fill(dc, rect{1, 1, w - 1, headerH}, clrCardAlt)
-		fill(dc, rect{1, headerH - 1, w - 1, headerH}, clrBorder)
+		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
+		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5))
+		oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))
+		call(gdi, "SetDCPenColor", dc, clrBorder)
+		call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
+		call(gdi, "SelectObject", dc, oldPen)
+		call(gdi, "SelectObject", dc, oldBrush)
 
-		dotColor := clrWarning
+		fillGradient(dc, rect{1, 1, w - 1, headerH}, clrCardAlt, clrCard, false)
+		drawFeatheredDivider(dc, 1, headerH-1, w-1, clrDivider, clrHeaderGlow)
+
+		dotColor := clrWarnBar
 		if strings.HasPrefix(t.status, "已连接 ") {
-			dotColor = clrSuccess
+			dotColor = clrSuccessBar
 		}
 		drawCircle(dc, p(16), headerH/2, p(4), dotColor)
 
@@ -171,13 +178,13 @@ func (t *tray) paintMenu(hwnd uintptr) {
 				textColor = clrDanger
 			}
 			if hovered {
-				rowBg := clrPillBg
-				textColor = clrPillFg
 				if item.danger {
-					rowBg = clrDangerBg
+					drawRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), clrDangerBg, clrDangerBar)
 					textColor = clrDanger
+				} else {
+					drawGradientRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), clrSelBg, clrSelBg2, clrSelBorder, true)
+					textColor = clrText
 				}
-				drawRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), rowBg, rowBg)
 			}
 			call(gdi, "SelectObject", dc, t.fontBody)
 			draw(dc, item.label, rect{p(14), item.top, w - p(48), item.bottom}, textColor, singleVC)

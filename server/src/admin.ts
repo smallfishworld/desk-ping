@@ -10,12 +10,12 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 <style>
 :root{
   color-scheme:dark;color-scheme:only dark;
-  --bg:#090f1a;--bg-elev:#0f172a;--surface:#131d31;--surface-2:#19253d;--field:#0c1424;
-  --line:#24324c;--line-strong:#334668;--control:#4b6289;
-  --text:#edf2fb;--muted:#99abc7;--accent:#5b9bff;--accent-strong:#3b82f6;
-  --action:#2563eb;--action-hover:#3b82f6;
-  --danger:#fda4af;--danger-bg:#381a24;--success:#6ee7b7;--success-bg:#113127;
-  --warning:#fcd34d;--warning-bg:#332613;--waiting:#bfdbfe;
+  --bg:#070709;--bg-elev:#0d0e12;--surface:#131419;--surface-2:#191b23;--field:#090a0d;
+  --line:#23252e;--line-strong:#2e3140;--control:#323648;
+  --text:#f4f4f5;--muted:#9194a1;--accent:#60a5fa;--accent-strong:#3b82f6;
+  --action:linear-gradient(135deg,#0ea5e9,#3b82f6 50%,#6366f1);--action-hover:linear-gradient(135deg,#38bdf8,#4f86f7 50%,#7679f5);
+  --danger:#fca5a5;--danger-bg:rgba(153,27,27,.42);--success:#86efac;--success-bg:rgba(22,101,52,.42);
+  --warning:#fde68a;--warning-bg:rgba(146,64,14,.42);--waiting:#c7d2fe;
   --topbar-h:60px;--sidebar-w:224px;--radius:12px;--radius-sm:8px;
   font:14px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,-apple-system,sans-serif;
   color:var(--text);background:var(--bg);accent-color:var(--accent)
@@ -24,9 +24,9 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 body,h1,h2,h3,p,dl,dd,pre{margin:0}
 body{
   min-block-size:100vh;min-block-size:100dvh;
-  background:radial-gradient(960px 420px at 12% -8%,rgba(59,130,246,.14),transparent 65%),
-             radial-gradient(760px 360px at 92% 4%,rgba(14,165,233,.1),transparent 60%),
-             var(--bg);
+  background:radial-gradient(880px 380px at 14% -6%,rgba(56,189,248,.07),transparent 62%),
+             radial-gradient(760px 360px at 88% 4%,rgba(99,102,241,.10),transparent 58%),
+             linear-gradient(160deg,#070709 0%,#0d0e12 52%,#08080b 100%);
 }
 [hidden]{display:none!important}
 button,input,select,textarea{font:inherit}
@@ -51,8 +51,8 @@ button{
 button:hover:not(:disabled){background:var(--action-hover)}
 button:active:not(:disabled){transform:translateY(1px)}
 button:disabled,button[aria-disabled="true"]{opacity:.55;cursor:not-allowed}
-button.secondary{color:var(--text);background:var(--surface-2);border-color:var(--line-strong)}
-button.secondary:hover:not(:disabled){background:#223251}
+button.secondary{color:var(--text);background:linear-gradient(180deg,#1e1f27,#16171e);border-color:var(--line-strong)}
+button.secondary:hover:not(:disabled){background:#242632}
 button.ghost{color:var(--muted);background:transparent;border-color:transparent}
 button.ghost:hover:not(:disabled){color:var(--text);background:rgba(255,255,255,.06)}
 button.danger{color:var(--danger);background:var(--danger-bg);border-color:rgba(253,164,175,.35)}
@@ -69,7 +69,7 @@ a:hover{text-decoration:underline}
 .topbar{
   position:sticky;inset-block-start:0;z-index:20;
   block-size:var(--topbar-h);
-  background:rgba(15,23,42,.88);
+  background:rgba(13,14,18,.90);
   backdrop-filter:blur(12px);
   border-block-end:1px solid var(--line)
 }
@@ -81,8 +81,8 @@ a:hover{text-decoration:underline}
 .brand small{display:block;font-size:.73rem;font-weight:500;color:var(--muted);line-height:1.1}
 .glyph{
   inline-size:34px;block-size:34px;flex:none;display:grid;place-items:center;
-  border-radius:9px;background:linear-gradient(135deg,#2563eb,#0ea5e9);
-  box-shadow:0 4px 14px rgba(37,99,235,.32);color:#fff
+  border-radius:9px;background:linear-gradient(135deg,#0ea5e9,#3b82f6 52%,#6366f1);
+  box-shadow:0 4px 14px rgba(59,130,246,.28);color:#fff
 }
 .glyph svg{inline-size:20px;block-size:20px;display:block}
 .bar-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 10px;min-inline-size:0}
@@ -465,8 +465,8 @@ tbody tr:last-child td{border-block-end:0}
               <h2>API 接入说明</h2>
               <p class="muted">外部系统仅需访问独立 API 端口；在右侧向测试账号发送消息即可验证连通性。</p>
               <div class="endpoint-grid">
-                <div class="endpoint-item"><small>推送接口 (POST)</small><code id="apiNotifyUrl">http://127.0.0.1:8443/api/v1/notify</code></div>
-                <div class="endpoint-item"><small>认证请求头 · 健康检查</small><code>X-API-Key: &lt;密钥&gt;</code><small style="margin-top:4px"><code id="apiHealthUrl">http://127.0.0.1:8443/healthz</code></small></div>
+                <div class="endpoint-item"><small>推送接口 (POST)</small><code id="apiNotifyUrl">http://127.0.0.1:3303/api/v1/notify</code></div>
+                <div class="endpoint-item"><small>认证请求头 · 健康检查</small><code>X-API-Key: &lt;密钥&gt;</code><small style="margin-top:4px"><code id="apiHealthUrl">http://127.0.0.1:3303/healthz</code></small></div>
               </div>
               <details class="fold">
                 <summary>请求字段说明（receiverUid、title、body、url、level、priority）</summary>
@@ -575,7 +575,7 @@ tbody tr:last-child td{border-block-end:0}
               <form id="routingForm" class="routing-form" action="/api/v1/admin/routing/preflight" method="post" aria-labelledby="routingFormTitle">
                 <div class="row">
                   <label for="routingHost">目标 IPv4 地址<input id="routingHost" name="host" placeholder="192.168.1.20" inputmode="decimal" maxlength="15" autocomplete="off" required></label>
-                  <label for="routingPort">目标 API 端口<input id="routingPort" name="port" type="number" min="1" max="65535" value="8443" required></label>
+                  <label for="routingPort">目标 API 端口<input id="routingPort" name="port" type="number" min="1" max="65535" value="3303" required></label>
                 </div>
                 <fieldset class="routing-scope">
                   <legend>范围</legend>
@@ -703,7 +703,7 @@ tbody tr:last-child td{border-block-end:0}
         <section class="panel">
           <h2>网络与端口分离</h2>
           <p class="muted" id="networkInfo">读取中…</p>
-          <p class="muted">可在 <code>config.json</code> 中设置 <code>port</code>（API/WS，默认 <code>8443</code>）和 <code>adminPort</code>（Web 管理，默认 <code>8444</code>），或使用环境变量 <code>DESKPING_PORT</code> / <code>DESKPING_ADMIN_PORT</code>（重启生效）。</p>
+          <p class="muted">可在 <code>config.json</code> 中设置 <code>port</code>（API/WS，默认 <code>3303</code>）和 <code>adminPort</code>（Web 管理，默认 <code>3304</code>），或使用环境变量 <code>DESKPING_PORT</code> / <code>DESKPING_ADMIN_PORT</code>（重启生效）。</p>
         </section>
         <section class="panel">
           <h2>通知与数据保留策略</h2>
@@ -719,6 +719,19 @@ tbody tr:last-child td{border-block-end:0}
             <button id="settingsSave" type="submit" disabled>保存并立即清理</button>
           </form>
           <p id="setMsg" class="msg" role="status"></p>
+        </section>
+        <section class="panel">
+          <h2>客户端默认偏好下发</h2>
+          <p class="muted">统一配置 Windows 客户端的默认浮窗时长、本地历史保留天数、系统通知开关与提示音。保存后立即推送给在线客户端，离线客户端上线时自动同步。</p>
+          <form id="clientPolicyForm" class="row">
+            <label for="clientDurationSec">默认浮窗时长（3–60 秒）<input id="clientDurationSec" type="number" min="3" max="60" value="60" required></label>
+            <label for="clientHistoryDays">客户端记录保留（1–3650 天）<input id="clientHistoryDays" type="number" min="1" max="3650" value="365" required></label>
+            <label class="check" for="clientSystemNotify"><input id="clientSystemNotify" type="checkbox" checked>默认使用 Windows 系统通知</label>
+            <label class="check" for="clientSound"><input id="clientSound" type="checkbox">默认开启提示音</label>
+            <label class="check" for="clientPolicyForce"><input id="clientPolicyForce" type="checkbox">强制覆盖已自定义本地设置的客户端</label>
+            <button id="clientPolicySave" type="submit" disabled>保存并下发客户端</button>
+          </form>
+          <p id="clientPolicyMsg" class="msg" role="status"></p>
         </section>
       </section>
 
