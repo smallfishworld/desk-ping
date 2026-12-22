@@ -92,7 +92,7 @@ def package(args):
     basename = f"DeskPing-v{VERSION}-{component}-{args.platform}"
     with tempfile.TemporaryDirectory(prefix="deskping-package-") as temp:
         work = Path(temp)
-        dest = work / basename
+        dest = work / f"DeskPing-{component}-{args.platform}"
         dest.mkdir()
         copy_gateway(dest, platform, arch, work, args.node_cache)
         shutil.copy2(ROOT / "docs" / "portable-beta.md", dest / "README-portable-beta.md")
@@ -115,7 +115,7 @@ def package(args):
         else:
             archive = args.output / (basename + ".tar.gz")
             with tarfile.open(archive, "w:gz") as tar_out:
-                tar_out.add(dest, arcname=basename)
+                tar_out.add(dest, arcname=dest.name)
         (args.output / (archive.name + ".sha256")).write_text(f"{digest(archive)}  {archive.name}\n", encoding="ascii")
         print(archive)
 

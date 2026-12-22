@@ -70,6 +70,7 @@ def smoke(archive):
         else:
             assert not (root / "runtime").exists()
             identity = subprocess.check_output(["node", "-p", "process.arch+' '+process.version"], env=env, text=True).strip()
+            env["HOME"] = str(work)
             command = [root / "start.sh"]
         with (work / "gateway.log").open("wb") as log_file:
             # Start outside the archive to check launcher working-directory handling.
@@ -98,7 +99,9 @@ def smoke(archive):
                     headers={"Content-Type":"application/json","X-API-Key":key})
                 with opener.open(push, timeout=5) as res:
                     assert json.load(res)["rejected"] == []
-                with closing(sqlite3.connect(root / "data" / "desk-ping.db")) as conn:
+                data_root = root if windows else work / ".config" / "deskping"
+                assert windows or not (root / "data").exists()
+                with closing(sqlite3.connect(data_root / "data" / "desk-ping.db")) as conn:
                     assert conn.execute("SELECT title FROM messages").fetchall() == [("fixture smoke",)]
                 print(f"{manifest['sourceCommit']}: {identity}; launcher, health, notify and SQLite passed")
             finally:

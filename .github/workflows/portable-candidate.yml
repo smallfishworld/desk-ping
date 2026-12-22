@@ -65,6 +65,9 @@ jobs:
           cp deploy/systemd/deskping.service ~/.config/systemd/user/
           echo '{"host":"127.0.0.1","port":13303,"adminPort":13304,"adminKey":"fixture-admin-key"}' > "$root/config.json"
           trap 'journalctl --user -u deskping -n 20' ERR
+          data="$HOME/.config/deskping/data"
+          mkdir -p "$data"
+          echo preserved > "$data/migration-check"
           "$root/install-service.sh" --user
           systemctl --user is-enabled deskping
           test "$(systemctl --user show deskping -p WorkingDirectory --value)" = "$root"
@@ -73,7 +76,9 @@ jobs:
           "$root/uninstall-service.sh" --user
           "$root/uninstall-service.sh" --user
           test ! -e ~/.config/systemd/user/deskping.service
-          test -s "$root/data/desk-ping.db"
+          test -s "$data/desk-ping.db"
+          grep -qx preserved "$data/migration-check"
+          test ! -e "$root/data"
           test -s "$root/config.json"
       - uses: actions/upload-artifact@v4
         with:

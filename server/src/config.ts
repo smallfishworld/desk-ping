@@ -42,7 +42,10 @@ const DEFAULTS: GatewayConfig = {
 };
 
 export function loadConfig(configPath?: string): GatewayConfig {
-  const file = configPath ?? process.env.DESKPING_CONFIG ?? path.join(process.cwd(), 'config.json');
+  const userRoot = process.platform === 'linux' ? process.env.DESKPING_USER_ROOT : undefined;
+  const userConfig = userRoot && path.join(userRoot, 'config.json');
+  const file = configPath ?? process.env.DESKPING_CONFIG ??
+    (userConfig && fs.existsSync(userConfig) ? userConfig : path.join(process.cwd(), 'config.json'));
   let fromFile: Partial<GatewayConfig> = {};
   if (configPath || process.env.DESKPING_CONFIG || fs.existsSync(file)) {
     fromFile = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<GatewayConfig>;
@@ -50,6 +53,7 @@ export function loadConfig(configPath?: string): GatewayConfig {
       throw new Error('配置文件必须是 JSON 对象');
   }
   const cfg: GatewayConfig = { ...DEFAULTS, ...fromFile };
+  if (userRoot && fromFile.dataDir === undefined) cfg.dataDir = path.join(userRoot, 'data');
   if (process.env.DESKPING_PORT) cfg.port = Number(process.env.DESKPING_PORT);
   if (process.env.DESKPING_HOST) cfg.host = process.env.DESKPING_HOST;
   if (process.env.DESKPING_ADMIN_PORT) cfg.adminPort = Number(process.env.DESKPING_ADMIN_PORT);

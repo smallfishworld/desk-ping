@@ -11,7 +11,7 @@
 
 ## Linux 用户服务
 
-解压到固定可写目录，在包内执行 `./install-service.sh --user`，自动检测 Node.js 和工作目录，修复原版模板导致的 200/CHDIR。执行 `./uninstall-service.sh --user` 可移除服务并保留配置和数据。升级前备份原目录，详细步骤见包内 deploy.md。
+压缩包名保留版本号，解压目录不含版本。Linux 默认使用 `~/.config/deskping/data/`，旧库请停服后手动复制到该目录再首次启动。Windows 默认保留 Gateway/data 布局，更新前请备份。解压到固定可写目录，在包内执行 `./install-service.sh --user`，自动检测 Node.js 和工作目录，修复原版模板导致的 200/CHDIR。执行 `./uninstall-service.sh --user` 可移除服务并保留配置和数据。升级前备份原目录，详细步骤见包内 deploy.md。
 
 ## 核心特性
 

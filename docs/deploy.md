@@ -66,9 +66,17 @@ journalctl --user -u deskping -n 50
 
 脚本以自身目录作为 WorkingDirectory，记录当前 PATH 中 Node.js 的绝对路径，启用并重启服务，随后检查运行状态。省略 --user 也使用用户模式。默认管理页为 http://127.0.0.1:3304。需要注销后继续运行或开机启动时执行 `loginctl enable-linger "$USER"`，可能需要管理员批准。若无法连接用户总线，请通过 SSH 或本地终端直接登录该账号。
 
-**数据位置**：默认数据库为解压目录下的 `data/desk-ping.db`。建议备份整个 data 目录。可在 config.json 设置 `"dataDir": "/绝对路径/deskping-data"`，确保运行账号可写。服务环境中的 DESKPING_DATA_DIR 优先于配置文件，终端临时 export 不一定传递给用户服务。迁移已有数据前先停服务，复制完整数据目录再修改路径。
+**Windows 迁移到 Linux（首次启动前）**
 
-**旧包升级或 200/CHDIR 修复**：先执行 `systemctl --user stop deskping`，备份原目录。将新包解压到新目录，迁移原 config.json（如有）、data 和其他自定义存储，检查配置中的路径，再运行安装命令。脚本会备份并替换未修改的旧模板。自定义 unit 需手动备份移走并迁移自定义设置。移动目录或更新 nvm 的 Node.js 后重新安装。使用 `systemctl --user show deskping -p WorkingDirectory -p ExecStart` 核对路径。启动失败时先检查日志、目录权限和端口占用。
+1. 停止两端网关，备份 Windows 的 Gateway/data 和 Linux 已有数据。以网关账号执行 `mkdir -p ~/.config/deskping/data`。
+2. 把 Windows data 目录内的全部文件复制到 `~/.config/deskping/data/`，确认数据库路径为 `~/.config/deskping/data/desk-ping.db`。不要嵌套 data/data 或合并两份 SQLite 文件集。确保账号可读写。
+3. 如需保留配置，将 config.json 放在 `~/.config/deskping/config.json`，删除旧的 Windows dataDir 或改为 Linux 绝对路径。再安装，核对应用列表和历史消息。脚本不自动迁移或清空旧库。
+
+Linux 包的 start.sh 和用户服务共用上述目录。DESKPING_CONFIG 优先于用户配置，其次读取包内 config.json。数据位置按 DESKPING_DATA_DIR、配置文件 dataDir、用户目录下的默认 data 依次选择。相对 dataDir 按工作目录解析。Windows 便携包仍默认使用 Gateway/data。
+
+**更新包**：压缩文件带版本号，解压目录固定为 DeskPing-gateway-linux-x64、DeskPing-Windows-x64 或 DeskPing-Client-Windows-x64（另有 x86）。先停服、备份，将旧目录改名后解压新版到原位置。Linux 保留用户目录并重跑安装脚本。Windows 完整包需恢复 Gateway/data、配置及自定义服务文件，再启动。不要覆盖已配置的客户端 EXE。
+
+**旧包升级或 200/CHDIR 修复**：先执行 `systemctl --user stop deskping`，备份原目录。将新包解压到新目录，按上文手动迁移原配置和数据，检查配置中的路径，再运行安装命令。脚本会备份并替换未修改的旧模板。自定义 unit 需手动备份移走并迁移自定义设置。移动目录或更新 nvm 的 Node.js 后重新安装。使用 `systemctl --user show deskping -p WorkingDirectory -p ExecStart` 核对路径。启动失败时先检查日志、目录权限和端口占用。
 
 卸载时在包内执行 `./uninstall-service.sh --user`，停止并禁用当前账号的 deskping 服务，删除用户 unit，保留程序、配置、数据库和 linger 设置。每个账号共用一个 deskping 服务，切换目录后不要再从旧包卸载。
 

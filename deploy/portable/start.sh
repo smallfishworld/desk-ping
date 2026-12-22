@@ -9,4 +9,6 @@ if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number
   printf '%s\n' 'This archive needs x64 Node.js 22.13+ with node:sqlite available.' >&2
   exit 1
 fi
+umask 077
+export DESKPING_USER_ROOT="$HOME/.config/deskping"
 exec node dist/src/index.js

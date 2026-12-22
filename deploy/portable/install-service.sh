@@ -37,6 +37,7 @@ fi
 for path in "$root" "$node"; do
     [[ ! $path =~ [[:cntrl:]] && $path != *\\* && $path != *\"* ]] || die "Unsupported path: $path"
 done
+(umask 077; mkdir -p -- "$HOME/.config/deskping/data")
 mkdir -p -- "$dir"
 tmp=$(mktemp "$dir/.deskping.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
@@ -48,6 +49,8 @@ After=network.target
 
 [Service]
 Type=exec
+UMask=0077
+Environment="DESKPING_USER_ROOT=%h/.config/deskping"
 WorkingDirectory=${root//%/%%}
 ExecStart="${node//%/%%}" dist/src/index.js
 Restart=on-failure
