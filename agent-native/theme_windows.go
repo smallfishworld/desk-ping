@@ -140,9 +140,9 @@ func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool)
 	if darkTitlebar {
 		dark = 1
 	}
-	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
+	call(dwmapi, "DwmSetWindowAttribute", hwnd, 20, ptr(&dark), 4)
 	pref := uint32(2)
-	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(hwnd, 33, uintptr(unsafe.Pointer(&pref)), 4)
+	call(dwmapi, "DwmSetWindowAttribute", hwnd, 33, ptr(&pref), 4)
 }
 
 func makeFont(dpi int32, pt int, weight int) uintptr {
@@ -207,7 +207,9 @@ func fillGradient(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
 	if horizontal {
 		mode = 0 // GRADIENT_FILL_RECT_H
 	}
-	_, _, _ = msimg32.NewProc("GradientFill").Call(dc, uintptr(unsafe.Pointer(&v[0])), 2, uintptr(unsafe.Pointer(&gr)), 1, mode)
+	if call(msimg32, "GradientFill", dc, ptr(&v[0]), 2, ptr(&gr), 1, mode) == 0 {
+		fillFast(dc, r, c1)
+	}
 }
 
 func drawGradientRoundedBox(dc uintptr, r rect, radius int32, c1, c2, borderColor uintptr, horizontal bool) {
@@ -274,6 +276,7 @@ func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
 	if memDC != 0 && bmp != 0 {
 		oldBmp := call(gdi, "SelectObject", memDC, bmp)
 		oldFont := call(gdi, "GetCurrentObject", memDC, 6) // OBJ_FONT
+		call(gdi, "SetBkMode", memDC, 1)                   // TRANSPARENT
 		drawFn(memDC, w, h)
 		if oldFont != 0 {
 			call(gdi, "SelectObject", memDC, oldFont)
@@ -287,6 +290,7 @@ func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
 	if memDC != 0 {
 		call(gdi, "DeleteDC", memDC)
 	}
+	call(gdi, "SetBkMode", dc, 1)
 	drawFn(dc, w, h)
 }
 

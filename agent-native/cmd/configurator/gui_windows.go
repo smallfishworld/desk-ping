@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 	"unsafe"
 
@@ -26,27 +28,73 @@ var (
 	uxtheme = windows.NewLazySystemDLL("uxtheme.dll")
 )
 
+type cfgProcKey struct {
+	dll  *windows.LazyDLL
+	name string
+}
+
+var (
+	cfgProcCache   sync.Map
+	cfgEscapeSink  unsafe.Pointer
+	cfgNeverEscape atomic.Bool
+)
+
+func cfgCachedProc(dll *windows.LazyDLL, name string) *windows.LazyProc {
+	key := cfgProcKey{dll: dll, name: name}
+	if v, ok := cfgProcCache.Load(key); ok {
+		return v.(*windows.LazyProc)
+	}
+	pr := dll.NewProc(name)
+	actual, _ := cfgProcCache.LoadOrStore(key, pr)
+	return actual.(*windows.LazyProc)
+}
+
+func cfgPinPointer(ptr unsafe.Pointer) uintptr {
+	if cfgNeverEscape.Load() {
+		cfgEscapeSink = ptr
+	}
+	return uintptr(ptr)
+}
+
 func win(dll *windows.LazyDLL, name string, values ...any) uintptr {
-	args := make([]uintptr, len(values))
-	for i, v := range values {
+	pr := cfgCachedProc(dll, name)
+	if pr.Find() != nil {
+		return 0
+	}
+	var stackArgs [12]uintptr
+	args := stackArgs[:0]
+	if len(values) > len(stackArgs) {
+		args = make([]uintptr, 0, len(values))
+	}
+	for _, v := range values {
 		switch n := v.(type) {
 		case uintptr:
-			args[i] = n
+			args = append(args, n)
 		case int:
-			args[i] = uintptr(n)
+			args = append(args, uintptr(n))
+		case int32:
+			args = append(args, uintptr(n))
+		case uint32:
+			args = append(args, uintptr(n))
 		case unsafe.Pointer:
-			args[i] = uintptr(n)
+			args = append(args, cfgPinPointer(n))
 		default:
-			panic("unexpected Win32 parameter")
+			panic(fmt.Sprintf("unexpected Win32 parameter %T for %s", v, name))
 		}
 	}
-	r, _, _ := dll.NewProc(name).Call(args...)
+	r, _, _ := pr.Call(args...)
 	runtime.KeepAlive(values)
 	return r
 }
 func p[T any](v *T) unsafe.Pointer { return unsafe.Pointer(v) }
 func text(s string) unsafe.Pointer { return p(utf16Ptr(s)) }
-func utf16Ptr(s string) *uint16    { n, _ := windows.UTF16PtrFromString(s); return n }
+func utf16Ptr(s string) *uint16 {
+	n, err := windows.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", ""))
+	if err != nil {
+		n, _ = windows.UTF16PtrFromString("")
+	}
+	return n
+}
 func rgb(r, g, b uintptr) uintptr  { return r | g<<8 | b<<16 }
 
 type wndClass struct {
@@ -230,9 +278,9 @@ func showGUI() {
 	win(user, "SendMessageW", ui.root, 0x0080, 1, bigIcon)
 	win(user, "SendMessageW", ui.root, 0x0080, 0, smallIcon)
 	dark := uint32(1)
-	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(ui.root, 20, uintptr(unsafe.Pointer(&dark)), 4)
+	win(dwmapi, "DwmSetWindowAttribute", ui.root, 20, p(&dark), 4)
 	pref := uint32(2)
-	_, _, _ = dwmapi.NewProc("DwmSetWindowAttribute").Call(ui.root, 33, uintptr(unsafe.Pointer(&pref)), 4)
+	win(dwmapi, "DwmSetWindowAttribute", ui.root, 33, p(&pref), 4)
 
 	ui.makeControls()
 	win(user, "ShowWindow", ui.root, 1)
@@ -260,7 +308,7 @@ func (f *form) label(value string, x, y, w, h int) uintptr {
 	return f.controlFont("Static", value, x, y, w, h, 0, f.fontBold, 0)
 }
 func (f *form) edit(value string, x, y, w int) uintptr {
-	return f.controlFont("Edit", value, x, y, w, 26, 0x00810080, f.font, 0)
+	return f.controlFont("Edit", value, x, y, w, 20, 0x00010080, f.font, 0)
 }
 func (f *form) button(value string, x, y, w, h int, style, font, id uintptr) uintptr {
 	return f.controlFont("Button", value, x, y, w, h, 0x00010000|style, font, id)
@@ -270,33 +318,34 @@ func (f *form) makeControls() {
 	f.headerSub = f.controlFont("Static", "选择同批未签名通用模板，配置仅写入新的 DeskPing.exe（不修改原模板）", 22, 40, 620, 18, 0, f.fontSmall, 0)
 
 	f.label("通用模板", 32, 97, 96, 20)
-	f.input = f.edit("", 136, 93, 434)
+	f.input = f.edit("", 142, 97, 420)
 	f.button("浏览…", 580, 92, 88, 28, 0x0B, f.font, selectInput)
 
 	f.label("生成文件", 32, 132, 96, 20)
-	f.output = f.edit("", 136, 128, 434)
+	f.output = f.edit("", 142, 132, 420)
 	f.button("另存为…", 580, 127, 88, 28, 0x0B, f.font, selectOutput)
 
 	f.label("网关主机 / IP", 32, 194, 96, 20)
-	f.host = f.edit("", 136, 190, 228)
+	f.host = f.edit("", 142, 194, 214)
 	f.button("探测网关", 372, 189, 88, 28, 0x0B, f.font, probeLAN)
 	f.button("本机地址", 468, 189, 88, 28, 0x0B, f.font, readLocal)
 	f.label("端口", 564, 194, 36, 20)
-	f.port = f.edit("3303", 602, 190, 66)
+	f.port = f.edit("3303", 608, 194, 54)
 
 	f.controlFont("Static", "探测/候选", 32, 229, 96, 20, 0, f.font, 0)
 	f.localList = f.controlFont("ComboBox", "", 136, 225, 418, 155, 0x00210003, f.font, selectLocal)
+	win(uxtheme, "SetWindowTheme", f.localList, text("DarkMode_CFD"), text(""))
 	f.localApply = f.button("填入主机", 564, 225, 104, 28, 0x0B, f.font, applyLocal)
 	f.localHint = f.controlFont("Static", "可点击「探测网关」自动发现局域网网关 IP 与主机名，或点「本机地址」读取本机网卡。", 136, 258, 532, 32, 0, f.fontSmall, 0)
 	win(user, "EnableWindow", f.localList, 0)
 	win(user, "EnableWindow", f.localApply, 0)
 
 	f.label("信任码（可选）", 32, 300, 100, 20)
-	f.trustCode = f.edit("", 136, 296, 532)
-	f.trustHint = f.controlFont("Static", "粘贴网关 DP1 信任码后，支持同网段自动发现与服务端静默自动升级。", 136, 327, 532, 32, 0, f.fontSmall, 0)
+	f.trustCode = f.edit("", 142, 300, 518)
+	f.trustHint = f.controlFont("Static", "粘贴网关 DP1 信任码后，支持同网段自动发现与服务端静默自动升级。", 136, 329, 532, 30, 0, f.fontSmall, 0)
 
 	f.label("显示时长（秒）", 32, 368, 100, 20)
-	f.duration = f.edit("60", 136, 364, 84)
+	f.duration = f.edit("60", 142, 368, 72)
 	f.sound = f.button("通知提示音", 242, 364, 140, 26, 3, f.font, 0)
 	win(uxtheme, "SetWindowTheme", f.sound, text(""), text(""))
 
@@ -477,7 +526,9 @@ func fillGrad(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
 	if horizontal {
 		mode = 0
 	}
-	_, _, _ = msimg32.NewProc("GradientFill").Call(dc, uintptr(unsafe.Pointer(&v[0])), 2, uintptr(unsafe.Pointer(&gr)), 1, mode)
+	if win(msimg32, "GradientFill", dc, p(&v[0]), 2, p(&gr), 1, mode) == 0 {
+		fillColor(dc, r, c1)
+	}
 }
 
 func drawGradCard(dc uintptr, r rect, radius int32, c1, c2, border uintptr, horizontal bool) {
@@ -560,6 +611,7 @@ func paintConfigurator(hwnd uintptr) {
 	}
 	px := func(v int) int32 { return int32(ui.px(v)) }
 	render := func(target uintptr) {
+		win(gdi, "SetBkMode", target, 1)
 		fillGrad(target, rect{0, 0, w, h}, cfgBg, cfgBgBot, false)
 		fillGrad(target, rect{0, 0, w, px(68)}, cfgHeader, cfgHeaderBot, false)
 		mid := w / 2
@@ -567,6 +619,17 @@ func paintConfigurator(hwnd uintptr) {
 		fillGrad(target, rect{mid, px(67), w, px(68)}, cfgHeaderGlow, cfgDivider, true)
 		drawGradCard(target, rect{px(18), px(80), w - px(18), px(166)}, px(10), cfgCard, cfgCardBot, cfgBorder, false)
 		drawGradCard(target, rect{px(18), px(176), w - px(18), px(426)}, px(10), cfgCard, cfgCardBot, cfgBorder, false)
+		// Dark rounded input frames matching Charcoal Aurora mockup
+		for _, box := range []rect{
+			{px(136), px(92), px(570), px(120)},
+			{px(136), px(127), px(570), px(155)},
+			{px(136), px(189), px(364), px(217)},
+			{px(602), px(189), px(668), px(217)},
+			{px(136), px(295), px(668), px(323)},
+			{px(136), px(363), px(220), px(391)},
+		} {
+			drawCard(target, box, px(8), cfgInputBg, cfgBtnBdr)
+		}
 	}
 	memDC := win(gdi, "CreateCompatibleDC", dc)
 	var bmp uintptr
@@ -596,8 +659,12 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 		paintConfigurator(hwnd)
 		return 0
 	case 0x002B: // WM_DRAWITEM
+		if l == 0 {
+			return 0
+		}
 		return drawCfgButton((*drawItemStruct)(unsafe.Pointer(l)))
 	case 0x0133, 0x0134: // WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX
+		win(gdi, "SetBkMode", w, 2)
 		win(gdi, "SetTextColor", w, cfgText)
 		win(gdi, "SetBkColor", w, cfgInputBg)
 		return ui.inputBrush
@@ -681,26 +748,27 @@ func wndProc(hwnd, msg, w, l uintptr) uintptr {
 			return 0
 		}
 	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
-		win(gdi, "SetBkMode", w, 1)
+		win(gdi, "SetBkMode", w, 2)
 		switch l {
 		case ui.headerTitle:
 			win(gdi, "SetTextColor", w, cfgHeaderFg)
-			win(gdi, "SetBkMode", w, 2)
 			win(gdi, "SetBkColor", w, cfgHeader)
 			return ui.headerBrush
 		case ui.headerSub:
 			win(gdi, "SetTextColor", w, cfgHeaderMu)
-			win(gdi, "SetBkMode", w, 2)
 			win(gdi, "SetBkColor", w, cfgHeader)
 			return ui.headerBrush
 		case ui.footerHint:
 			win(gdi, "SetTextColor", w, cfgMuted)
+			win(gdi, "SetBkColor", w, cfgBgBot)
 			return ui.bgBrush
 		case ui.localHint, ui.trustHint:
 			win(gdi, "SetTextColor", w, cfgMuted)
+			win(gdi, "SetBkColor", w, cfgCard)
 			return ui.cardBrush
 		default:
 			win(gdi, "SetTextColor", w, cfgText)
+			win(gdi, "SetBkColor", w, cfgCard)
 			return ui.cardBrush
 		}
 	case 0x0002: // WM_DESTROY

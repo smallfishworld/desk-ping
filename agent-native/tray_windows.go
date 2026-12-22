@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -171,28 +173,73 @@ const (
 	timerPruneID = 2
 )
 
+type procCacheKey struct {
+	dll  *windows.LazyDLL
+	name string
+}
+
+var (
+	procCache   sync.Map
+	escapeSink  unsafe.Pointer
+	neverEscape atomic.Bool
+)
+
+func cachedProc(dll *windows.LazyDLL, name string) *windows.LazyProc {
+	key := procCacheKey{dll: dll, name: name}
+	if v, ok := procCache.Load(key); ok {
+		return v.(*windows.LazyProc)
+	}
+	p := dll.NewProc(name)
+	actual, _ := procCache.LoadOrStore(key, p)
+	return actual.(*windows.LazyProc)
+}
+
+// pinPointer forces p to escape to the non-moving Go heap so converting it to uintptr
+// cannot produce a dangling stack address if the goroutine stack grows during a Win32 call.
+func pinPointer(p unsafe.Pointer) uintptr {
+	if neverEscape.Load() {
+		escapeSink = p
+	}
+	return uintptr(p)
+}
+
 // Wrapper functions use only in-box Win32 DLLs.
 func call(dll *windows.LazyDLL, proc string, args ...any) uintptr {
-	words := make([]uintptr, len(args))
-	for i, arg := range args {
+	p := cachedProc(dll, proc)
+	if p.Find() != nil {
+		return 0
+	}
+	var stackWords [12]uintptr
+	words := stackWords[:0]
+	if len(args) > len(stackWords) {
+		words = make([]uintptr, 0, len(args))
+	}
+	for _, arg := range args {
 		switch v := arg.(type) {
 		case uintptr:
-			words[i] = v
+			words = append(words, v)
 		case int:
-			words[i] = uintptr(v)
+			words = append(words, uintptr(v))
+		case int32:
+			words = append(words, uintptr(v))
+		case uint32:
+			words = append(words, uintptr(v))
 		case unsafe.Pointer:
-			words[i] = uintptr(v)
+			words = append(words, pinPointer(v))
 		default:
-			panic("unsupported Win32 parameter")
+			panic(fmt.Sprintf("unsupported Win32 parameter %T for %s", arg, proc))
 		}
 	}
-	result, _, _ := dll.NewProc(proc).Call(words...)
+	result, _, _ := p.Call(words...)
 	runtime.KeepAlive(args)
 	return result
 }
 func ptr[T any](p *T) unsafe.Pointer { return unsafe.Pointer(p) }
 func utf16(s string) *uint16 {
-	p, _ := syscall.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", ""))
+	p, err := syscall.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", ""))
+	if err != nil {
+		p, _ = syscall.UTF16PtrFromString("")
+	}
 	return p
 }
 
@@ -217,15 +264,16 @@ func acquireSingleInstanceMutex(waitForUpgrade bool) uintptr {
 	if waitForUpgrade {
 		deadline = deadline.Add(15 * time.Second)
 	}
+	name := utf16("DeskPingAgentSingleInstance")
 	for {
-		mutex, _, have := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(utf16("DeskPingAgentSingleInstance"))))
-		if mutex == 0 {
+		handle, err := windows.CreateMutex(nil, true, name)
+		if handle == 0 {
 			return 0
 		}
-		if have != syscall.ERROR_ALREADY_EXISTS {
-			return mutex
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return uintptr(handle)
 		}
-		call(kernel, "CloseHandle", mutex)
+		_ = windows.CloseHandle(handle)
 		if !waitForUpgrade || !time.Now().Before(deadline) {
 			return 0
 		}
@@ -236,6 +284,7 @@ func acquireSingleInstanceMutex(waitForUpgrade bool) uintptr {
 func main() {
 	// Only launched by the interactive user. Network I/O never runs on this Win32 thread.
 	runtime.LockOSThread()
+	defer recoverAndLog("main")
 	flagNoAutostart := flag.Bool("no-autostart", false, "don't modify user startup; for testing")
 	flagUpgraded := flag.Bool("upgraded", false, "wait for previous instance to exit after upgrade")
 	flag.Parse()
@@ -289,21 +338,24 @@ func main() {
 		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel,
 		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled(), HistoryDays: cfg.historyRetentionDays()}, dpi: 96,
 	}
-	ui.startHistorySaver()
-	if prunedStartup {
-		ui.scheduleHistorySave()
-	}
-	defer ui.flushHistory()
 	active = ui
 	if err := ui.setup(); err != nil {
 		log.Print(err)
 		call(user32, "MessageBoxW", 0, ptr(utf16("DeskPing 无法初始化 Windows 托盘。")), ptr(utf16("DeskPing")), 0x10)
 		return
 	}
+	ui.startHistorySaver()
+	if prunedStartup {
+		ui.scheduleHistorySave()
+	}
+	defer ui.flushHistory()
 
 	ui.connect()
 	if configErr == nil && cfg.valid() {
 		ui.firstAutostart()
+	}
+	isPanelMsg := func(panel, target uintptr) bool {
+		return panel != 0 && (target == panel || call(user32, "IsChild", panel, target) != 0)
 	}
 	var m message
 	for {
@@ -311,8 +363,8 @@ func main() {
 		if result <= 0 {
 			break
 		}
-		if (ui.options.hwnd != 0 && call(user32, "IsDialogMessageW", ui.options.hwnd, ptr(&m)) != 0) ||
-			(ui.center.hwnd != 0 && call(user32, "IsDialogMessageW", ui.center.hwnd, ptr(&m)) != 0) {
+		if (isPanelMsg(ui.options.hwnd, m.HWND) && call(user32, "IsDialogMessageW", ui.options.hwnd, ptr(&m)) != 0) ||
+			(isPanelMsg(ui.center.hwnd, m.HWND) && call(user32, "IsDialogMessageW", ui.center.hwnd, ptr(&m)) != 0) {
 			continue
 		}
 		call(user32, "TranslateMessage", ptr(&m))
@@ -391,6 +443,7 @@ func (t *tray) startHistorySaver() {
 	t.saveSig = make(chan struct{}, 1)
 	t.saveDone = make(chan struct{})
 	go func() {
+		defer recoverAndLog("historySaver")
 		defer close(t.saveDone)
 		for range t.saveSig {
 			t.saveFileMu.Lock()
@@ -479,7 +532,13 @@ func (t *tray) setStatus(s string) {
 	call(shell, "Shell_NotifyIconW", 1, ptr(&t.icon))
 }
 
-func windowProc(hwnd, msg, w, l uintptr) uintptr {
+func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
+	defer func() {
+		if r := recover(); r != nil {
+			writeCrashLog("windowProc", r, debug.Stack())
+			ret = call(user32, "DefWindowProcW", hwnd, msg, w, l)
+		}
+	}()
 	t := active
 	if t == nil {
 		return call(user32, "DefWindowProcW", hwnd, msg, w, l)
@@ -770,7 +829,11 @@ func (t *tray) closeCard(c *card) {
 			break
 		}
 	}
-	call(user32, "DestroyWindow", c.wnd)
+	wnd := c.wnd
+	c.wnd = 0
+	if wnd != 0 {
+		call(user32, "DestroyWindow", wnd)
+	}
 	if len(t.cards) == 0 {
 		t.stopCardTimerIfIdle()
 	} else {
@@ -783,6 +846,9 @@ func (t *tray) tick() {
 	within := call(user32, "GetCursorPos", ptr(&cursor)) != 0
 	now := time.Now()
 	for i := len(t.cards) - 1; i >= 0; i-- {
+		if i >= len(t.cards) {
+			continue
+		}
 		c := t.cards[i]
 		if c.n.sticky() {
 			continue
@@ -793,7 +859,7 @@ func (t *tray) tick() {
 			c.elapsed += now.Sub(c.sample)
 		}
 		c.sample = now
-		if c.elapsed >= c.duration {
+		if c.duration <= 0 || c.elapsed >= c.duration {
 			t.closeCard(c)
 		} else {
 			call(user32, "InvalidateRect", c.wnd, 0, 0)
@@ -844,6 +910,7 @@ func fill(dc uintptr, area rect, color uintptr) {
 	fillFast(dc, area, color)
 }
 func draw(dc uintptr, content string, area rect, color, style uintptr) {
+	call(gdi, "SetBkMode", dc, 1) // TRANSPARENT
 	call(gdi, "SetTextColor", dc, color)
 	call(user32, "DrawTextW", dc, ptr(utf16(content)), ^uintptr(0), ptr(&area), style)
 }
@@ -900,7 +967,7 @@ func (t *tray) paint(c *card) {
 		}
 		// Bottom countdown bar
 		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
-		if !c.n.sticky() {
+		if !c.n.sticky() && c.duration > 0 {
 			remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
 			barW := int32(float64(w-2) * remaining)
 			if barW > 0 {

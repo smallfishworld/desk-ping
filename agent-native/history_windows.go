@@ -25,6 +25,9 @@ func protectHistory(data []byte, decrypt bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if dst.Data == nil {
+		return nil, nil
+	}
 	defer windows.LocalFree(windows.Handle(uintptr(unsafe.Pointer(dst.Data))))
 	return append([]byte(nil), unsafe.Slice(dst.Data, dst.Size)...), nil
 }

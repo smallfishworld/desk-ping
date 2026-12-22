@@ -1,6 +1,4 @@
-# DeskPing v1.0.1-preview.2 预览版发行说明
-
-Linux 修复配置路径 `~/` 未展开的问题，启动日志新增 `database=`。升级前请核对并备份用户数据目录及旧包内的 `./~/.config/deskping/data` 和 `./data`，不会自动迁移数据。已有配置写了 `./data` 时请根据实际数据位置调整。
+# DeskPing v1.0.1 正式版发行说明
 
 请选择与操作系统匹配的文件，完整解压到可写目录。只在可信局域网使用，HTTP 和 WS 不加密。
 
@@ -11,9 +9,15 @@ Linux 修复配置路径 `~/` 未展开的问题，启动日志新增 `database=
 | gateway-linux-x64 | Linux 网关（兼容 `systemctl --user`），需 Node.js 22.13 或更新版本，支持 `node:sqlite` |
 | SHA256SUMS.txt | 以上五个文件的 SHA-256 校验值 |
 
+## v1.0.1 更新与修复
+
+- **修复 Windows 客户端偶发闪退（内存安全根因）**：重构 Win32 `call()` / `win()` 指针传递与过程缓存，强制所有传入 Win32 API 的 Go 结构体指针逃逸至不可移动堆并保活，消除扩栈导致的悬空指针访问异常；同时补齐可选 DLL 导出校验、重入保护与 `%LOCALAPPDATA%\DeskPing\crash.log` 崩溃日志记录。
+- **1:1 对齐「暗夜极光」视觉稿渲染**：修复 GDI 离屏画布默认白底导致的文字块问题，重建设置窗口三卡片结构与深曜石圆角输入框，为配置工具下拉框启用原生暗色主题（`DarkMode_CFD`），优化通知中心列表与详情顶栏层次。
+- **Linux 用户服务与路径修复**：修复 Linux 配置路径 `~/` 未展开的问题，启动日志新增 `database=`，新增 `./install-service.sh --user` / `./uninstall-service.sh --user` 一键部署脚本与独立数据目录 `~/.config/deskping/data/`。
+
 ## Linux 用户服务
 
-压缩包名保留版本号，解压目录不含版本。Linux 默认使用 `~/.config/deskping/data/`，旧库请停服后手动复制到该目录再首次启动。Windows 默认保留 Gateway/data 布局，更新前请备份。解压到固定可写目录，在包内执行 `./install-service.sh --user`，自动检测 Node.js 和工作目录，修复原版模板导致的 200/CHDIR。执行 `./uninstall-service.sh --user` 可移除服务并保留配置和数据。升级前备份原目录，详细步骤见包内 deploy.md。
+压缩包名保留版本号，解压目录不含版本。Linux 默认使用 `~/.config/deskping/data/`，升级前请核对并备份用户数据目录及旧包内的 `./~/.config/deskping/data` 和 `./data`（不会自动迁移数据；已有配置写了 `./data` 时请根据实际数据位置调整）。Windows 默认保留 `Gateway/data` 布局，更新前请备份。解压到固定可写目录后在包内执行 `./install-service.sh --user` 即可自动检测 Node.js 与工作目录并注册用户服务，详细步骤见包内 `deploy.md`。
 
 ## 核心特性
 
@@ -26,7 +30,7 @@ Linux 修复配置路径 `~/` 未展开的问题，启动日志新增 `database=
 
 ## 快速上手
 
-1. Windows 完整包双击 `Gateway/start.cmd`；Linux 解压后执行 `./start.sh`（推荐使用 `systemctl --user` 并启用 `loginctl enable-linger $USER` 常驻）。
+1. Windows 完整包双击 `Gateway/start.cmd`；Linux 解压后执行 `./install-service.sh --user` 或 `./start.sh`（推荐使用 `systemctl --user` 并启用 `loginctl enable-linger $USER` 常驻）。
 2. 在网关本机访问 `http://127.0.0.1:3304/admin`，使用数据目录中 `管理员初始密码.txt` 登录并修改密码。
 3. 打开 `Client/DeskPingConfigurator.exe`，点击「探测网关」自动发现局域网网关 IP 与主机名（或手工输入与粘贴 `DP1` 信任码），点击「测试连接」并生成 `DeskPing.exe`。
 4. 仅向同事分发生成的 `DeskPing.exe`；后续版本升级直接将新版本的 `DeskPingNative.exe` 上传至 Web 后台即可静默推送升级。

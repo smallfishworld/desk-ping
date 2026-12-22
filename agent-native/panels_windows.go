@@ -52,7 +52,10 @@ func (t *tray) connect() {
 		policy:  func(p clientPolicy) { t.post(ctx, uiEvent{generation: generation, policy: &p}) },
 		restart: func() { t.post(ctx, uiEvent{generation: generation, restart: true}) },
 	}
-	go c.run(ctx)
+	go func() {
+		defer recoverAndLog("client.run")
+		c.run(ctx)
+	}()
 }
 
 func put(h uintptr, s string) {
@@ -140,11 +143,9 @@ func (t *tray) updateInfo() {
 	if t.options.hwnd == 0 {
 		return
 	}
-	source := t.source
 	machine, _ := os.Hostname()
 	r, err := loadTrustedRoutes(t.cfg.TrustCode, "", windowsUsername(), machine)
 	if err != nil || (r != nil && r.latest.Sequence > 0) {
-		source = "受信迁移（地址由管理员管理）"
 		if err == nil {
 			put(t.options.host, r.latest.Host)
 			put(t.options.port, strconv.Itoa(r.latest.Port))
@@ -153,49 +154,37 @@ func (t *tray) updateInfo() {
 			call(user32, "EnableWindow", h, 0)
 		}
 	}
-	last := "尚未连接"
-	if !t.connectedAt.IsZero() {
-		last = t.connectedAt.Format("01-02 15:04:05")
-	}
-	ver := "v" + normalizeUpgradeVersion(agentVersion)
-	put(t.options.info, t.status+"  ("+ver+")\r\n"+windowsUsername()+"  ·  "+source+"  ·  最近连接 "+last)
 	call(user32, "InvalidateRect", t.options.hwnd, 0, 0)
 }
 
 func (t *tray) showSettings() {
 	s := &t.options
 	if s.hwnd == 0 {
-		s.hwnd = t.panel("DeskPing · 网关与通知设置", 580, 444)
+		s.hwnd = t.panel("DeskPing · 网关与通知设置", 600, 506)
 		if s.hwnd == 0 {
 			return
 		}
 		h := s.hwnd
-		s.headerTitle = t.controlFont(h, "Static", "网关与通知设置", 0, t.fontTitle, 0, 22, 14, 300, 24)
-		s.headerSub = t.controlFont(h, "Static", "配置局域网网关、Windows 系统通知、提示音与历史清理周期", 0, t.fontSmall, 0, 22, 40, 480, 18)
+		// Borderless Edit controls nestled inside GDI-painted dark rounded input frames
+		s.host = t.control(h, "Edit", t.cfg.Host, 0x00010080, 0, 42, 206, 344, 20)
+		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x00012080, 0, 412, 206, 146, 20)
 
-		s.info = t.control(h, "Static", "", 0x80, 0, 42, 86, 506, 40)
-		t.controlFont(h, "Static", "网关主机名或 IP", 0, t.fontBold, 0, 30, 154, 300, 20)
-		t.controlFont(h, "Static", "API / WS 端口", 0, t.fontBold, 0, 434, 154, 114, 20)
-		s.host = t.control(h, "Edit", t.cfg.Host, 0x810080, 0, 30, 177, 390, 28)
-		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x812080, 0, 434, 177, 114, 28)
+		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x00012080, 0, 42, 310, 240, 20)
+		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x00012080, 0, 316, 310, 242, 20)
 
-		t.controlFont(h, "Static", "浮窗时长（3–60 秒）", 0, t.fontBold, 0, 30, 218, 150, 20)
-		t.controlFont(h, "Static", "记录保留（1–3650 天）", 0, t.fontBold, 0, 204, 218, 170, 20)
-		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x812080, 0, 30, 241, 130, 28)
-		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x812080, 0, 204, 241, 130, 28)
-		s.sound = t.control(h, "Button", "通知提示音", 0x10003, 0, 384, 241, 150, 28)
-		applyDarkCheckboxTheme(s.sound)
-		if t.cfg.Sound {
-			send(s.sound, 0xf1, 1, 0)
-		}
-		s.sysNotify = t.control(h, "Button", "使用 Windows 系统通知（操作中心）", 0x10003, 0, 30, 286, 380, 28)
+		s.sysNotify = t.control(h, "Button", "使用 Windows 系统通知（操作中心）", 0x10003, 0, 34, 354, 460, 24)
 		applyDarkCheckboxTheme(s.sysNotify)
 		if t.cfg.systemNotifyEnabled() {
 			send(s.sysNotify, 0xf1, 1, 0)
 		}
-		s.result = t.control(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, 0, 20, 344, 540, 40)
-		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 20, 394, 128, 34)
-		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 432, 394, 128, 34)
+		s.sound = t.control(h, "Button", "通知提示音（收到新通知时播放提示音）", 0x10003, 0, 34, 384, 460, 24)
+		applyDarkCheckboxTheme(s.sound)
+		if t.cfg.Sound {
+			send(s.sound, 0xf1, 1, 0)
+		}
+		s.result = t.controlFont(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, t.fontSmall, 0, 22, 430, 556, 20)
+		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 20, 458, 120, 34)
+		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 456, 458, 124, 34)
 	}
 	t.updateInfo()
 	raisePanel(s.hwnd)
@@ -246,6 +235,7 @@ func (t *tray) checkOptions(save bool) {
 		call(user32, "EnableWindow", h, 0)
 	}
 	go func() {
+		defer recoverAndLog("provision.Probe")
 		out.err = provision.Probe(t.ctx, p)
 		t.post(t.ctx, uiEvent{probe: out})
 	}()
@@ -355,13 +345,79 @@ func (t *tray) paintPanel(hwnd uintptr) {
 		fillGradient(dc, rect{0, 0, w, p(68)}, clrHeader, clrHeaderBot, false)
 		drawFeatheredDivider(dc, 0, p(67), w, clrDivider, clrHeaderGlow)
 		if hwnd == t.options.hwnd {
-			drawGradientRoundedBox(dc, rect{p(18), p(78), w - p(18), p(134)}, p(10), clrCard, clrCardBot, clrBorder, false)
-			drawGradientRoundedBox(dc, rect{p(18), p(144), w - p(18), p(332)}, p(10), clrCard, clrCardBot, clrBorder, false)
-			dotColor := clrWarnBar
-			if strings.HasPrefix(t.status, "已连接 ") {
-				dotColor = clrSuccessBar
+			// Header title + version pill + subtitle + online pill (1:1 Charcoal Aurora mockup)
+			title := "网关与通知设置"
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
+			draw(dc, title, rect{p(20), p(12), p(240), p(38)}, clrText, 0x0820)
+			titleW := measureTextWidth(dc, t.fontOrStock(t.fontTitle), title)
+
+			ver := "v" + normalizeUpgradeVersion(agentVersion)
+			verW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), ver) + p(16)
+			verL := p(20) + titleW + p(10)
+			verR := rect{verL, p(15), verL + verW, p(35)}
+			drawRoundedBox(dc, verR, p(10), clrNeutralBg, clrNeutralBg)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, ver, verR, clrNeutralFg, 0x0825)
+
+			draw(dc, "配置局域网网关、系统通知方式、提示音与历史清理周期", rect{p(20), p(41), w - p(110), p(60)}, clrMuted, 0x0820)
+
+			online := strings.HasPrefix(t.status, "已连接 ")
+			stText, stBg, stFg, stDot := "连接中", clrWarnBg, clrWarning, clrWarnBar
+			if online {
+				stText, stBg, stFg, stDot = "已连接", clrSuccessBg, clrSuccess, clrSuccessBar
 			}
-			drawCircle(dc, p(31), p(106), p(5), dotColor)
+			stW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), stText) + p(26)
+			stR := rect{w - p(20) - stW, p(22), w - p(20), p(46)}
+			drawRoundedBox(dc, stR, p(12), stBg, stBg)
+			drawCircle(dc, stR.Left+p(11), (stR.Top+stR.Bottom)/2, p(3), stDot)
+			draw(dc, stText, rect{stR.Left + p(18), stR.Top, stR.Right - p(6), stR.Bottom}, stFg, 0x0824)
+
+			// Card 1: Connection Status Card
+			drawGradientRoundedBox(dc, rect{p(18), p(82), w - p(18), p(140)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+			draw(dc, t.status, rect{p(34), p(92), w - p(140), p(112)}, clrText, 0x8820)
+			last := "尚未连接"
+			if !t.connectedAt.IsZero() {
+				last = t.connectedAt.Format("15:04:05")
+			}
+			srcLabel := t.source
+			if t.migrated() {
+				srcLabel = "受信迁移"
+			} else if t.cfg.TrustCode != "" {
+				srcLabel = "受信绑定"
+			}
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, windowsUsername()+"  ·  "+srcLabel+"  ·  最近连接 "+last, rect{p(34), p(114), w - p(140), p(132)}, clrMuted, 0x8820)
+
+			badgeTxt, badgeBg, badgeFg := "普通直连", clrNeutralBg, clrNeutralFg
+			if t.cfg.TrustCode != "" {
+				badgeTxt, badgeBg, badgeFg = "自动升级就绪", clrPillBg, clrPillFg
+			}
+			bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeTxt) + p(16)
+			bR := rect{w - p(34) - bw, p(100), w - p(34), p(122)}
+			drawRoundedBox(dc, bR, p(8), badgeBg, badgeBg)
+			draw(dc, badgeTxt, bR, badgeFg, 0x0825)
+
+			// Card 2: Gateway Connection
+			drawGradientRoundedBox(dc, rect{p(18), p(152), w - p(18), p(244)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+			draw(dc, "网关连接", rect{p(34), p(162), p(200), p(180)}, clrText, 0x0820)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, "网关主机名或 IP", rect{p(34), p(182), p(300), p(198)}, clrMuted, 0x0820)
+			draw(dc, "API / WS 端口", rect{p(404), p(182), w - p(34), p(198)}, clrMuted, 0x0820)
+			drawRoundedBox(dc, rect{p(34), p(200), p(394), p(232)}, p(8), clrInputBg, clrInputBdr)
+			drawRoundedBox(dc, rect{p(404), p(200), w - p(34), p(232)}, p(8), clrInputBg, clrInputBdr)
+
+			// Card 3: Preferences
+			drawGradientRoundedBox(dc, rect{p(18), p(256), w - p(18), p(418)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+			draw(dc, "通知与记录偏好", rect{p(34), p(266), p(240), p(284)}, clrText, 0x0820)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, "自绘浮窗时长（3–60 秒）", rect{p(34), p(286), p(286), p(302)}, clrMuted, 0x0820)
+			draw(dc, "历史记录保留（1–3650 天）", rect{p(308), p(286), w - p(34), p(302)}, clrMuted, 0x0820)
+			drawRoundedBox(dc, rect{p(34), p(304), p(290), p(336)}, p(8), clrInputBg, clrInputBdr)
+			drawRoundedBox(dc, rect{p(308), p(304), w - p(34), p(336)}, p(8), clrInputBg, clrInputBdr)
+			fillFast(dc, rect{p(34), p(346), w - p(34), p(347)}, clrDivider)
 		}
 	})
 }
@@ -421,6 +477,9 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 		t.paintPanel(hwnd)
 		return 0
 	case 0x002B: // WM_DRAWITEM
+		if l == 0 {
+			return 0
+		}
 		if hwnd == t.center.hwnd {
 			return t.drawCenterItem((*drawItemStruct)(unsafe.Pointer(l)))
 		}
@@ -429,6 +488,7 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 		}
 	case 0x0133: // WM_CTLCOLOREDIT
 		if hwnd == t.center.hwnd || hwnd == t.options.hwnd {
+			call(gdi, "SetBkMode", w, 2) // OPAQUE
 			call(gdi, "SetTextColor", w, clrText)
 			call(gdi, "SetBkColor", w, clrInputBg)
 			if t.inputBrush != 0 {
@@ -438,6 +498,7 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 		}
 	case 0x0134: // WM_CTLCOLORLISTBOX
 		if hwnd == t.center.hwnd {
+			call(gdi, "SetBkMode", w, 2)
 			call(gdi, "SetTextColor", w, clrText)
 			call(gdi, "SetBkColor", w, clrCard)
 			if t.cardBrush != 0 {
@@ -446,7 +507,7 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 			return call(gdi, "GetStockObject", 4)
 		}
 	case 0x0138, 0x0135: // WM_CTLCOLORSTATIC, WM_CTLCOLORBTN
-		call(gdi, "SetBkMode", w, 1)
+		call(gdi, "SetBkMode", w, 2) // OPAQUE so read-only Edit and checkboxes never ghost or flash white
 		if hwnd == t.center.hwnd {
 			call(gdi, "SetTextColor", w, clrTextSub)
 			call(gdi, "SetBkColor", w, clrCard)
@@ -456,36 +517,20 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 			return call(gdi, "GetStockObject", 4)
 		}
 		if hwnd == t.options.hwnd {
-			if l == t.options.headerTitle {
-				call(gdi, "SetTextColor", w, clrHeaderFg)
-				if t.headerBrush != 0 {
-					call(gdi, "SetBkMode", w, 2) // OPAQUE
-					call(gdi, "SetBkColor", w, clrHeader)
-					return t.headerBrush
-				}
-				return call(gdi, "GetStockObject", 5)
-			}
-			if l == t.options.headerSub {
-				call(gdi, "SetTextColor", w, clrHeaderMu)
-				if t.headerBrush != 0 {
-					call(gdi, "SetBkMode", w, 2) // OPAQUE
-					call(gdi, "SetBkColor", w, clrHeader)
-					return t.headerBrush
-				}
-				return call(gdi, "GetStockObject", 5)
-			}
 			if l == t.options.result {
 				call(gdi, "SetTextColor", w, clrMuted)
+				call(gdi, "SetBkColor", w, clrBgBot)
 				if t.bgBrush != 0 {
 					return t.bgBrush
 				}
-				return call(gdi, "GetStockObject", 0)
+				return call(gdi, "GetStockObject", 4)
 			}
 			call(gdi, "SetTextColor", w, clrText)
+			call(gdi, "SetBkColor", w, clrCardBot)
 			if t.cardBrush != 0 {
 				return t.cardBrush
 			}
-			return call(gdi, "GetStockObject", 0)
+			return call(gdi, "GetStockObject", 4)
 		}
 	case wmTimer:
 		if hwnd == t.center.hwnd && w == 99 {

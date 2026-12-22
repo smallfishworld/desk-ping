@@ -438,14 +438,16 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	draw(dc, sub, rect{p(20), p(41), p(650), p(60)}, subClr, 0x0820)
 
-	// Left master gradient card + recessed filter track + dark search input + divider
+	// Left master card + elevated top filter area + recessed filter track + dark search input + divider
 	drawGradientRoundedBox(dc, rect{p(16), p(82), p(372), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
+	fillGradient(dc, rect{p(17), p(83), p(371), p(165)}, clrCardAlt, clrCardAltBot, false)
 	drawRoundedBox(dc, rect{p(26), p(92), p(362), p(122)}, p(8), clrTrackBg, clrTrackBg)
 	drawRoundedBox(dc, rect{p(26), p(129), p(362), p(158)}, p(8), clrInputBg, clrInputBdr)
 	fillFast(dc, rect{p(17), p(165), p(371), p(166)}, clrDivider)
 
-	// Right detail gradient card + footer divider
+	// Right detail card + elevated header strip + footer divider
 	drawGradientRoundedBox(dc, rect{p(386), p(82), w - p(16), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
+	fillGradient(dc, rect{p(387), p(83), w - p(17), p(177)}, clrCardAlt, clrCardAltBot, false)
 	fillFast(dc, rect{p(387), p(510), w - p(17), p(511)}, clrDivider)
 
 	// Detail structured header & optional URL pill
@@ -603,6 +605,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 	if memDC != 0 && bmp != 0 {
 		oldBmp := call(gdi, "SelectObject", memDC, bmp)
 		oldFont := call(gdi, "GetCurrentObject", memDC, 6)
+		call(gdi, "SetBkMode", memDC, 1)
 		drawRow(memDC, w, h)
 		if oldFont != 0 {
 			call(gdi, "SelectObject", memDC, oldFont)
@@ -633,7 +636,6 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 	if dis.CtlID == centerCopyID && !t.center.copiedUntil.IsZero() && time.Now().After(t.center.copiedUntil) {
 		t.center.copiedUntil = time.Time{}
 		label = "复制内容"
-		put(dis.HwndItem, label)
 	}
 
 	var parentBg, fillTop, fillBot, borderClr, textClr uintptr
