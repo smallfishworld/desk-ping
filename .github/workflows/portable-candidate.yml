@@ -72,7 +72,13 @@ jobs:
           systemctl --user is-enabled deskping
           test "$(systemctl --user show deskping -p WorkingDirectory --value)" = "$root"
           curl -fsS http://127.0.0.1:13303/healthz
+          test -s "$data/desk-ping.db"
+          echo '{"host":"127.0.0.1","port":13313,"adminPort":13314,"dataDir":"~/.config/deskping/data","adminKey":"fixture-admin-key"}' > "$HOME/.config/deskping/config.json"
           "$root/install-service.sh"
+          curl -fsS http://127.0.0.1:13313/healthz
+          pid=$(systemctl --user show deskping -p MainPID --value)
+          ls -l "/proc/$pid/fd" | grep -F " -> $data/desk-ping.db"
+          test ! -e "$root/~"
           "$root/uninstall-service.sh" --user
           "$root/uninstall-service.sh" --user
           test ! -e ~/.config/systemd/user/deskping.service

@@ -72,7 +72,7 @@ journalctl --user -u deskping -n 50
 2. 把 Windows data 目录内的全部文件复制到 `~/.config/deskping/data/`，确认数据库路径为 `~/.config/deskping/data/desk-ping.db`。不要嵌套 data/data 或合并两份 SQLite 文件集。确保账号可读写。
 3. 如需保留配置，将 config.json 放在 `~/.config/deskping/config.json`，删除旧的 Windows dataDir 或改为 Linux 绝对路径。再安装，核对应用列表和历史消息。脚本不自动迁移或清空旧库。
 
-Linux 包的 start.sh 和用户服务共用上述目录。DESKPING_CONFIG 优先于用户配置，其次读取包内 config.json。数据位置按 DESKPING_DATA_DIR、配置文件 dataDir、用户目录下的默认 data 依次选择。相对 dataDir 按工作目录解析。Windows 便携包仍默认使用 Gateway/data。
+Linux 包的 start.sh 和用户服务共用上述目录。DESKPING_CONFIG 优先于用户配置，其次读取包内 config.json。数据位置按 DESKPING_DATA_DIR、配置文件 dataDir、用户目录下的默认 data 依次选择。Linux 支持 `~/` 开头的路径，例如 `"dataDir": "~/.config/deskping/data"`。省略 dataDir 即使用发布包默认值。`./data` 仍按工作目录解析。用 `journalctl --user -u deskping -g "database=" -n 1` 查看启动路径。旧预览版可能在包内创建字面量 `~` 子目录，升级前请停服备份并核对两处数据库，勿直接覆盖。Windows 便携包仍默认使用 Gateway/data。
 
 **更新包**：压缩文件带版本号，解压目录固定为 DeskPing-gateway-linux-x64、DeskPing-Windows-x64 或 DeskPing-Client-Windows-x64（另有 x86）。先停服、备份，将旧目录改名后解压新版到原位置。Linux 保留用户目录并重跑安装脚本。Windows 完整包需恢复 Gateway/data、配置及自定义服务文件，再启动。不要覆盖已配置的客户端 EXE。
 

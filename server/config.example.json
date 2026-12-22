@@ -1,5 +1,4 @@
 {
   "port": 3303,
-  "adminPort": 3304,
-  "dataDir": "./data"
+  "adminPort": 3304
 }
