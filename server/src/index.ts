@@ -1,8 +1,10 @@
+import * as path from 'node:path';
 import { managementHosts, loadConfig } from './config';
 import { Gateway } from './gateway';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
+  console.info('[desk-ping] database=' + JSON.stringify(path.resolve(cfg.dataDir, 'desk-ping.db')));
   const gateway = new Gateway(cfg);
   const port = await gateway.start();
   const adminPort = gateway.adminPort;

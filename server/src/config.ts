@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isIP } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 
 export interface AppConfig {
   id: string;
@@ -41,11 +41,17 @@ const DEFAULTS: GatewayConfig = {
   suppressSuccess: true,
 };
 
+function expandHome(value: string): string {
+  if (process.platform !== 'linux' || !value.startsWith('~/')) return value;
+  return path.join(homedir(), value.slice(2));
+}
+
 export function loadConfig(configPath?: string): GatewayConfig {
-  const userRoot = process.platform === 'linux' ? process.env.DESKPING_USER_ROOT : undefined;
+  const userRoot = process.platform === 'linux' && process.env.DESKPING_USER_ROOT
+    ? expandHome(process.env.DESKPING_USER_ROOT) : undefined;
   const userConfig = userRoot && path.join(userRoot, 'config.json');
-  const file = configPath ?? process.env.DESKPING_CONFIG ??
-    (userConfig && fs.existsSync(userConfig) ? userConfig : path.join(process.cwd(), 'config.json'));
+  const file = expandHome(configPath ?? process.env.DESKPING_CONFIG ??
+    (userConfig && fs.existsSync(userConfig) ? userConfig : path.join(process.cwd(), 'config.json')));
   let fromFile: Partial<GatewayConfig> = {};
   if (configPath || process.env.DESKPING_CONFIG || fs.existsSync(file)) {
     fromFile = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<GatewayConfig>;
@@ -60,6 +66,7 @@ export function loadConfig(configPath?: string): GatewayConfig {
   if (process.env.DESKPING_ADMIN_HOST) cfg.adminHost = process.env.DESKPING_ADMIN_HOST;
   if (process.env.DESKPING_DATA_DIR) cfg.dataDir = process.env.DESKPING_DATA_DIR;
   if (typeof cfg.dataDir !== 'string' || !cfg.dataDir.trim()) throw new Error('dataDir 必须是非空路径');
+  cfg.dataDir = expandHome(cfg.dataDir);
   if (typeof cfg.host !== 'string' || !cfg.host.trim() || typeof cfg.adminKey !== 'string')
     throw new Error('请检查 host、adminKey');
   const minPort = process.env.DESKPING_TEST_EPHEMERAL === '1' ? 0 : 1;
