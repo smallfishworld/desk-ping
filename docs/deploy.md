@@ -56,28 +56,31 @@ HTTP/WS 不加密。即使有密码和发送密钥，网络上的其他人仍可
 
 ### Linux 常驻（systemd）
 
-系统级服务（需 root）：把 `deploy/systemd/deskping.service` 中的路径改成实际部署路径后：
+Linux x64 发布包需要 Bash、systemd 用户会话和支持 node:sqlite 的 x64 Node.js 22.13+。把包解压到固定、可写的目录，停止手动运行的 start.sh。使用实际运行网关的普通账号，在解压目录执行，无需 sudo。
 
 ```bash
-sudo cp deploy/systemd/deskping.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now deskping
-systemctl status deskping
-journalctl -u deskping -f
-```
-
-用户级服务（`--user` 模式，无需 root，适合只有普通账号的服务器）：
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp deploy/systemd/deskping.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now deskping
+./install-service.sh --user
 systemctl --user status deskping
-journalctl --user -u deskping -f
+journalctl --user -u deskping -n 50
 ```
 
-注意：`--user` 服务默认随用户登录启动、退出登录后停止。让它开机自启且不依赖登录，执行一次 `loginctl enable-linger $USER`（可能需要管理员批准）。
+脚本以自身目录作为 WorkingDirectory，记录当前 PATH 中 Node.js 的绝对路径，启用并重启服务，随后检查运行状态。省略 --user 也使用用户模式。默认管理页为 http://127.0.0.1:3304。需要注销后继续运行或开机启动时执行 `loginctl enable-linger "$USER"`，可能需要管理员批准。若无法连接用户总线，请通过 SSH 或本地终端直接登录该账号。
+
+**Windows 迁移到 Linux（首次启动前）**
+
+1. 停止两端网关，备份 Windows 的 Gateway/data 和 Linux 已有数据。以网关账号执行 `mkdir -p ~/.config/deskping/data`。
+2. 把 Windows data 目录内的全部文件复制到 `~/.config/deskping/data/`，确认数据库路径为 `~/.config/deskping/data/desk-ping.db`。不要嵌套 data/data 或合并两份 SQLite 文件集。确保账号可读写。
+3. 如需保留配置，将 config.json 放在 `~/.config/deskping/config.json`，删除旧的 Windows dataDir 或改为 Linux 绝对路径。再安装，核对应用列表和历史消息。脚本不自动迁移或清空旧库。
+
+Linux 包的 start.sh 和用户服务共用上述目录。DESKPING_CONFIG 优先于用户配置，其次读取包内 config.json。数据位置按 DESKPING_DATA_DIR、配置文件 dataDir、用户目录下的默认 data 依次选择。相对 dataDir 按工作目录解析。Windows 便携包仍默认使用 Gateway/data。
+
+**更新包**：压缩文件带版本号，解压目录固定为 DeskPing-gateway-linux-x64、DeskPing-Windows-x64 或 DeskPing-Client-Windows-x64（另有 x86）。先停服、备份，将旧目录改名后解压新版到原位置。Linux 保留用户目录并重跑安装脚本。Windows 完整包需恢复 Gateway/data、配置及自定义服务文件，再启动。不要覆盖已配置的客户端 EXE。
+
+**旧包升级或 200/CHDIR 修复**：先执行 `systemctl --user stop deskping`，备份原目录。将新包解压到新目录，按上文手动迁移原配置和数据，检查配置中的路径，再运行安装命令。脚本会备份并替换未修改的旧模板。自定义 unit 需手动备份移走并迁移自定义设置。移动目录或更新 nvm 的 Node.js 后重新安装。使用 `systemctl --user show deskping -p WorkingDirectory -p ExecStart` 核对路径。启动失败时先检查日志、目录权限和端口占用。
+
+卸载时在包内执行 `./uninstall-service.sh --user`，停止并禁用当前账号的 deskping 服务，删除用户 unit，保留程序、配置、数据库和 linger 设置。每个账号共用一个 deskping 服务，切换目录后不要再从旧包卸载。
+
+**从源码部署**：先构建 server，再将仓库 deploy/systemd/deskping.service 中的 WorkingDirectory 改为 server 绝对路径，ExecStart 中的 node 改为实际绝对路径。用户服务复制到 ~/.config/systemd/user/，执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now deskping`。系统级部署请设置专用 User 和可写目录，将 WantedBy 改为 multi-user.target，复制到 /etc/systemd/system/，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now deskping`。
 
 ### Windows 常驻（系统服务）
 

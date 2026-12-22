@@ -37,17 +37,18 @@ def main(inputs, out):
     for platform in ("windows-x64", "windows-x86", "linux-x64"):
         os_name, arch = platform.split("-")
         stem = f"DeskPing-{version}-gateway-{platform}"
+        folder = f"DeskPing-gateway-{platform}"
         package = inputs / ("portable-candidate-gateway-" + platform) / (stem + (".zip" if os_name == "windows" else ".tar.gz"))
         if sha(package.read_bytes()) != Path(str(package) + ".sha256").read_text().split()[0]:
             raise ValueError("archive digest mismatch")
         if os_name == "linux":
             with tarfile.open(package) as tar:
-                files = {p.name.removeprefix(stem + "/"): tar.extractfile(p).read() for p in tar if p.isfile()}
+                files = {p.name.removeprefix(folder + "/"): tar.extractfile(p).read() for p in tar if p.isfile()}
             verify(files, arch, commit, "files")
             shutil.copyfile(package, out / package.name)
             continue
         with zipfile.ZipFile(package) as z:
-            files = {p.removeprefix(stem + "/"): z.read(p) for p in z.namelist() if not p.endswith("/")}
+            files = {p.removeprefix(folder + "/"): z.read(p) for p in z.namelist() if not p.endswith("/")}
         verify(files, arch, commit, "files")
         pair = inputs / ("DeskPing-Configurator-" + arch)
         client = {p.name: p.read_bytes() for p in pair.iterdir() if p.is_file()}
@@ -56,14 +57,15 @@ def main(inputs, out):
             raise ValueError("incomplete client pair")
         for kind in ("Windows", "Client-Windows"):
             name = f"DeskPing-{version}-{kind}-{arch}"
+            folder = f"DeskPing-{kind}-{arch}"
             with zipfile.ZipFile(out / (name + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
                 if kind == "Windows":
                     for path, data in files.items():
-                        z.writestr(f"{name}/Gateway/{path}", data)
+                        z.writestr(f"{folder}/Gateway/{path}", data)
                 for path, data in client.items():
-                    z.writestr(f"{name}/Client/{path}", data)
-                z.write(ROOT / "docs/team-guide.md", name + "/Team-Guide.md")
-                z.write(ROOT / "docs/preview.md", name + "/START-HERE.md")
+                    z.writestr(f"{folder}/Client/{path}", data)
+                z.write(ROOT / "docs/team-guide.md", folder + "/Team-Guide.md")
+                z.write(ROOT / "docs/preview.md", folder + "/START-HERE.md")
     packages = sorted(out.iterdir())
     if len(packages) != 5:
         raise ValueError("release set incomplete")

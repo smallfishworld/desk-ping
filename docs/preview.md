@@ -1,4 +1,4 @@
-# DeskPing 正式版发行说明
+# DeskPing v1.0.1-preview.1 预览版发行说明
 
 请选择与操作系统匹配的文件，完整解压到可写目录。只在可信局域网使用，HTTP 和 WS 不加密。
 
@@ -8,6 +8,10 @@
 | Client-Windows-x64 / Client-Windows-x86 | 仅含 Windows 客户端和配置工具，适合已有网关的电脑 |
 | gateway-linux-x64 | Linux 网关（兼容 `systemctl --user`），需 Node.js 22.13 或更新版本，支持 `node:sqlite` |
 | SHA256SUMS.txt | 以上五个文件的 SHA-256 校验值 |
+
+## Linux 用户服务
+
+压缩包名保留版本号，解压目录不含版本。Linux 默认使用 `~/.config/deskping/data/`，旧库请停服后手动复制到该目录再首次启动。Windows 默认保留 Gateway/data 布局，更新前请备份。解压到固定可写目录，在包内执行 `./install-service.sh --user`，自动检测 Node.js 和工作目录，修复原版模板导致的 200/CHDIR。执行 `./uninstall-service.sh --user` 可移除服务并保留配置和数据。升级前备份原目录，详细步骤见包内 deploy.md。
 
 ## 核心特性
 
