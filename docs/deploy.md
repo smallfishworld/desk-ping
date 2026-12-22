@@ -66,6 +66,8 @@ journalctl --user -u deskping -n 50
 
 脚本以自身目录作为 WorkingDirectory，记录当前 PATH 中 Node.js 的绝对路径，启用并重启服务，随后检查运行状态。省略 --user 也使用用户模式。默认管理页为 http://127.0.0.1:3304。需要注销后继续运行或开机启动时执行 `loginctl enable-linger "$USER"`，可能需要管理员批准。若无法连接用户总线，请通过 SSH 或本地终端直接登录该账号。
 
+**数据位置**：默认数据库为解压目录下的 `data/desk-ping.db`。建议备份整个 data 目录。可在 config.json 设置 `"dataDir": "/绝对路径/deskping-data"`，确保运行账号可写。服务环境中的 DESKPING_DATA_DIR 优先于配置文件，终端临时 export 不一定传递给用户服务。迁移已有数据前先停服务，复制完整数据目录再修改路径。
+
 **旧包升级或 200/CHDIR 修复**：先执行 `systemctl --user stop deskping`，备份原目录。将新包解压到新目录，迁移原 config.json（如有）、data 和其他自定义存储，检查配置中的路径，再运行安装命令。脚本会备份并替换未修改的旧模板。自定义 unit 需手动备份移走并迁移自定义设置。移动目录或更新 nvm 的 Node.js 后重新安装。使用 `systemctl --user show deskping -p WorkingDirectory -p ExecStart` 核对路径。启动失败时先检查日志、目录权限和端口占用。
 
 卸载时在包内执行 `./uninstall-service.sh --user`，停止并禁用当前账号的 deskping 服务，删除用户 unit，保留程序、配置、数据库和 linger 设置。每个账号共用一个 deskping 服务，切换目录后不要再从旧包卸载。
