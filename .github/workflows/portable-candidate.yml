@@ -53,6 +53,28 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: python tools/smoke-portable.py dist/portable/*.tar.gz
+      - name: Test real user service on the hosted Linux runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          sudo systemctl start "user@$(id -u).service"
+          root="$RUNNER_TEMP/DeskPing smoke 100%"
+          mkdir -p "$root" ~/.config/systemd/user
+          tar -xzf dist/portable/*.tar.gz --strip-components=1 -C "$root"
+          cp deploy/systemd/deskping.service ~/.config/systemd/user/
+          echo '{"host":"127.0.0.1","port":13303,"adminPort":13304,"adminKey":"fixture-admin-key"}' > "$root/config.json"
+          trap 'journalctl --user -u deskping -n 20' ERR
+          "$root/install-service.sh" --user
+          systemctl --user is-enabled deskping
+          test "$(systemctl --user show deskping -p WorkingDirectory --value)" = "$root"
+          curl -fsS http://127.0.0.1:13303/healthz
+          "$root/install-service.sh"
+          "$root/uninstall-service.sh" --user
+          "$root/uninstall-service.sh" --user
+          test ! -e ~/.config/systemd/user/deskping.service
+          test -s "$root/data/desk-ping.db"
+          test -s "$root/config.json"
       - uses: actions/upload-artifact@v4
         with:
           name: portable-candidate-gateway-${{ matrix.platform }}

@@ -79,6 +79,10 @@ def copy_gateway(dest, platform, arch, work, cache):
     else:
         shutil.copyfile(source_launcher, dest / launcher)
         (dest / launcher).chmod(0o755)
+        for name in ("install-service.sh", "uninstall-service.sh"):
+            shutil.copyfile(source_launcher.with_name("install-service.sh"), dest / name)
+            (dest / name).chmod(0o755)
+        shutil.copyfile(ROOT / "deploy/systemd/deskping.service", dest / "deskping.service.example")
 
 
 def package(args):
