@@ -151,7 +151,8 @@ a:hover{text-decoration:underline}
 .sidebar-foot{margin-block-start:auto;padding:12px 10px 4px;border-block-start:1px solid var(--line);font-size:.78rem;color:var(--muted)}
 
 .workspace{
-  min-inline-size:0;padding:clamp(14px,2.2vw,24px) clamp(14px,2.4vw,28px) 44px;
+  --workspace-pad:clamp(14px,2.2vw,24px);
+  min-inline-size:0;padding:var(--workspace-pad) clamp(14px,2.4vw,28px) var(--workspace-pad);
   max-inline-size:1440px;inline-size:100%;margin-inline:auto
 }
 .view{display:grid;gap:16px}
@@ -201,8 +202,8 @@ a:hover{text-decoration:underline}
   border-radius:var(--radius-sm);overflow:auto;scrollbar-gutter:stable;
   overscroll-behavior:contain;background:var(--field)
 }
-.table-scroll{max-block-size:min(54vh,420px)}
-#agents.table-scroll,#queue.table-scroll{max-block-size:310px}
+.table-scroll{max-block-size:max(180px,60vh);max-block-size:max(180px,60dvh)}
+#agents.table-scroll,#queue.table-scroll{max-block-size:max(180px,48vh);max-block-size:max(180px,48dvh)}
 table{inline-size:100%;min-inline-size:320px;border-collapse:separate;border-spacing:0;text-align:left;font-size:.84rem}
 th,td{padding:8px 10px;border-block-end:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 thead{position:sticky;inset-block-start:0;z-index:1}
@@ -228,7 +229,7 @@ tbody tr:last-child td{border-block-end:0}
 .code-tab{min-block-size:32px;padding:4px 12px;font-size:.81rem;background:var(--surface-2);border-color:var(--line);color:var(--muted)}
 .code-tab[aria-pressed="true"]{background:var(--action);border-color:var(--accent);color:#fff}
 .code-block{padding:12px 14px;font-size:12.5px;line-height:1.55;color:#dbeafe;white-space:pre;overflow-x:auto}
-.inbox-list{display:grid;gap:8px;margin-block-start:10px;max-block-size:380px;overflow-y:auto;scrollbar-gutter:stable}
+.inbox-list{display:grid;gap:8px;margin-block-start:10px;max-block-size:max(180px,55vh);max-block-size:max(180px,55dvh);overflow-y:auto;scrollbar-gutter:stable}
 .inbox-card{
   background:var(--field);border:1px solid var(--line);border-inline-start:3px solid var(--accent);
   border-radius:var(--radius-sm);padding:10px 12px;display:grid;gap:4px
@@ -258,7 +259,7 @@ tbody tr:last-child td{border-block-end:0}
 
 /* Logs */
 .log{
-  padding:11px 13px;block-size:340px;max-block-size:55vh;
+  padding:11px 13px;block-size:max(180px,48vh);block-size:max(180px,48dvh);
   color:#dce7f8;font:12px/1.6 ui-monospace,"SFMono-Regular",Consolas,monospace;
   white-space:pre-wrap;overflow-wrap:anywhere
 }
@@ -273,7 +274,7 @@ tbody tr:last-child td{border-block-end:0}
 .routing-trust input{font-family:ui-monospace,Consolas,monospace}
 .routing-scope,.routing-targets{margin-block:6px}
 .routing-form [aria-invalid=true]{border-color:var(--danger)}
-.routing-history{max-block-size:min(36vh,280px)}
+.routing-history{max-block-size:max(180px,42vh);max-block-size:max(180px,42dvh)}
 .routing-dialog{
   inline-size:min(92vw,440px);max-block-size:85vh;overflow:auto;
   border:1px solid var(--line-strong);border-radius:var(--radius);padding:20px;
@@ -288,6 +289,46 @@ tbody tr:last-child td{border-block-end:0}
 .fold{margin-block-start:10px;border-block-start:1px solid var(--line);padding-block-start:10px}
 .fold summary{font-size:.9rem;font-weight:650}
 
+/* Desktop monitoring views use the available workspace, leaving controls in flow.
+   Compact viewports keep the document scrollable and proportional list limits. */
+@supports selector(:has(*)){
+@media(min-width:961px) and (min-height:760px){
+  .workspace:has(> .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]):not([hidden])){
+    max-inline-size:none;display:flex;flex-direction:column;
+    block-size:calc(100vh - var(--topbar-h));block-size:calc(100dvh - var(--topbar-h))
+  }
+  .workspace:has(> .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]):not([hidden]))>.console-status{
+    flex:none
+  }
+  .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]){
+    flex:1 1 auto;min-block-size:0
+  }
+  .view[data-view="overview"]{grid-template-rows:auto auto minmax(180px,1fr) auto}
+  .view[data-view="overview"]>.grid-2{align-items:stretch;min-block-size:0}
+  .view[data-view="overview"]>.grid-2>.panel,
+  .view[data-view="history"]>.panel,.view[data-view="logs"]>.panel{
+    display:flex;flex-direction:column;min-block-size:0
+  }
+  .view[data-view="history"],.view[data-view="logs"]{grid-template-rows:auto minmax(240px,1fr)}
+  .view[data-view="overview"]>.grid-2>.panel>:not(.table-scroll),
+  .view[data-view="history"]>.panel>:not(.table-scroll),
+  .view[data-view="logs"]>.panel>:not(.log){flex:none}
+  #agents.table-scroll,#queue.table-scroll,#history.table-scroll{
+    flex:1 1 0;min-block-size:0;max-block-size:none
+  }
+  #logView.log{flex:1 1 0;block-size:auto;min-block-size:140px}
+  #audit.table-scroll{max-block-size:max(140px,40vh);max-block-size:max(140px,40dvh)}
+}
+
+@media(min-width:961px) and (min-height:760px) and (max-height:900px){
+  .workspace:has(> .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]):not([hidden])){--workspace-pad:14px}
+  .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]){gap:12px}
+  .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]) .panel{padding:12px 14px}
+  .view[data-view="overview"] .metric-card{padding:10px 14px}
+  .view:is([data-view="overview"],[data-view="history"]) .card-head{margin-block-end:6px}
+  #audit.table-scroll{max-block-size:max(140px,30vh);max-block-size:max(140px,30dvh)}
+}
+}
 @media(max-width:960px){
   .console{grid-template-columns:minmax(0,1fr)}
   .sidebar{
@@ -298,6 +339,7 @@ tbody tr:last-child td{border-block-end:0}
   .nav-item{inline-size:auto;flex:none;padding:7px 12px}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2,.grid-split{grid-template-columns:minmax(0,1fr)}
+  .table-scroll,.log,.inbox-list{overscroll-behavior:auto}
 }
 @media(max-width:520px){
   .metrics{grid-template-columns:minmax(0,1fr)}
