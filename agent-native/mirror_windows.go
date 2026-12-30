@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -35,6 +37,63 @@ func hrError(hr uintptr) error {
 		return fmt.Errorf("HRESULT 0x%08x", uint32(hr))
 	}
 	return nil
+}
+
+// Record only changed failure states with fixed operation names and error codes.
+// Never write notification content, opaque tags, URLs or configuration.
+var mirrorLogMu sync.Mutex
+
+func mirrorLogFailure(failure string) {
+	if failure == "" {
+		return
+	}
+	mirrorLogMu.Lock()
+	defer mirrorLogMu.Unlock()
+	root, err := os.UserCacheDir()
+	if err != nil || root == "" {
+		return
+	}
+	dir := filepath.Join(root, "DeskPing")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return
+	}
+	path := filepath.Join(dir, "mirror.log")
+	if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
+		_ = os.Remove(path + ".prev")
+		_ = os.Rename(path, path+".prev")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s | %s | %s\n", time.Now().Format(time.RFC3339), agentVersion, failure)
+}
+func mirrorHR(stage string, hr uintptr) error {
+	if err := hrError(hr); err != nil {
+		return fmt.Errorf("%s: %w", stage, err)
+	}
+	return nil
+}
+func mirrorLocalError(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var code syscall.Errno
+	status := "failed"
+	if errors.As(err, &code) {
+		status = fmt.Sprintf("Win32 %d", uint32(code))
+	}
+	return fmt.Errorf("%s: %s", stage, status)
+}
+func mirrorMissing(stage string) error {
+	return fmt.Errorf("%s: missing output", stage)
+}
+func mirrorInit(stage string, mode int) error {
+	if cachedProc(combase, "RoInitialize").Find() != nil {
+		return mirrorMissing(stage)
+	}
+	return mirrorHR(stage, call(combase, "RoInitialize", mode))
 }
 func comCall(obj uintptr, index int, args ...any) uintptr {
 	table := *(*uintptr)(unsafe.Pointer(obj))
@@ -70,16 +129,22 @@ func comQuery(obj uintptr, id string) (uintptr, error) {
 	r := comCall(obj, 0, ptr(&g), ptr(&out))
 	runtime.KeepAlive(&g)
 	runtime.KeepAlive(&out)
-	return out, hrError(r)
+	if err := mirrorHR("QueryInterface "+id, r); err != nil {
+		return 0, err
+	}
+	if out == 0 {
+		return 0, mirrorMissing("QueryInterface " + id)
+	}
+	return out, nil
 }
 func hstring(s string) (uintptr, error) {
 	a, err := windows.UTF16FromString(s)
 	if err != nil {
-		return 0, err
+		return 0, mirrorLocalError("WindowsCreateString.UTF16", err)
 	}
 	var h uintptr
 	r := call(combase, "WindowsCreateString", ptr(&a[0]), len(a)-1, ptr(&h))
-	return h, hrError(r)
+	return h, mirrorHR("WindowsCreateString", r)
 }
 func deleteHstring(h uintptr) {
 	if h != 0 {
@@ -95,10 +160,13 @@ func winrtFactory(class, id string) (uintptr, error) {
 	g := guid(id)
 	var out uintptr
 	r := call(combase, "RoGetActivationFactory", h, ptr(&g), ptr(&out))
-	if out == 0 {
-		return 0, fmt.Errorf("activation factory unavailable: 0x%08x", uint32(r))
+	if err := mirrorHR("RoGetActivationFactory "+class, r); err != nil {
+		return 0, err
 	}
-	return out, hrError(r)
+	if out == 0 {
+		return 0, mirrorMissing("RoGetActivationFactory " + class)
+	}
+	return out, nil
 }
 func mirrorShow(n notice, tag string) error {
 	xmlText := mirrorXML(n, tag)
@@ -111,8 +179,11 @@ func mirrorShow(n notice, tag string) error {
 	}
 	defer deleteHstring(s)
 	var doc uintptr
-	if r := call(combase, "RoActivateInstance", s, ptr(&doc)); hrError(r) != nil || doc == 0 {
-		return fmt.Errorf("XML activation failed: %x", r)
+	if err = mirrorHR("RoActivateInstance XmlDocument", call(combase, "RoActivateInstance", s, ptr(&doc))); err != nil {
+		return err
+	}
+	if doc == 0 {
+		return mirrorMissing("RoActivateInstance XmlDocument")
 	}
 	defer comRelease(doc)
 	dio, err := comQuery(doc, "6cd0e74e-ee65-4489-9ebf-ca43e87ba637")
@@ -125,7 +196,7 @@ func mirrorShow(n notice, tag string) error {
 		return err
 	}
 	defer deleteHstring(x)
-	if err = hrError(comCall(dio, 6, x)); err != nil {
+	if err = mirrorHR("IXmlDocumentIO.LoadXml", comCall(dio, 6, x)); err != nil {
 		return err
 	}
 	f, err := winrtFactory("Windows.UI.Notifications.ToastNotification", "04124b20-82c6-4229-b109-fd9ed4662b53")
@@ -133,9 +204,18 @@ func mirrorShow(n notice, tag string) error {
 		return err
 	}
 	defer comRelease(f)
-	var toast uintptr
-	if err = hrError(comCall(f, 6, doc, ptr(&toast))); err != nil {
+	// RoActivateInstance returns IInspectable; the factory requires IXmlDocument.
+	xmlDoc, err := comQuery(doc, "f7f3a506-1e87-42d6-bcfb-b8c809fa5494")
+	if err != nil {
 		return err
+	}
+	defer comRelease(xmlDoc)
+	var toast uintptr
+	if err = mirrorHR("CreateToastNotification", comCall(f, 6, xmlDoc, ptr(&toast))); err != nil {
+		return err
+	}
+	if toast == 0 {
+		return mirrorMissing("CreateToastNotification")
 	}
 	defer comRelease(toast)
 	t2, err := comQuery(toast, "9dfb9fd1-143a-490e-90bf-b9fba7132de7")
@@ -153,14 +233,14 @@ func mirrorShow(n notice, tag string) error {
 		return err
 	}
 	defer deleteHstring(gh)
-	if err = hrError(comCall(t2, 6, th)); err != nil {
+	if err = mirrorHR("put_Tag", comCall(t2, 6, th)); err != nil {
 		return err
 	}
-	if err = hrError(comCall(t2, 8, gh)); err != nil {
+	if err = mirrorHR("put_Group", comCall(t2, 8, gh)); err != nil {
 		return err
 	}
 	// Do not show if suppression fails: never fall back to a second banner.
-	if err = hrError(comCall(t2, 10, 1)); err != nil {
+	if err = mirrorHR("put_SuppressPopup", comCall(t2, 10, 1)); err != nil {
 		return err
 	}
 	manager, err := winrtFactory(mirrorManagerClass, "50ac103f-d235-4598-bbef-98fe4d1a3ad4")
@@ -174,18 +254,34 @@ func mirrorShow(n notice, tag string) error {
 	}
 	defer deleteHstring(ah)
 	var notifier uintptr
-	if err = hrError(comCall(manager, 7, ah, ptr(&notifier))); err != nil {
+	if err = mirrorHR("CreateToastNotifierWithId", comCall(manager, 7, ah, ptr(&notifier))); err != nil {
 		return err
+	}
+	if notifier == 0 {
+		return mirrorMissing("CreateToastNotifierWithId")
 	}
 	defer comRelease(notifier)
 	var setting int32
-	if err = hrError(comCall(notifier, 8, ptr(&setting))); err != nil {
+	hr := comCall(notifier, 8, ptr(&setting))
+	if err := mirrorSettingPermission(hr, setting); err != nil {
 		return err
+	}
+	return mirrorHR("ToastNotifier.Show", comCall(notifier, 6, toast))
+}
+
+// A newly registered desktop AUMID can have no notification setting entry yet.
+// Let Windows evaluate Show in that case; never bypass an explicit disable.
+func mirrorSettingPermission(hr uintptr, setting int32) error {
+	if uint32(hr) == 0x80070490 {
+		return nil
+	}
+	if err := hrError(hr); err != nil {
+		return fmt.Errorf("ToastNotifier.Setting: %w", err)
 	}
 	if setting != 0 {
 		return fmt.Errorf("Windows notification setting: %d", setting)
 	}
-	return hrError(comCall(notifier, 6, toast))
+	return nil
 }
 func mirrorHistory() (uintptr, error) {
 	manager, err := winrtFactory(mirrorManagerClass, "7ab93c52-0e48-4750-ba9d-1a4113981847")
@@ -194,7 +290,10 @@ func mirrorHistory() (uintptr, error) {
 	}
 	defer comRelease(manager)
 	var h uintptr
-	err = hrError(comCall(manager, 6, ptr(&h)))
+	err = mirrorHR("get_History", comCall(manager, 6, ptr(&h)))
+	if err == nil && h == 0 {
+		return 0, mirrorMissing("get_History")
+	}
 	return h, err
 }
 func mirrorRemove(tag string) error {
@@ -221,7 +320,7 @@ func mirrorRemove(tag string) error {
 		return err
 	}
 	defer deleteHstring(ah)
-	return hrError(comCall(h, 8, th, gh, ah))
+	return mirrorHR("History.RemoveGroupedTagWithId", comCall(h, 8, th, gh, ah))
 }
 func mirrorClear() error {
 	h, err := mirrorHistory()
@@ -239,7 +338,7 @@ func mirrorClear() error {
 		return err
 	}
 	defer deleteHstring(ah)
-	return hrError(comCall(h, 7, gh, ah))
+	return mirrorHR("History.RemoveGroupWithId", comCall(h, 7, gh, ah))
 }
 
 type propertyKey struct {
@@ -254,33 +353,36 @@ type propVariant struct {
 func registerMirrorShortcut(exe string) error {
 	// Register under HKCU; no external files need shipping alongside the EXE.
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, "Software\\Classes\\CLSID\\"+mirrorCLSID+"\\LocalServer32", registry.SET_VALUE)
-	if err != nil {
+	if err = mirrorLocalError("Registry.CreateKey CLSID", err); err != nil {
 		return err
 	}
 	err = key.SetStringValue("", `"`+exe+`" -Embedding`)
 	key.Close()
-	if err != nil {
+	if err = mirrorLocalError("Registry.SetStringValue LocalServer32", err); err != nil {
 		return err
 	}
 	appData := os.Getenv("APPDATA")
 	if appData == "" {
-		return errors.New("APPDATA missing")
+		return mirrorMissing("APPDATA")
 	}
 	dir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	if err = mirrorLocalError("StartMenu.MkdirAll", os.MkdirAll(dir, 0700)); err != nil {
 		return err
 	}
 	cls := guid("00021401-0000-0000-c000-000000000046")
 	iid := guid("000214f9-0000-0000-c000-000000000046")
 	var link uintptr
-	if err = hrError(call(ole32, "CoCreateInstance", ptr(&cls), 0, 1, ptr(&iid), ptr(&link))); err != nil {
+	if err = mirrorHR("CoCreateInstance ShellLink", call(ole32, "CoCreateInstance", ptr(&cls), 0, 1, ptr(&iid), ptr(&link))); err != nil {
 		return err
+	}
+	if link == 0 {
+		return mirrorMissing("CoCreateInstance ShellLink")
 	}
 	defer comRelease(link)
-	if err = hrError(comCall(link, 20, ptr(utf16(exe)))); err != nil {
+	if err = mirrorHR("ShellLink.SetPath", comCall(link, 20, ptr(utf16(exe)))); err != nil {
 		return err
 	}
-	if err = hrError(comCall(link, 9, ptr(utf16(filepath.Dir(exe))))); err != nil {
+	if err = mirrorHR("ShellLink.SetWorkingDirectory", comCall(link, 9, ptr(utf16(filepath.Dir(exe))))); err != nil {
 		return err
 	}
 	props, err := comQuery(link, "886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
@@ -291,18 +393,18 @@ func registerMirrorShortcut(exe string) error {
 	appID := utf16(mirrorAUMID)
 	pk := propertyKey{guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5}
 	pv := propVariant{VT: 31, Val: pinPointer(ptr(appID))}
-	if err = hrError(comCall(props, 6, ptr(&pk), ptr(&pv))); err != nil {
+	if err = mirrorHR("PropertyStore.SetValue AUMID", comCall(props, 6, ptr(&pk), ptr(&pv))); err != nil {
 		return err
 	}
 	runtime.KeepAlive(appID)
 	activator := guid(mirrorCLSID)
 	pk.PID = 26
 	pv = propVariant{VT: 72, Val: pinPointer(ptr(&activator))}
-	if err = hrError(comCall(props, 6, ptr(&pk), ptr(&pv))); err != nil {
+	if err = mirrorHR("PropertyStore.SetValue CLSID", comCall(props, 6, ptr(&pk), ptr(&pv))); err != nil {
 		return err
 	}
 	runtime.KeepAlive(&activator)
-	if err = hrError(comCall(props, 7)); err != nil {
+	if err = mirrorHR("PropertyStore.Commit", comCall(props, 7)); err != nil {
 		return err
 	}
 	persist, err := comQuery(link, "0000010b-0000-0000-c000-000000000046")
@@ -310,7 +412,7 @@ func registerMirrorShortcut(exe string) error {
 		return err
 	}
 	defer comRelease(persist)
-	return hrError(comCall(persist, 6, ptr(utf16(filepath.Join(dir, "DeskPing.lnk"))), 1))
+	return mirrorHR("PersistFile.Save", comCall(persist, 6, ptr(utf16(filepath.Join(dir, "DeskPing.lnk"))), 1))
 }
 
 var factoryVT, activatorVT [5]uintptr
@@ -376,7 +478,12 @@ func mirrorActivate(self, appID, args, data, count uintptr) uintptr {
 	return 0
 }
 func registerMirrorActivator(exe string) (uint32, error) {
-	call(shell, "SetCurrentProcessExplicitAppUserModelID", ptr(utf16(mirrorAUMID)))
+	if cachedProc(shell, "SetCurrentProcessExplicitAppUserModelID").Find() != nil {
+		return 0, mirrorMissing("SetCurrentProcessExplicitAppUserModelID")
+	}
+	if err := mirrorHR("SetCurrentProcessExplicitAppUserModelID", call(shell, "SetCurrentProcessExplicitAppUserModelID", ptr(utf16(mirrorAUMID)))); err != nil {
+		return 0, err
+	}
 	if err := registerMirrorShortcut(exe); err != nil {
 		return 0, err
 	}
@@ -386,7 +493,7 @@ func registerMirrorActivator(exe string) (uint32, error) {
 	activatorObj = uintptr(unsafe.Pointer(&activatorVT[0]))
 	cls := guid(mirrorCLSID)
 	var cookie uint32
-	err := hrError(call(ole32, "CoRegisterClassObject", ptr(&cls), ptr(&factoryObj), 4, 1, ptr(&cookie)))
+	err := mirrorHR("CoRegisterClassObject", call(ole32, "CoRegisterClassObject", ptr(&cls), ptr(&factoryObj), 4, 1, ptr(&cookie)))
 	return cookie, err
 }
 func (t *tray) activateMirror(tag string) {
@@ -413,7 +520,7 @@ func (t *tray) activateMirror(tag string) {
 
 func (t *tray) revokeMirror() {
 	if t.mirrorCookie != 0 {
-		call(ole32, "CoRevokeClassObject", t.mirrorCookie)
+		_ = mirrorHR("CoRevokeClassObject", call(ole32, "CoRevokeClassObject", t.mirrorCookie))
 		t.mirrorCookie = 0
 	}
 }
@@ -437,18 +544,21 @@ func mirrorReconcile(h inbox) error {
 	}
 	defer deleteHstring(ah)
 	var list uintptr
-	if err = hrError(comCall(h2, 7, ah, ptr(&list))); err != nil {
+	if err = mirrorHR("History.GetHistoryWithId", comCall(h2, 7, ah, ptr(&list))); err != nil {
 		return err
+	}
+	if list == 0 {
+		return mirrorMissing("History.GetHistoryWithId")
 	}
 	defer comRelease(list)
 	var count uint32
-	if err = hrError(comCall(list, 7, ptr(&count))); err != nil {
+	if err = mirrorHR("HistoryList.get_Size", comCall(list, 7, ptr(&count))); err != nil {
 		return err
 	}
 	var remove []string
 	getString := func(obj uintptr, slot int) string {
 		var h uintptr
-		if hrError(comCall(obj, slot, ptr(&h))) != nil {
+		if mirrorHR(fmt.Sprintf("HistoryToast.get_String.%d", slot), comCall(obj, slot, ptr(&h))) != nil {
 			return ""
 		}
 		defer deleteHstring(h)
@@ -461,7 +571,10 @@ func mirrorReconcile(h inbox) error {
 	}
 	for i := uint32(0); i < min(count, 1000); i++ {
 		var toast uintptr
-		if hrError(comCall(list, 6, uintptr(i), ptr(&toast))) != nil {
+		if mirrorHR("HistoryList.GetAt", comCall(list, 6, uintptr(i), ptr(&toast))) != nil {
+			continue
+		}
+		if toast == 0 {
 			continue
 		}
 		t2, e := comQuery(toast, "9dfb9fd1-143a-490e-90bf-b9fba7132de7")

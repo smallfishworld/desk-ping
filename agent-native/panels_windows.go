@@ -191,7 +191,7 @@ func (t *tray) updateInfo() {
 		}
 	}
 	if t.mirrorFailure != "" && t.pref.SystemNotify && t.options.pending == nil {
-		put(t.options.result, "Windows 同步暂不可用，自绘与本地历史照常。")
+		put(t.options.result, "Windows 同步暂不可用，自绘与本地历史照常（详见 mirror.log）。")
 	}
 	call(user32, "InvalidateRect", t.options.hwnd, 0, 0)
 }

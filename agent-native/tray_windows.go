@@ -357,7 +357,7 @@ func main() {
 		return
 	}
 	// The STA is initialized before handing the class factory to COM.
-	if r := call(combase, "RoInitialize", 0); hrError(r) == nil && cachedProc(combase, "RoInitialize").Find() == nil {
+	if err := mirrorInit("RoInitialize.STA", 0); err == nil {
 		defer call(combase, "RoUninitialize")
 		if cookie, err := registerMirrorActivator(exe); err == nil {
 			ui.mirrorReady = true
@@ -367,8 +367,9 @@ func main() {
 			ui.mirrorFailure = err.Error()
 		}
 	} else {
-		ui.mirrorFailure = "Windows 通知服务无法初始化"
+		ui.mirrorFailure = err.Error()
 	}
+	mirrorLogFailure(ui.mirrorFailure)
 	startGDIPlus()
 	defer stopGDIPlus()
 	ui.startHistorySaver()
@@ -528,7 +529,15 @@ func (t *tray) startHistorySaver() {
 		defer close(t.saveDone)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		canMirror := t.mirrorReady && cachedProc(combase, "RoInitialize").Find() == nil && hrError(call(combase, "RoInitialize", 1)) == nil
+		canMirror := false
+		if t.mirrorReady {
+			err := mirrorInit("RoInitialize.MTA", 1)
+			canMirror = err == nil
+			if err != nil {
+				failure := err.Error()
+				t.post(t.ctx, uiEvent{mirrorErr: &failure})
+			}
+		}
 		if canMirror {
 			defer call(combase, "RoUninitialize")
 		}
@@ -871,6 +880,9 @@ func (t *tray) drain() {
 			}
 			if e.mirrorErr != nil {
 				recovered := t.mirrorFailure != "" && *e.mirrorErr == ""
+				if t.mirrorFailure != *e.mirrorErr {
+					mirrorLogFailure(*e.mirrorErr)
+				}
 				t.mirrorFailure = *e.mirrorErr
 				if recovered && t.options.hwnd != 0 && t.options.pending == nil {
 					put(t.options.result, "Windows 通知同步已恢复。")

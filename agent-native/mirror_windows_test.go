@@ -40,3 +40,29 @@ func TestCenterSplitFitsNarrowViewport(t *testing.T) {
 		}
 	}
 }
+
+func TestMirrorSettingPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hr      uintptr
+		setting int32
+		allowed bool
+	}{
+		{"enabled", 0, 0, true},
+		{"success-status", 1, 0, true},
+		{"app-disabled", 0, 1, false},
+		{"user-disabled", 0, 2, false},
+		{"policy-disabled", 0, 3, false},
+		{"manifest-disabled", 0, 4, false},
+		{"unknown-setting", 0, 5, false},
+		{"no-setting-entry", 0x80070490, 0, true},
+		{"access-denied", 0x80070005, 0, false},
+		{"generic-failure", 0x80004005, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mirrorSettingPermission(tc.hr, tc.setting) == nil; got != tc.allowed {
+				t.Fatalf("allowed=%v want %v", got, tc.allowed)
+			}
+		})
+	}
+}
