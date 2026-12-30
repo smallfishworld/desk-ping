@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	u16 "unicode/utf16"
 	"unsafe"
 
@@ -29,61 +30,61 @@ type gradientRect struct {
 }
 
 var (
-	// Charcoal Aurora (暗夜极光 · 纯正黑曜底 + 靛蓝点睛)
-	clrBg         = rgb(8, 9, 12)      // #08090C
-	clrBgBot      = rgb(13, 14, 18)    // #0D0E12
-	clrCard       = rgb(19, 20, 25)    // #131419
-	clrCardBot    = rgb(14, 15, 19)    // #0E0F13
-	clrCardAlt    = rgb(23, 24, 31)    // #17181F
-	clrCardAltBot = rgb(18, 19, 24)    // #121318
-	clrBorder     = rgb(35, 37, 46)    // #23252E
-	clrHeader     = rgb(19, 20, 26)    // #13141A
-	clrHeaderBot  = rgb(13, 14, 18)    // #0D0E12
-	clrHeaderGlow = rgb(62, 82, 132)   // subtle feathered indigo-cyan hairline
-	clrHeaderFg   = rgb(244, 244, 245) // #F4F4F5
-	clrHeaderMu   = rgb(145, 148, 161) // #9194A1
-	clrText       = rgb(244, 244, 245) // #F4F4F5
-	clrTextSub    = rgb(212, 212, 216) // #D4D4D8
-	clrMuted      = rgb(145, 148, 161) // #9194A1
-	clrAccent     = rgb(59, 130, 246)  // #3B82F6
-	clrAccentTop  = rgb(14, 165, 233)  // #0EA5E9
-	clrAccentEnd  = rgb(99, 102, 241)  // #6366F1
-	clrAccentPrs  = rgb(29, 78, 216)   // #1D4ED8
-	clrDotUnread  = rgb(56, 189, 248)  // #38BDF8
-	clrPillBg     = rgb(27, 35, 62)    // #1B233E
-	clrPillFg     = rgb(199, 210, 254) // #C7D2FE
-	clrSuccess    = rgb(134, 239, 172) // #86EFAC
-	clrSuccessBg  = rgb(16, 52, 32)    // #103420
-	clrSuccessBar = rgb(52, 211, 153)  // #34D399
-	clrWarning    = rgb(253, 230, 138) // #FDE68A
-	clrWarnBg     = rgb(66, 34, 14)    // #42220E
-	clrWarnBar    = rgb(251, 191, 36)  // #FBBF24
-	clrDanger     = rgb(252, 165, 165) // #FCA5A5
-	clrDangerBg   = rgb(69, 20, 24)    // #451418
-	clrDangerBar  = rgb(248, 113, 113) // #F87171
-	clrInfoFg     = rgb(186, 230, 253) // #BAE6FD
-	clrInfoBg     = rgb(16, 44, 68)    // #102C44
-	clrInfoBar    = rgb(56, 189, 248)  // #38BDF8
-	clrTrackBg    = rgb(9, 10, 13)     // #090A0D
-	clrInputBg    = rgb(9, 10, 13)     // #090A0D
-	clrInputBdr   = rgb(37, 39, 50)    // #252732
-	clrSelBg      = rgb(21, 30, 52)    // #151E34
-	clrSelBg2     = rgb(28, 29, 58)    // #1C1D3A
-	clrSelBorder  = rgb(91, 141, 239)  // #5B8DEF
-	clrDivider    = rgb(29, 31, 39)    // #1D1F27
-	clrRowBg      = rgb(22, 23, 30)    // #16171E
-	clrRowBorder  = rgb(28, 29, 37)    // #1C1D25
-	clrBtnTop     = rgb(30, 31, 39)    // #1E1F27
-	clrBtnBot     = rgb(22, 23, 30)    // #16171E
-	clrBtnBorder  = rgb(45, 48, 61)    // #2D303D
-	clrTabActTop  = rgb(31, 34, 46)    // #1F222E
-	clrTabActBot  = rgb(24, 26, 36)    // #181A24
-	clrTabActBdr  = rgb(59, 66, 92)    // #3B425C
-	clrTabActFg   = rgb(224, 231, 255) // #E0E7FF
-	clrDisabledBg = rgb(24, 25, 31)    // #18191F
-	clrDisabledFg = rgb(90, 93, 108)   // #5A5D6C
-	clrNeutralBg  = rgb(29, 31, 39)    // #1D1F27
-	clrNeutralFg  = rgb(212, 212, 216) // #D4D4D8
+	// 深蓝灰界面与低饱和青绿强调色
+	clrBg         = rgb(15, 24, 32)
+	clrBgBot      = rgb(15, 24, 32)
+	clrCard       = rgb(23, 33, 44)
+	clrCardBot    = rgb(23, 33, 44)
+	clrCardAlt    = rgb(23, 33, 44)
+	clrCardAltBot = rgb(23, 33, 44)
+	clrBorder     = rgb(42, 56, 70)
+	clrHeader     = rgb(20, 29, 39)
+	clrHeaderBot  = rgb(20, 29, 39)
+	clrHeaderGlow = rgb(42, 56, 70)
+	clrHeaderFg   = rgb(231, 238, 245)
+	clrHeaderMu   = rgb(155, 174, 191)
+	clrText       = rgb(231, 238, 245)
+	clrTextSub    = rgb(197, 210, 223)
+	clrMuted      = rgb(155, 174, 191)
+	clrAccent     = rgb(40, 110, 102)
+	clrAccentTop  = rgb(34, 94, 87)
+	clrAccentEnd  = rgb(34, 94, 87)
+	clrAccentPrs  = rgb(30, 75, 72)
+	clrDotUnread  = rgb(106, 214, 196)
+	clrPillBg     = rgb(35, 59, 67)
+	clrPillFg     = rgb(106, 214, 196)
+	clrSuccess    = rgb(104, 213, 173)
+	clrSuccessBg  = rgb(32, 58, 52)
+	clrSuccessBar = rgb(104, 213, 173)
+	clrWarning    = rgb(231, 180, 123)
+	clrWarnBg     = rgb(58, 48, 38)
+	clrWarnBar    = rgb(231, 180, 123)
+	clrDanger     = rgb(239, 143, 145)
+	clrDangerBg   = rgb(59, 41, 46)
+	clrDangerBar  = rgb(239, 143, 145)
+	clrInfoFg     = rgb(166, 215, 224)
+	clrInfoBg     = rgb(34, 49, 64)
+	clrInfoBar    = rgb(106, 214, 196)
+	clrTrackBg    = rgb(16, 25, 34)
+	clrInputBg    = rgb(16, 25, 34)
+	clrInputBdr   = rgb(42, 56, 70)
+	clrSelBg      = rgb(36, 55, 68)
+	clrSelBg2     = rgb(36, 55, 68)
+	clrSelBorder  = rgb(106, 214, 196)
+	clrDivider    = rgb(42, 56, 70)
+	clrRowBg      = rgb(20, 30, 40)
+	clrRowBorder  = rgb(42, 56, 70)
+	clrBtnTop     = rgb(27, 40, 53)
+	clrBtnBot     = rgb(27, 40, 53)
+	clrBtnBorder  = rgb(52, 68, 83)
+	clrTabActTop  = rgb(36, 59, 67)
+	clrTabActBot  = rgb(36, 59, 67)
+	clrTabActBdr  = rgb(36, 59, 67)
+	clrTabActFg   = rgb(106, 214, 196)
+	clrDisabledBg = rgb(31, 42, 52)
+	clrDisabledFg = rgb(106, 122, 136)
+	clrNeutralBg  = rgb(34, 49, 64)
+	clrNeutralFg  = rgb(166, 183, 199)
 )
 
 func initVisualStyles() {
@@ -146,10 +147,14 @@ func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool)
 }
 
 func makeFont(dpi int32, pt int, weight int) uintptr {
+	return makeFontFace(dpi, pt, weight, "Microsoft YaHei UI")
+}
+
+func makeFontFace(dpi int32, pt, weight int, face string) uintptr {
 	height := -(pt*int(dpi) + 36) / 72
 	f := call(gdi, "CreateFontW",
 		height, 0, 0, 0, weight,
-		0, 0, 0, 1, 0, 0, 5, 0, ptr(utf16("Microsoft YaHei UI")),
+		0, 0, 0, 1, 0, 0, 5, 0, ptr(utf16(face)),
 	)
 	if f == 0 {
 		return call(gdi, "GetStockObject", 17)
@@ -175,6 +180,9 @@ func drawOutlinedBox(dc uintptr, r rect, fillColor, borderColor uintptr) {
 }
 
 func drawRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
+	if drawSmoothBox(dc, r, radius, fillColor, borderColor) {
+		return
+	}
 	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
 	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
 	call(gdi, "SetDCBrushColor", dc, fillColor)
@@ -213,27 +221,7 @@ func fillGradient(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
 }
 
 func drawGradientRoundedBox(dc uintptr, r rect, radius int32, c1, c2, borderColor uintptr, horizontal bool) {
-	if r.Right <= r.Left || r.Bottom <= r.Top {
-		return
-	}
-	saved := call(gdi, "SaveDC", dc)
-	rgn := call(gdi, "CreateRoundRectRgn", int(r.Left), int(r.Top), int(r.Right+1), int(r.Bottom+1), int(radius), int(radius))
-	if rgn != 0 {
-		call(gdi, "SelectClipRgn", dc, rgn)
-		fillGradient(dc, r, c1, c2, horizontal)
-		call(gdi, "DeleteObject", rgn)
-	} else {
-		fillGradient(dc, r, c1, c2, horizontal)
-	}
-	if saved != 0 {
-		call(gdi, "RestoreDC", dc, saved)
-	}
-	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
-	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
-	call(gdi, "SetDCPenColor", dc, borderColor)
-	call(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
-	call(gdi, "SelectObject", dc, oldPen)
-	call(gdi, "SelectObject", dc, oldBrush)
+	drawRoundedBox(dc, r, radius, c1, borderColor)
 }
 
 func drawFeatheredDivider(dc uintptr, x1, y, x2 int32, edgeClr, midClr uintptr) {
@@ -255,7 +243,27 @@ func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
 	call(gdi, "SelectObject", dc, oldBrush)
 }
 
+type paintBuffer struct {
+	dc, bmp, original uintptr
+	w, h              int32
+}
+
+var paintBuffers = map[uintptr]paintBuffer{}
+
+func releasePaintBuffer(hwnd uintptr) {
+	b, ok := paintBuffers[hwnd]
+	if !ok {
+		return
+	}
+	delete(paintBuffers, hwnd)
+	call(gdi, "SelectObject", b.dc, b.original)
+	call(gdi, "DeleteObject", b.bmp)
+	call(gdi, "DeleteDC", b.dc)
+}
 func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
+	paintBufferedRegion(hwnd, func(dc uintptr, w, h int32, _ rect, _ bool) { drawFn(dc, w, h) })
+}
+func paintBufferedRegion(hwnd uintptr, drawFn func(dc uintptr, w, h int32, dirty rect, fresh bool)) {
 	var ps paintStruct
 	dc := call(user32, "BeginPaint", hwnd, ptr(&ps))
 	if dc == 0 {
@@ -264,34 +272,137 @@ func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
 	defer call(user32, "EndPaint", hwnd, ptr(&ps))
 	var cr rect
 	call(user32, "GetClientRect", hwnd, ptr(&cr))
-	w, h := cr.Right-cr.Left, cr.Bottom-cr.Top
+	w, h := cr.Right, cr.Bottom
 	if w <= 0 || h <= 0 {
 		return
 	}
-	memDC := call(gdi, "CreateCompatibleDC", dc)
-	var bmp uintptr
-	if memDC != 0 {
-		bmp = call(gdi, "CreateCompatibleBitmap", dc, int(w), int(h))
-	}
-	if memDC != 0 && bmp != 0 {
-		oldBmp := call(gdi, "SelectObject", memDC, bmp)
-		oldFont := call(gdi, "GetCurrentObject", memDC, 6) // OBJ_FONT
-		call(gdi, "SetBkMode", memDC, 1)                   // TRANSPARENT
-		drawFn(memDC, w, h)
-		if oldFont != 0 {
-			call(gdi, "SelectObject", memDC, oldFont)
+	b := paintBuffers[hwnd]
+	fresh := b.dc == 0 || b.w != w || b.h != h
+	if fresh {
+		releasePaintBuffer(hwnd)
+		b = paintBuffer{w: w, h: h, dc: call(gdi, "CreateCompatibleDC", dc)}
+		if b.dc != 0 {
+			b.bmp = call(gdi, "CreateCompatibleBitmap", dc, w, h)
 		}
-		call(gdi, "BitBlt", dc, 0, 0, int(w), int(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
-		call(gdi, "SelectObject", memDC, oldBmp)
-		call(gdi, "DeleteObject", bmp)
-		call(gdi, "DeleteDC", memDC)
+		if b.bmp != 0 {
+			b.original = call(gdi, "SelectObject", b.dc, b.bmp)
+			paintBuffers[hwnd] = b
+		} else {
+			if b.dc != 0 {
+				call(gdi, "DeleteDC", b.dc)
+			}
+			b.dc = 0
+		}
+	}
+	if b.dc == 0 {
+		drawFn(dc, w, h, ps.Paint, true)
 		return
 	}
-	if memDC != 0 {
-		call(gdi, "DeleteDC", memDC)
+	saved := call(gdi, "SaveDC", b.dc)
+	if saved == 0 {
+		releasePaintBuffer(hwnd)
+		drawFn(dc, w, h, ps.Paint, true)
+		return
 	}
-	call(gdi, "SetBkMode", dc, 1)
-	drawFn(dc, w, h)
+	call(gdi, "SetBkMode", b.dc, 1)
+	drawFn(b.dc, w, h, ps.Paint, fresh)
+	if saved != 0 {
+		call(gdi, "RestoreDC", b.dc, saved)
+	}
+	r := ps.Paint
+	call(gdi, "BitBlt", dc, r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top, b.dc, r.Left, r.Top, 0x00CC0020)
+}
+
+var gdiplus = windows.NewLazySystemDLL("gdiplus.dll")
+var gdipToken uintptr
+
+type gdipStartup struct {
+	Version                        uint32
+	Callback                       uintptr
+	SuppressThread, SuppressCodecs int32
+}
+
+func startGDIPlus() {
+	if cachedProc(gdiplus, "GdiplusStartup").Find() != nil {
+		return
+	}
+	input := gdipStartup{Version: 1}
+	if call(gdiplus, "GdiplusStartup", ptr(&gdipToken), ptr(&input), 0) != 0 {
+		gdipToken = 0
+	}
+}
+func stopGDIPlus() {
+	for hwnd := range paintBuffers {
+		releasePaintBuffer(hwnd)
+	}
+	if gdipToken != 0 {
+		call(gdiplus, "GdiplusShutdown", gdipToken)
+		gdipToken = 0
+	}
+}
+func argb(c uintptr) uint32      { return uint32(0xff000000 | (c&255)<<16 | (c & 0xff00) | (c>>16)&255) }
+func floatArg(v float32) uintptr { return uintptr(math.Float32bits(v)) }
+func drawSmoothBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) bool {
+	if gdipToken == 0 || r.Right <= r.Left || r.Bottom <= r.Top {
+		return false
+	}
+	w, h := r.Right-r.Left-1, r.Bottom-r.Top-1
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	d := min(radius, w, h)
+	if d < 2 {
+		return false
+	}
+	var origin point
+	call(gdi, "GetViewportOrgEx", dc, ptr(&origin))
+	if origin.X != 0 || origin.Y != 0 {
+		call(gdi, "SetViewportOrgEx", dc, 0, 0, 0)
+		defer call(gdi, "SetViewportOrgEx", dc, origin.X, origin.Y, 0)
+		r.Left += origin.X
+		r.Right += origin.X
+		r.Top += origin.Y
+		r.Bottom += origin.Y
+	}
+	var graphics, path, brush, pen uintptr
+	if call(gdiplus, "GdipCreateFromHDC", dc, ptr(&graphics)) != 0 || graphics == 0 {
+		return false
+	}
+	defer call(gdiplus, "GdipDeleteGraphics", graphics)
+	if call(gdiplus, "GdipSetSmoothingMode", graphics, 4) != 0 {
+		return false
+	}
+	if call(gdiplus, "GdipCreatePath", 0, ptr(&path)) != 0 {
+		return false
+	}
+	defer call(gdiplus, "GdipDeletePath", path)
+	arcs := []struct {
+		x, y  int32
+		angle float32
+	}{{r.Left, r.Top, 180}, {r.Left + w - d, r.Top, 270}, {r.Left + w - d, r.Top + h - d, 0}, {r.Left, r.Top + h - d, 90}}
+	for _, a := range arcs {
+		if call(gdiplus, "GdipAddPathArcI", path, a.x, a.y, d, d, floatArg(a.angle), floatArg(90)) != 0 {
+			return false
+		}
+	}
+	if call(gdiplus, "GdipClosePathFigure", path) != 0 {
+		return false
+	}
+	if call(gdiplus, "GdipCreateSolidFill", argb(fillColor), ptr(&brush)) != 0 {
+		return false
+	}
+	defer call(gdiplus, "GdipDeleteBrush", brush)
+	if call(gdiplus, "GdipFillPath", graphics, brush, path) != 0 {
+		return false
+	}
+	if fillColor == borderColor {
+		return true
+	}
+	if call(gdiplus, "GdipCreatePen1", argb(borderColor), floatArg(1), 2, ptr(&pen)) != 0 {
+		return false
+	}
+	defer call(gdiplus, "GdipDeletePen", pen)
+	return call(gdiplus, "GdipDrawPath", graphics, pen, path) == 0
 }
 
 func copyUTF16(dst []uint16, s string) {

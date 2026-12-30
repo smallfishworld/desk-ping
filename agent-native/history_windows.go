@@ -53,11 +53,13 @@ func loadHistory(path string) (inbox, error) {
 
 const maxHistoryRawBytes = 12 << 20 // Keep headroom under the 16 MiB DPAPI blob limit.
 
-func (h inbox) save(path string) error {
+func (h inbox) save(path string) error { _, err := h.saveRetained(path); return err }
+
+func (h inbox) saveRetained(path string) (inbox, error) {
 	trimmed := h
 	raw, err := json.Marshal(trimmed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for len(raw) > maxHistoryRawBytes && len(trimmed) > 1 {
 		nextLen := len(trimmed) * 3 / 4
@@ -67,12 +69,15 @@ func (h inbox) save(path string) error {
 		trimmed = trimmed[:nextLen]
 		raw, err = json.Marshal(trimmed)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	data, err := protectHistory(raw, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return atomicWrite(path, data)
+	if err = atomicWrite(path, data); err != nil {
+		return nil, err
+	}
+	return trimmed, nil
 }

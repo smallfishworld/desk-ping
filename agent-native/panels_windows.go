@@ -15,6 +15,8 @@ import (
 type settingsWindow struct {
 	hwnd, info, host, port, duration, historyDays, sound, sysNotify, result, test, save, headerTitle, headerSub uintptr
 	pending                                                                                                     *probeOutcome
+	soundOn, mirrorOn                                                                                           bool
+	cancelBtn                                                                                                   uintptr
 }
 
 type probeOutcome struct {
@@ -78,20 +80,51 @@ func (t *tray) panel(title string, width, height int) uintptr {
 
 func (t *tray) panelTheme(title string, width, height int, darkTitlebar bool) uintptr {
 	inst := call(kernel, "GetModuleHandleW", 0)
-	d := func(n int) int { return n * int(t.dpi) / 96 }
-	style := uintptr(0x02ca0000) // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
-	area := rect{Right: int32(d(width)), Bottom: int32(d(height))}
-	call(user32, "AdjustWindowRect", ptr(&area), style, 0)
-	h := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style,
-		uintptr(0x80000000), 0, int(area.Right-area.Left), int(area.Bottom-area.Top), 0, 0, inst, 0)
-	applyWindowChromeTheme(h, t.bigIcon, t.smallIcon, darkTitlebar)
-	return h
+	mon := call(user32, "MonitorFromWindow", call(user32, "GetForegroundWindow"), 2)
+	work := monitorWork(mon)
+	dpi := dpiForMonitor(mon, t.dpi)
+	w, h := int32(width)*dpi/96, (int32(height)+titleHeight)*dpi/96
+	style := uintptr(0x820A0000) // WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX
+	if width == int(panelBaseCenterW) {
+		style |= 0x00050000
+	} // resizable and maximizable notification center
+	if work.Right > work.Left {
+		if width != int(panelBaseCenterW) && h > work.Bottom-work.Top {
+			style |= 0x00200000
+		}
+		w = min(w, work.Right-work.Left)
+		h = min(h, work.Bottom-work.Top)
+	}
+	x, y := work.Left+(work.Right-work.Left-w)/2, work.Top+(work.Bottom-work.Top-h)/2
+	hwnd := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style, x, y, w, h, 0, 0, inst, 0)
+	if hwnd != 0 {
+		m := &panelMetrics{title: title}
+		m.updateFonts(dpiForWindow(hwnd, dpi))
+		panels[hwnd] = m
+		applyWindowChromeTheme(hwnd, t.bigIcon, t.smallIcon, darkTitlebar)
+	}
+	return hwnd
 }
 
 func (t *tray) controlFont(parent uintptr, class, title string, style, font uintptr, id, x, y, width, height int) uintptr {
-	d := func(n int) int { return n * int(t.dpi) / 96 }
+	m := panels[parent]
+	dpi := t.dpi
+	role := 0
+	switch font {
+	case t.fontBold:
+		role = 1
+	case t.fontTitle:
+		role = 2
+	case t.fontSmall:
+		role = 3
+	}
+	if m != nil {
+		dpi = m.dpi
+		font = m.fonts[role]
+	}
+	d := func(n int) int { return n * int(dpi) / 96 }
 	h := call(user32, "CreateWindowExW", 0, ptr(utf16(class)), ptr(utf16(title)), style|0x50000000,
-		d(x), d(y), d(width), d(height), parent, id, call(kernel, "GetModuleHandleW", 0), 0)
+		d(x), d(y)+d(int(titleHeight)), d(width), d(height), parent, id, call(kernel, "GetModuleHandleW", 0), 0)
 	if font == 0 {
 		font = t.fontBody
 	}
@@ -99,6 +132,9 @@ func (t *tray) controlFont(parent uintptr, class, title string, style, font uint
 		font = call(gdi, "GetStockObject", 17)
 	}
 	send(h, 0x30, int(font), 1)
+	if m != nil {
+		m.controls = append(m.controls, panelControl{h, int32(x), int32(y), int32(width), int32(height), role})
+	}
 	return h
 }
 
@@ -154,13 +190,16 @@ func (t *tray) updateInfo() {
 			call(user32, "EnableWindow", h, 0)
 		}
 	}
+	if t.mirrorFailure != "" && t.pref.SystemNotify && t.options.pending == nil {
+		put(t.options.result, "Windows 同步暂不可用，自绘与本地历史照常（详见 mirror.log）。")
+	}
 	call(user32, "InvalidateRect", t.options.hwnd, 0, 0)
 }
 
 func (t *tray) showSettings() {
 	s := &t.options
 	if s.hwnd == 0 {
-		s.hwnd = t.panel("DeskPing · 网关与通知设置", 600, 506)
+		s.hwnd = t.panel("DeskPing · 设置", 600, int(panelBaseSettingsH))
 		if s.hwnd == 0 {
 			return
 		}
@@ -169,24 +208,22 @@ func (t *tray) showSettings() {
 		s.host = t.control(h, "Edit", t.cfg.Host, 0x00010080, 0, 42, 206, 344, 20)
 		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x00012080, 0, 412, 206, 146, 20)
 
-		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x00012080, 0, 42, 310, 240, 20)
-		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x00012080, 0, 316, 310, 242, 20)
+		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 470, 157, 96, 27)
+		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x00012080, 0, 460, 328, 62, 20)
 
-		s.sysNotify = t.control(h, "Button", "使用 Windows 系统通知（操作中心）", 0x10003, 0, 34, 354, 460, 24)
-		applyDarkCheckboxTheme(s.sysNotify)
-		if t.cfg.systemNotifyEnabled() {
-			send(s.sysNotify, 0xf1, 1, 0)
-		}
-		s.sound = t.control(h, "Button", "通知提示音（收到新通知时播放提示音）", 0x10003, 0, 34, 384, 460, 24)
-		applyDarkCheckboxTheme(s.sound)
-		if t.cfg.Sound {
-			send(s.sound, 0xf1, 1, 0)
-		}
-		s.result = t.controlFont(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, t.fontSmall, 0, 22, 430, 556, 20)
-		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 20, 458, 120, 34)
-		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 456, 458, 124, 34)
+		s.mirrorOn = t.cfg.systemNotifyEnabled()
+		s.soundOn = t.cfg.Sound
+		s.sysNotify = t.control(h, "Button", "同步未读到 Windows 通知中心", 0x0001000B, 25, 34, 365, 532, 42)
+		s.sound = t.control(h, "Button", "通知提示音", 0x0001000B, 26, 34, 413, 532, 42)
+		t.refreshSettingToggles()
+		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x00012080, 0, 460, 472, 62, 20)
+
+		s.result = t.controlFont(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, t.fontSmall, 0, 22, 516, 556, 34)
+		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 456, 558, 124, 34)
+		s.cancelBtn = t.control(h, "Button", "取消", 0x0001000B, 2, 366, 558, 80, 34)
 	}
 	t.updateInfo()
+	t.layoutPanel(s.hwnd)
 	raisePanel(s.hwnd)
 }
 
@@ -211,8 +248,8 @@ func (t *tray) checkOptions(save bool) {
 		return
 	}
 	next.HistoryDays = &days
-	next.Sound = send(s.sound, 0xf0, 0, 0) == 1
-	sysOn := send(s.sysNotify, 0xf0, 0, 0) == 1
+	next.Sound = s.soundOn
+	sysOn := s.mirrorOn
 	next.SystemNotify = &sysOn
 	p := provision.Parameters{Host: next.Host, Port: next.Port, Duration: next.Duration, Sound: next.Sound, TrustCode: next.TrustCode}
 	if _, err := p.Validate(); err != nil {
@@ -272,20 +309,14 @@ func (t *tray) applyClientPolicy(p clientPolicy) {
 		}
 	}
 	t.pruneHistory()
+	t.scheduleHistorySave()
 	t.renderCenterHeader()
 	if t.options.hwnd != 0 {
 		put(t.options.duration, strconv.Itoa(t.pref.Duration))
 		put(t.options.historyDays, strconv.Itoa(t.pref.HistoryDays))
-		soundVal := 0
-		if t.pref.Sound {
-			soundVal = 1
-		}
-		sysVal := 0
-		if t.pref.SystemNotify {
-			sysVal = 1
-		}
-		send(t.options.sound, 0xf1, soundVal, 0)
-		send(t.options.sysNotify, 0xf1, sysVal, 0)
+		t.options.soundOn = t.pref.Sound
+		t.options.mirrorOn = t.pref.SystemNotify
+		t.refreshSettingToggles()
 		t.updateInfo()
 	}
 }
@@ -325,6 +356,7 @@ func (t *tray) applyProbe(out *probeOutcome) {
 	t.cfg, t.source = out.cfg, "个人设置"
 	t.pref = settings{Duration: t.cfg.Duration, Sound: t.cfg.Sound, SystemNotify: t.cfg.systemNotifyEnabled(), HistoryDays: t.cfg.historyRetentionDays()}
 	t.pruneHistory()
+	t.scheduleHistorySave()
 	t.renderCenterHeader()
 	if changed {
 		t.queue = nil
@@ -336,6 +368,15 @@ func (t *tray) applyProbe(out *probeOutcome) {
 
 func (t *tray) paintPanel(hwnd uintptr) {
 	paintBuffered(hwnd, func(dc uintptr, w, h int32) {
+		t.paintChrome(dc, hwnd, w)
+		saved := call(gdi, "SaveDC", dc)
+		if saved != 0 {
+			defer call(gdi, "RestoreDC", dc, saved)
+		}
+		call(gdi, "IntersectClipRect", dc, 0, t.px(titleHeight), w, h)
+		m := panels[hwnd]
+		call(gdi, "SetViewportOrgEx", dc, 0, t.px(titleHeight-m.scroll), 0)
+		h -= t.px(titleHeight - m.scroll)
 		if hwnd == t.center.hwnd {
 			t.paintCenterBackground(dc, w, h)
 			return
@@ -362,7 +403,7 @@ func (t *tray) paintPanel(hwnd uintptr) {
 			draw(dc, "配置局域网网关、系统通知方式、提示音与历史清理周期", rect{p(20), p(41), w - p(110), p(60)}, clrMuted, 0x0820)
 
 			online := strings.HasPrefix(t.status, "已连接 ")
-			stText, stBg, stFg, stDot := "连接中", clrWarnBg, clrWarning, clrWarnBar
+			stText, stBg, stFg, stDot := "未连接", clrWarnBg, clrWarning, clrWarnBar
 			if online {
 				stText, stBg, stFg, stDot = "已连接", clrSuccessBg, clrSuccess, clrSuccessBar
 			}
@@ -374,8 +415,13 @@ func (t *tray) paintPanel(hwnd uintptr) {
 
 			// Card 1: Connection Status Card
 			drawGradientRoundedBox(dc, rect{p(18), p(82), w - p(18), p(140)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			drawRoundedBox(dc, rect{p(34), p(95), p(66), p(127)}, p(7), clrPillBg, clrPillBg)
+			for _, offset := range []int32{0, 9} {
+				drawRoundedBox(dc, rect{p(41), p(103 + offset), p(59), p(110 + offset)}, p(2), clrPillFg, clrPillFg)
+				fillFast(dc, rect{p(43), p(105 + offset), p(51), p(108 + offset)}, clrPillBg)
+			}
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, t.status, rect{p(34), p(92), w - p(140), p(112)}, clrText, 0x8820)
+			draw(dc, t.status, rect{p(76), p(92), w - p(140), p(112)}, clrText, 0x8820)
 			last := "尚未连接"
 			if !t.connectedAt.IsZero() {
 				last = t.connectedAt.Format("15:04:05")
@@ -387,7 +433,7 @@ func (t *tray) paintPanel(hwnd uintptr) {
 				srcLabel = "受信绑定"
 			}
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, windowsUsername()+"  ·  "+srcLabel+"  ·  最近连接 "+last, rect{p(34), p(114), w - p(140), p(132)}, clrMuted, 0x8820)
+			draw(dc, windowsUsername()+"  ·  "+srcLabel+"  ·  最近连接 "+last, rect{p(76), p(114), w - p(140), p(132)}, clrMuted, 0x8820)
 
 			badgeTxt, badgeBg, badgeFg := "普通直连", clrNeutralBg, clrNeutralFg
 			if t.cfg.TrustCode != "" {
@@ -403,25 +449,52 @@ func (t *tray) paintPanel(hwnd uintptr) {
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
 			draw(dc, "网关连接", rect{p(34), p(162), p(200), p(180)}, clrText, 0x0820)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "网关主机名或 IP", rect{p(34), p(182), p(300), p(198)}, clrMuted, 0x0820)
-			draw(dc, "API / WS 端口", rect{p(404), p(182), w - p(34), p(198)}, clrMuted, 0x0820)
-			drawRoundedBox(dc, rect{p(34), p(200), p(394), p(232)}, p(8), clrInputBg, clrInputBdr)
-			drawRoundedBox(dc, rect{p(404), p(200), w - p(34), p(232)}, p(8), clrInputBg, clrInputBdr)
+			hostInput, portInput := settingsGatewayInputs(w * 96 / t.dpi)
+			draw(dc, "网关主机名或 IP", rect{p(hostInput.left), p(182), p(hostInput.right), p(198)}, clrMuted, 0x8820)
+			draw(dc, "API / WS 端口", rect{p(portInput.left), p(182), p(portInput.right), p(198)}, clrMuted, 0x0820)
+			drawRoundedBox(dc, rect{p(hostInput.left), p(200), p(hostInput.right), p(232)}, p(8), clrInputBg, clrInputBdr)
+			drawRoundedBox(dc, rect{p(portInput.left), p(200), p(portInput.right), p(232)}, p(8), clrInputBg, clrInputBdr)
 
 			// Card 3: Preferences
-			drawGradientRoundedBox(dc, rect{p(18), p(256), w - p(18), p(418)}, p(10), clrCard, clrCardBot, clrBorder, false)
+			drawGradientRoundedBox(dc, rect{p(18), p(256), w - p(18), p(506)}, p(10), clrCard, clrCardBot, clrBorder, false)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, "通知与记录偏好", rect{p(34), p(266), p(240), p(284)}, clrText, 0x0820)
+			draw(dc, "通知体验", rect{p(34), p(264), p(240), p(284)}, clrText, 0x0820)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+			draw(dc, "提醒方式", rect{p(34), p(287), w - p(160), p(306)}, clrText, 0x8820)
+			draw(dc, "浮窗显示时长", rect{p(34), p(319), w - p(170), p(339)}, clrText, 0x8820)
+			draw(dc, "历史记录保留", rect{p(34), p(463), w - p(170), p(483)}, clrText, 0x8820)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "自绘浮窗时长（3–60 秒）", rect{p(34), p(286), p(286), p(302)}, clrMuted, 0x0820)
-			draw(dc, "历史记录保留（1–3650 天）", rect{p(308), p(286), w - p(34), p(302)}, clrMuted, 0x0820)
-			drawRoundedBox(dc, rect{p(34), p(304), p(290), p(336)}, p(8), clrInputBg, clrInputBdr)
-			drawRoundedBox(dc, rect{p(308), p(304), w - p(34), p(336)}, p(8), clrInputBg, clrInputBdr)
-			fillFast(dc, rect{p(34), p(346), w - p(34), p(347)}, clrDivider)
+			draw(dc, "悬停时暂停倒计时", rect{p(34), p(304), w - p(160), p(319)}, clrMuted, 0x8820)
+			draw(dc, "适用于普通通知（3–60 秒）", rect{p(34), p(340), w - p(170), p(359)}, clrMuted, 0x8820)
+			draw(dc, "本地历史独立保留（1–3650 天）", rect{p(34), p(484), w - p(170), p(501)}, clrMuted, 0x8820)
+			r := rect{w - p(110), p(289), w - p(34), p(313)}
+			drawRoundedBox(dc, r, p(6), clrSuccessBg, clrSuccessBg)
+			draw(dc, "自绘卡片", r, clrSuccess, 0x0825)
+			for _, y := range []int32{315, 363, 411, 459} {
+				fillFast(dc, rect{p(34), p(y), w - p(34), p(y) + 1}, clrDivider)
+			}
+			for i, y := range []int32{322, 466} {
+				drawRoundedBox(dc, rect{w - p(148), p(y), w - p(34), p(y + 32)}, p(8), clrInputBg, clrInputBdr)
+				draw(dc, []string{"秒", "天"}[i], rect{w - p(66), p(y), w - p(40), p(y + 32)}, clrMuted, 0x0825)
+			}
+
 		}
 	})
 }
 
+func (t *tray) refreshSettingToggles() {
+	on := func(v bool) string {
+		if v {
+			return "开启"
+		}
+		return "关闭"
+	}
+	put(t.options.sysNotify, "同步未读到 Windows 通知中心（"+on(t.options.mirrorOn)+"）")
+	put(t.options.sound, "通知提示音（"+on(t.options.soundOn)+"）")
+	for _, h := range []uintptr{t.options.sysNotify, t.options.sound} {
+		call(user32, "InvalidateRect", h, 0, 0)
+	}
+}
 func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 	if dis == nil || dis.HDC == 0 || dis.CtlType != 4 {
 		return 0
@@ -431,6 +504,50 @@ func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 	pressed := (dis.ItemState & 1) != 0
 	disabled := (dis.ItemState & 4) != 0
 	label := value(dis.HwndItem)
+	if dis.CtlID != 25 && dis.CtlID != 26 && dis.ItemState&0x10 != 0 {
+		defer func() {
+			focus := rect{r.Left + p(3), r.Top + p(3), r.Right - p(3), r.Bottom - p(3)}
+			call(user32, "DrawFocusRect", dis.HDC, ptr(&focus))
+		}()
+	}
+	if dis.CtlID == 25 || dis.CtlID == 26 {
+		fillFast(dis.HDC, r, clrCardBot)
+		on := t.options.mirrorOn
+		if dis.CtlID == 26 {
+			on = t.options.soundOn
+		}
+		track := rect{r.Right - p(46), r.Top + p(11), r.Right - p(5), r.Top + p(31)}
+		c := clrBtnBorder
+		if on {
+			c = clrDotUnread
+		}
+		if disabled {
+			c = clrDisabledBg
+		}
+		drawRoundedBox(dis.HDC, track, p(20), c, c)
+		x := track.Left + p(9)
+		if on {
+			x = track.Right - p(9)
+		}
+		drawCircle(dis.HDC, x, (track.Top+track.Bottom)/2, p(6), clrText)
+		call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBody))
+		textColor := clrText
+		if disabled {
+			textColor = clrDisabledFg
+		}
+		draw(dis.HDC, label, rect{r.Left + 2, r.Top, r.Right - p(52), r.Top + p(21)}, textColor, 0x8824)
+		call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontSmall))
+		description := "静默保留未读消息，不重复弹系统横幅"
+		if dis.CtlID == 26 {
+			description = "收到新通知时只播放一次"
+		}
+		draw(dis.HDC, description, rect{r.Left + 2, r.Top + p(21), r.Right - p(52), r.Bottom}, clrMuted, 0x8824)
+		if dis.ItemState&0x10 != 0 {
+			focus := r
+			call(user32, "DrawFocusRect", dis.HDC, ptr(&focus))
+		}
+		return 1
+	}
 	fillFast(dis.HDC, r, clrBgBot)
 	if dis.CtlID == 22 { // 保存设置 (primary aurora gradient)
 		if disabled {
@@ -439,13 +556,13 @@ func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 			draw(dis.HDC, label, r, clrDisabledFg, 0x0825)
 			call(gdi, "SelectObject", dis.HDC, oldFont)
 		} else {
-			c1, c2, bdr := clrAccentTop, clrAccentEnd, clrAccent
+			c1, c2, bdr := clrDotUnread, clrDotUnread, clrDotUnread
 			if pressed {
 				c1, c2, bdr = clrAccentPrs, clrAccentEnd, clrAccentPrs
 			}
 			drawGradientRoundedBox(dis.HDC, r, p(8), c1, c2, bdr, true)
 			oldFont := call(gdi, "SelectObject", dis.HDC, t.fontOrStock(t.fontBold))
-			draw(dis.HDC, label, r, clrText, 0x0825)
+			draw(dis.HDC, label, r, clrInputBg, 0x0825)
 			call(gdi, "SelectObject", dis.HDC, oldFont)
 		}
 		return 1
@@ -470,6 +587,11 @@ func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 }
 
 func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
+	if r, ok := t.panelChromeMessage(hwnd, msg, w, l); ok {
+		return r
+	}
+	restore := t.usePanelMetrics(hwnd)
+	defer restore()
 	switch msg {
 	case 0x0014: // WM_ERASEBKGND
 		return 1
@@ -557,6 +679,13 @@ func (t *tray) panelProc(hwnd, msg, w, l uintptr) uintptr {
 			t.centerCommand(id, int(w>>16))
 		} else if id == 21 || id == 22 {
 			t.checkOptions(id == 22)
+		} else if id == 25 || id == 26 {
+			if id == 25 {
+				t.options.mirrorOn = !t.options.mirrorOn
+			} else {
+				t.options.soundOn = !t.options.soundOn
+			}
+			t.refreshSettingToggles()
 		}
 		return 0
 	}

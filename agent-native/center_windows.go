@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 type drawItemStruct struct {
@@ -20,12 +22,17 @@ type drawItemStruct struct {
 
 type centerWindow struct {
 	hwnd, list, body, search, open, readToggle, copyBtn, markAllBtn, clearBtn uintptr
+	settingsBtn                                                               uintptr
 	tabAll, tabUnread, tabAlert                                               uintptr
 	selected                                                                  string
 	filter                                                                    string // "", "unread", "alert"
 	query                                                                     string
 	visible                                                                   []int
 	copiedUntil                                                               time.Time
+	bodyHeight                                                                int32
+	bodyLineHeight                                                            int32
+	scrollDrag                                                                uintptr
+	scrollGrab                                                                int32
 }
 
 const (
@@ -39,6 +46,7 @@ const (
 	centerTabAlertID  = 17
 	centerSearchID    = 18
 	centerCopyID      = 19
+	centerSettingsID  = 20
 )
 
 func noticeLevelMeta(level string) (label string, fg, bg, bar uintptr) {
@@ -91,17 +99,18 @@ func (t *tray) fontOrStock(f uintptr) uintptr {
 	return call(gdi, "GetStockObject", 17)
 }
 
-func (t *tray) showCenter() {
+func (t *tray) showCenter() bool {
 	c := &t.center
 	if c.hwnd == 0 {
 		c.hwnd = t.panelTheme("DeskPing · 通知中心", 880, 580, true)
 		if c.hwnd == 0 {
-			return
+			return false
 		}
 		h := c.hwnd
 		// Header action buttons (owner-drawn rounded Fluent buttons)
 		c.markAllBtn = t.controlFont(h, "Button", "全部已读", 0x0001000B, t.fontBody, centerMarkAllID, 672, 18, 90, 32)
-		c.clearBtn = t.controlFont(h, "Button", "清空记录", 0x0001000B, t.fontBody, centerClearID, 772, 18, 90, 32)
+		c.clearBtn = t.controlFont(h, "Button", "清空记录", 0x0001000B, t.fontBody, centerClearID, 724, 18, 90, 32)
+		c.settingsBtn = t.controlFont(h, "Button", "设置", 0x0001000B, t.fontBody, centerSettingsID, 824, 18, 38, 32)
 
 		// Left master pane: segmented filter tabs + search + owner-drawn card list
 		c.tabAll = t.controlFont(h, "Button", "全部", 0x0001000B, t.fontSmall, centerTabAllID, 29, 95, 108, 24)
@@ -112,17 +121,34 @@ func (t *tray) showCenter() {
 		send(c.search, 0x1501, 1, ptr(utf16("搜索标题、来源或正文..."))) // EM_SETCUEBANNER
 
 		// WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT
-		c.list = t.control(h, "ListBox", "", 0x00200111, centerListID, 22, 170, 344, 386)
-		send(c.list, 0x01a0, 0, int(t.px(66))) // LB_SETITEMHEIGHT
+		c.list = t.control(h, "ListBox", "", 0x00010111, centerListID, 22, 170, 344, 386)
+		send(c.list, 0x01a0, 0, int(centerRowHeight(t.dpi))) // LB_SETITEMHEIGHT
 
 		// Right detail pane: borderless selectable body + footer buttons
-		c.body = t.controlFont(h, "Edit", "", 0x00200844, t.fontBody, 0, 404, 186, 442, 282)
+		c.body = t.controlFont(h, "Edit", "", 0x00010844, t.fontBody, 0, 404, int(centerBodyTop), 442, 282)
+		installCenterScrolling(c.body, false)
+		installCenterScrolling(c.list, true)
 		c.readToggle = t.controlFont(h, "Button", "标为未读", 0x0001000B, t.fontBody, centerReadToggle, 404, 522, 90, 32)
 		c.copyBtn = t.controlFont(h, "Button", "复制内容", 0x0001000B, t.fontBody, centerCopyID, 502, 522, 90, 32)
 		c.open = t.controlFont(h, "Button", "打开报告 ↗", 0x0001000B, t.fontBold, centerOpenID, 736, 522, 110, 32)
 	}
+	t.layoutPanel(c.hwnd)
 	t.renderHistory()
 	raisePanel(c.hwnd)
+	return call(user32, "IsWindow", c.hwnd) != 0 && call(user32, "IsWindowVisible", c.hwnd) != 0 &&
+		call(user32, "IsWindow", c.body) != 0 && call(user32, "IsWindowVisible", c.body) != 0
+}
+func (t *tray) showCenterFor(id string) bool {
+	if t.history.index(id) < 0 {
+		return false
+	}
+	t.center.selected = id
+	t.center.filter = ""
+	t.center.query = ""
+	if t.center.search != 0 {
+		put(t.center.search, "")
+	}
+	return t.showCenter() && t.center.selected == id
 }
 
 func (t *tray) centerFilterCounts() (total, unread, alert int) {
@@ -218,6 +244,7 @@ func (t *tray) renderCenterDetail() {
 			bodyText = "（无正文内容）"
 		}
 		put(c.body, bodyText)
+		t.layoutPanel(c.hwnd)
 		if t.history[i].Read {
 			put(c.readToggle, "标为未读")
 		} else {
@@ -242,6 +269,7 @@ func (t *tray) renderCenterDetail() {
 		msg = "当前筛选条件下没有匹配的通知。试试切换标签或清空搜索关键词。"
 	}
 	put(c.body, msg)
+	t.layoutPanel(c.hwnd)
 	put(c.readToggle, "标为未读")
 	call(user32, "EnableWindow", c.readToggle, 0)
 	call(user32, "EnableWindow", c.copyBtn, 0)
@@ -308,6 +336,7 @@ func (t *tray) centerCommand(id, event int) {
 				if idx >= 0 && idx < len(t.history) {
 					c.selected = t.history[idx].Notice.ID
 					if t.history.mark(c.selected) {
+						t.closeNoticeCard(c.selected)
 						t.scheduleHistorySave()
 						t.renderCenterHeader()
 						t.renderHistoryRow(idx)
@@ -316,9 +345,12 @@ func (t *tray) centerCommand(id, event int) {
 				}
 			}
 		}
+	case centerSettingsID:
+		t.showSettings()
 	case centerOpenID:
 		if i := t.history.index(c.selected); i >= 0 && t.open(t.history[i].Notice.URL) {
 			t.markRead(c.selected)
+			t.closeNoticeCard(c.selected)
 		}
 	case centerMarkAllID:
 		changed := false
@@ -329,6 +361,9 @@ func (t *tray) centerCommand(id, event int) {
 			}
 		}
 		if changed {
+			for len(t.cards) > 0 {
+				t.closeCard(t.cards[0])
+			}
 			t.historyChanged()
 		}
 	case centerClearID:
@@ -338,12 +373,18 @@ func (t *tray) centerCommand(id, event int) {
 				return
 			}
 			t.history, t.historyError = nil, false
+			for len(t.cards) > 0 {
+				t.closeCard(t.cards[0])
+			}
 			c.selected = ""
 			t.renderHistory()
 		}
 	case centerReadToggle:
 		if i := t.history.index(c.selected); i >= 0 {
 			t.history[i].Read = !t.history[i].Read
+			if t.history[i].Read {
+				t.closeNoticeCard(c.selected)
+			}
 			t.scheduleHistorySave()
 			t.renderCenterHeader()
 			t.renderHistoryRow(i)
@@ -397,6 +438,7 @@ func (t *tray) centerCommand(id, event int) {
 
 func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	p := t.px
+	dx := p(centerSplit(w*96/t.dpi) - 386)
 	c := &t.center
 	// Charcoal Aurora gradient obsidian canvas
 	fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
@@ -406,16 +448,16 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	drawFeatheredDivider(dc, 0, p(67), w, clrDivider, clrHeaderGlow)
 
 	// Header title + unread pill + subtitle
-	title := "通知中心"
+	total, unread, _ := t.centerFilterCounts()
+	title := fmt.Sprintf("%d 条未读", unread)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
 	draw(dc, title, rect{p(20), p(12), p(200), p(38)}, clrText, 0x0820)
 	titleW := measureTextWidth(dc, t.fontOrStock(t.fontTitle), title)
 
-	total, unread, _ := t.centerFilterCounts()
-	pillText := "已全部读完"
+	pillText := "离线"
 	pillBg, pillFg := clrNeutralBg, clrMuted
-	if unread > 0 {
-		pillText = fmt.Sprintf("%d 未读", unread)
+	if strings.HasPrefix(t.status, "已连接 ") {
+		pillText = "● 在线"
 		pillBg, pillFg = clrPillBg, clrPillFg
 	}
 	pillW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), pillText) + p(16)
@@ -429,7 +471,7 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	if days <= 0 {
 		days = t.cfg.historyRetentionDays()
 	}
-	sub := fmt.Sprintf("共 %d 条本地加密记录  ·  自动清理 %d 天前", total, days)
+	sub := fmt.Sprintf("历史记录保存在本机 · 自动清理 %d 天前", days)
 	subClr := clrMuted
 	if t.historyError {
 		sub = "本地记录读写失败，当前仅保存在内存"
@@ -438,38 +480,31 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	draw(dc, sub, rect{p(20), p(41), p(650), p(60)}, subClr, 0x0820)
 
-	// Left master card + elevated top filter area + recessed filter track + dark search input + divider
-	drawGradientRoundedBox(dc, rect{p(16), p(82), p(372), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
-	fillGradient(dc, rect{p(17), p(83), p(371), p(165)}, clrCardAlt, clrCardAltBot, false)
-	drawRoundedBox(dc, rect{p(26), p(92), p(362), p(122)}, p(8), clrTrackBg, clrTrackBg)
-	drawRoundedBox(dc, rect{p(26), p(129), p(362), p(158)}, p(8), clrInputBg, clrInputBdr)
-	fillFast(dc, rect{p(17), p(165), p(371), p(166)}, clrDivider)
-
-	// Right detail card + elevated header strip + footer divider
-	drawGradientRoundedBox(dc, rect{p(386), p(82), w - p(16), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
-	fillGradient(dc, rect{p(387), p(83), w - p(17), p(177)}, clrCardAlt, clrCardAltBot, false)
-	fillFast(dc, rect{p(387), p(510), w - p(17), p(511)}, clrDivider)
-
+	// A single outer card and a continuous vertical divider.
+	drawRoundedBox(dc, rect{p(16), p(82), w - p(16), h - p(38)}, p(9), clrCard, clrBorder)
+	fillFast(dc, rect{p(379) + dx, p(83), p(380) + dx, h - p(39)}, clrDivider)
+	drawRoundedBox(dc, rect{p(26), p(129), p(362) + dx, p(158)}, p(6), clrInputBg, clrInputBdr)
+	fillFast(dc, rect{p(380) + dx, h - p(92), w - p(17), h - p(91)}, clrDivider)
+	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+	statusColor := clrMuted
+	if strings.HasPrefix(t.status, "已连接 ") {
+		statusColor = clrDotUnread
+	}
+	drawCircle(dc, p(23), h-p(20), p(3), statusColor)
+	draw(dc, t.status, rect{p(34), h - p(33), w - p(150), h - p(7)}, clrMuted, 0x8824)
+	draw(dc, fmt.Sprintf("本机记录 %d 条", total), rect{w - p(145), h - p(33), w - p(20), h - p(7)}, clrMuted, 0x0826)
+	t.paintCenterScrollIndicators(dc)
 	// Detail structured header & optional URL pill
 	if i := t.history.index(c.selected); i >= 0 {
 		n := t.history[i].Notice
 		lbl, fg, bg, bar := noticeLevelMeta(n.Level)
 		// Level badge with colored dot
 		lblW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), lbl)
-		badgeR := rect{p(404), p(96), p(404) + lblW + p(26), p(118)}
+		badgeR := rect{p(404) + dx, p(96), p(404) + dx + lblW + p(26), p(118)}
 		drawRoundedBox(dc, badgeR, p(11), bg, bg)
 		drawCircle(dc, badgeR.Left+p(10), (badgeR.Top+badgeR.Bottom)/2, p(3), bar)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 		draw(dc, lbl, rect{badgeR.Left + p(18), badgeR.Top, badgeR.Right - p(6), badgeR.Bottom}, fg, 0x0824)
-
-		// App badge (if present)
-		if app := strings.TrimSpace(n.App); app != "" {
-			appW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), app) + p(16)
-			appL := badgeR.Right + p(8)
-			appR := rect{appL, p(96), min(appL+appW, w-p(170)), p(118)}
-			drawRoundedBox(dc, appR, p(11), clrNeutralBg, clrNeutralBg)
-			draw(dc, app, rect{appR.Left + p(8), appR.Top, appR.Right - p(8), appR.Bottom}, clrNeutralFg, 0x8824)
-		}
 
 		// Right-aligned full timestamp
 		if !n.Received.IsZero() {
@@ -479,23 +514,27 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 
 		// Full title (up to 2 lines)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
-		draw(dc, n.Title, rect{p(404), p(126), w - p(34), p(172)}, clrText, 0x8810)
+		draw(dc, n.Title, rect{p(404) + dx, p(centerTitleTop), w - p(34), p(centerTitleBottom)}, clrText, 0x8810)
 
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+		draw(dc, "来源："+n.App, rect{p(404) + dx, p(centerTitleBottom), w - p(34), p(centerDetailDivider - 3)}, clrMuted, 0x8824)
 		// Header/body separator
-		fillFast(dc, rect{p(387), p(177), w - p(17), p(178)}, clrDivider)
+		fillFast(dc, rect{p(387) + dx, p(centerDetailDivider), w - p(17), p(centerDetailDivider) + 1}, clrDivider)
 
 		// URL info bar above footer
 		if u := reportURL(n.URL); u != "" {
-			urlBox := rect{p(404), p(476), w - p(34), p(502)}
+			urlTop := p(centerBodyTop) + c.bodyHeight + p(22)
+			draw(dc, "报告链接", rect{p(404) + dx, urlTop - p(17), w - p(34), urlTop}, clrMuted, 0x0824)
+			urlBox := rect{p(404) + dx, urlTop, w - p(34), urlTop + p(27)}
 			drawRoundedBox(dc, urlBox, p(8), clrInputBg, clrBorder)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, u, rect{urlBox.Left + p(10), urlBox.Top, urlBox.Right - p(66), urlBox.Bottom}, clrMuted, 0x8824)
+			draw(dc, "↗  "+u, rect{urlBox.Left + p(10), urlBox.Top, urlBox.Right - p(66), urlBox.Bottom}, clrDotUnread, 0x8824)
 			draw(dc, "可打开", rect{urlBox.Right - p(60), urlBox.Top, urlBox.Right - p(10), urlBox.Bottom}, clrDotUnread, 0x0826)
 		}
 	} else {
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-		draw(dc, "详情预览", rect{p(404), p(102), w - p(34), p(126)}, clrText, 0x0820)
-		fillFast(dc, rect{p(387), p(134), w - p(17), p(135)}, clrDivider)
+		draw(dc, "详情预览", rect{p(404) + dx, p(102), w - p(34), p(126)}, clrText, 0x0820)
+		fillFast(dc, rect{p(387) + dx, p(134), w - p(17), p(135)}, clrDivider)
 	}
 }
 
@@ -524,7 +563,11 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	p := t.px
+	p := func(n int32) int32 { return n * h / centerRowDIP }
+	bodyFont, smallFont := t.fontOrStock(t.fontBody), t.fontOrStock(t.fontSmall)
+	if m := panels[t.center.hwnd]; m != nil && m.rowFonts[0] != 0 {
+		bodyFont, smallFont = m.rowFonts[0], m.rowFonts[1]
+	}
 
 	// Buffer each row off-screen for flicker-free scrolling
 	drawRow := func(dc uintptr, rw, rh int32) {
@@ -539,62 +582,33 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		item := t.history[idx]
 		n := item.Notice
 		selected := (dis.ItemState & 1) != 0 // ODS_SELECTED
-		_, fg, bg, bar := noticeLevelMeta(n.Level)
-
-		cardR := rect{p(4), p(3), rw - p(4), rh - p(3)}
+		label, fg, bg, _ := noticeLevelMeta(n.Level)
+		cardR := rect{p(4), p(1), rw - p(4), rh - p(1)}
 		if selected {
-			drawGradientRoundedBox(dc, cardR, p(10), clrSelBg, clrSelBg2, clrSelBorder, true)
+			drawRoundedBox(dc, cardR, p(6), clrSelBg, rgb(57, 86, 100))
+			drawRoundedBox(dc, rect{cardR.Left, cardR.Top + p(2), cardR.Left + p(3), cardR.Bottom - p(2)}, p(2), clrDotUnread, clrDotUnread)
 		} else {
-			drawGradientRoundedBox(dc, cardR, p(10), clrRowBg, clrCardBot, clrRowBorder, false)
+			fillFast(dc, rect{cardR.Left, cardR.Bottom - 1, cardR.Right, cardR.Bottom}, clrDivider)
 		}
-
-		// Left 3px level accent bar
-		barR := rect{cardR.Left + p(1), cardR.Top + p(9), cardR.Left + p(4), cardR.Bottom - p(9)}
-		drawRoundedBox(dc, barR, p(2), bar, bar)
-
-		// Row 1: unread dot + title + relative time
-		textL := cardR.Left + p(12)
+		font := smallFont
+		call(gdi, "SelectObject", dc, font)
+		badge := rect{cardR.Left + p(11), cardR.Top + p(9), cardR.Left + p(23) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
+		drawRoundedBox(dc, badge, p(5), bg, bg)
+		draw(dc, label, badge, fg, 0x0825)
+		draw(dc, formatRelativeTime(n.Received, time.Now()), rect{badge.Right + p(8), badge.Top, cardR.Right - p(10), badge.Bottom}, clrMuted, 0x8826)
+		textL := cardR.Left + p(11)
 		if !item.Read {
-			drawCircle(dc, textL+p(3), cardR.Top+p(17), p(3), clrDotUnread)
+			drawCircle(dc, textL+p(3), cardR.Top+p(43), p(3), clrDotUnread)
 			textL += p(12)
 		}
-		timeStr := formatRelativeTime(n.Received, time.Now())
-		timeW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), timeStr)
-		timeL := cardR.Right - p(10) - timeW
-		if timeL < textL+p(80) {
-			timeL = textL + p(80)
-		}
-		titleFont := t.fontOrStock(t.fontBody)
-		titleClr := clrTextSub
-		if !item.Read {
-			titleFont = t.fontOrStock(t.fontBold)
-			titleClr = clrText
-		}
-		call(gdi, "SelectObject", dc, titleFont)
-		cleanTitle := strings.Join(strings.Fields(n.Title), " ")
-		draw(dc, cleanTitle, rect{textL, cardR.Top + p(7), timeL - p(6), cardR.Top + p(27)}, titleClr, 0x8824) // DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
-
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, timeStr, rect{timeL, cardR.Top + p(7), cardR.Right - p(10), cardR.Top + p(27)}, clrMuted, 0x0826)
-
-		// Row 2: single-line body preview + source app pill
-		previewL := cardR.Left + p(12)
-		previewR := cardR.Right - p(10)
-		if app := strings.TrimSpace(n.App); app != "" {
-			appW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), app) + p(12)
-			if appW > p(110) {
-				appW = p(110)
-			}
-			appBox := rect{cardR.Right - p(10) - appW, cardR.Top + p(33), cardR.Right - p(10), cardR.Top + p(51)}
-			drawRoundedBox(dc, appBox, p(6), bg, bg)
-			draw(dc, app, rect{appBox.Left + p(5), appBox.Top, appBox.Right - p(5), appBox.Bottom}, fg, 0x8825)
-			previewR = appBox.Left - p(8)
-		}
+		call(gdi, "SelectObject", dc, bodyFont)
+		draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
+		call(gdi, "SelectObject", dc, font)
 		preview := strings.Join(strings.Fields(n.Body), " ")
 		if preview == "" {
 			preview = "（无正文内容）"
 		}
-		draw(dc, preview, rect{previewL, cardR.Top + p(33), previewR, cardR.Top + p(51)}, clrMuted, 0x8824)
+		draw(dc, preview, rect{cardR.Left + p(11), cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
 	}
 
 	memDC := call(gdi, "CreateCompatibleDC", dis.HDC)
@@ -633,6 +647,12 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 	pressed := (dis.ItemState & 1) != 0  // ODS_SELECTED
 	disabled := (dis.ItemState & 4) != 0 // ODS_DISABLED
 	label := value(dis.HwndItem)
+	if dis.CtlID == centerSettingsID {
+		label = "⚙"
+	}
+	if dis.CtlID == centerMarkAllID {
+		label = "✓ " + label
+	}
 	if dis.CtlID == centerCopyID && !t.center.copiedUntil.IsZero() && time.Now().After(t.center.copiedUntil) {
 		t.center.copiedUntil = time.Time{}
 		label = "复制内容"
@@ -645,7 +665,7 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 
 	switch dis.CtlID {
 	case centerTabAllID, centerTabUnreadID, centerTabAlertID:
-		parentBg = clrTrackBg
+		parentBg = clrCard
 		radius = p(6)
 		font = t.fontOrStock(t.fontSmall)
 		active := (dis.CtlID == centerTabAllID && t.center.filter == "") ||
@@ -657,7 +677,7 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 		} else if pressed {
 			fillTop, fillBot, borderClr, textClr = clrDivider, clrDivider, clrDivider, clrText
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrTrackBg, clrTrackBg, clrTrackBg, clrMuted
+			fillTop, fillBot, borderClr, textClr = clrCard, clrCard, clrCard, clrMuted
 		}
 	case centerOpenID:
 		parentBg = clrCardBot
@@ -666,9 +686,9 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 		if disabled {
 			fillTop, fillBot, borderClr, textClr = clrDisabledBg, clrDisabledBg, clrDivider, clrDisabledFg
 		} else if pressed {
-			fillTop, fillBot, borderClr, textClr = clrAccentPrs, clrAccentEnd, clrAccentPrs, clrText
+			fillTop, fillBot, borderClr, textClr = rgb(76, 180, 166), rgb(76, 180, 166), rgb(76, 180, 166), rgb(16, 36, 38)
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrAccentTop, clrAccentEnd, clrAccent, clrText
+			fillTop, fillBot, borderClr, textClr = clrDotUnread, clrDotUnread, clrDotUnread, rgb(16, 36, 38)
 		}
 	case centerClearID:
 		parentBg = clrHeader
@@ -704,4 +724,134 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 	oldFont := call(gdi, "SelectObject", dis.HDC, font)
 	draw(dis.HDC, label, r, textClr, 0x0825)
 	call(gdi, "SelectObject", dis.HDC, oldFont)
+}
+
+// Native controls retain selection, keyboard navigation and clipboard handling.
+// Their wheel scroll is explicit because the legacy light nonclient scrollbar is absent.
+var centerWheelRemainder = map[uintptr]int{}
+
+var centerScrollCallback = syscall.NewCallback(func(hwnd, msg, w, l, id, data uintptr) uintptr {
+	if msg == 0x020A {
+		delta := int(int16(w >> 16))
+		step, remainder := centerWheelStep(centerWheelRemainder[hwnd], delta)
+		centerWheelRemainder[hwnd] = remainder
+		if step == 0 {
+			return 0
+		}
+		if data == 1 {
+			top := int32(send(hwnd, 0x018e, 0, 0))
+			count := int32(send(hwnd, 0x018b, 0, 0))
+			var client rect
+			call(user32, "GetClientRect", hwnd, ptr(&client))
+			rowHeight := int32(send(hwnd, 0x01a1, 0, 0))
+			page := max(1, client.Bottom/max(1, rowHeight))
+			send(hwnd, 0x0197, int(centerListTop(count, page, top, int32(step))), 0)
+		} else {
+			send(hwnd, 0x00b6, 0, -step)
+		}
+		call(user32, "InvalidateRect", call(user32, "GetParent", hwnd), 0, 0)
+		return 0
+	}
+	if msg == 0x0082 {
+		delete(centerWheelRemainder, hwnd)
+	}
+	ret := call(comctl, "DefSubclassProc", hwnd, msg, w, l)
+	if msg == 0x0100 || msg == 0x0202 || msg == 0x0200 && w&1 != 0 {
+		call(user32, "InvalidateRect", call(user32, "GetParent", hwnd), 0, 0)
+	}
+	return ret
+})
+
+func installCenterScrolling(hwnd uintptr, list bool) {
+	data := 0
+	if list {
+		data = 1
+	}
+	call(comctl, "SetWindowSubclass", hwnd, centerScrollCallback, 1, data)
+}
+
+type centerScrollGeometry struct {
+	hwnd                           uintptr
+	list                           bool
+	track                          rect
+	count, top, page, offset, size int32
+}
+
+func (t *tray) centerScrollGeometry(hwnd uintptr, list bool) centerScrollGeometry {
+	g := centerScrollGeometry{hwnd: hwnd, list: list}
+	if hwnd == 0 {
+		return g
+	}
+	var r rect
+	call(user32, "GetWindowRect", hwnd, ptr(&r))
+	call(user32, "MapWindowPoints", 0, t.center.hwnd, ptr(&r), 2)
+	g.track = rect{r.Right + t.px(1), r.Top, r.Right + t.px(10), r.Bottom}
+	unit := max(t.px(16), t.center.bodyLineHeight)
+	g.count, g.top = int32(send(hwnd, 0x00ba, 0, 0)), int32(send(hwnd, 0x00ce, 0, 0))
+	if list {
+		g.count, g.top = int32(send(hwnd, 0x018b, 0, 0)), int32(send(hwnd, 0x018e, 0, 0))
+		unit = int32(send(hwnd, 0x01a1, 0, 0))
+	}
+	g.page = max(1, (r.Bottom-r.Top)/max(1, unit))
+	g.offset, g.size = centerThumb(g.count, g.top, g.page, r.Bottom-r.Top, t.px(20))
+	return g
+}
+func (t *tray) paintCenterScrollIndicators(dc uintptr) {
+	for _, g := range []centerScrollGeometry{t.centerScrollGeometry(t.center.body, false), t.centerScrollGeometry(t.center.list, true)} {
+		if g.size > 0 {
+			top := g.track.Top - t.px(titleHeight)
+			drawRoundedBox(dc, rect{g.track.Left + t.px(2), top + g.offset, g.track.Right - t.px(3), top + g.offset + g.size}, t.px(2), rgb(66, 87, 103), rgb(66, 87, 103))
+		}
+	}
+}
+func (t *tray) centerScrollMouse(msg uintptr, mouse point) bool {
+	c := &t.center
+	if msg == 0x0215 {
+		c.scrollDrag = 0
+		return false
+	} // WM_CAPTURECHANGED
+	if msg == 0x0202 && c.scrollDrag != 0 {
+		c.scrollDrag = 0
+		call(user32, "ReleaseCapture")
+		return true
+	}
+	for _, g := range []centerScrollGeometry{t.centerScrollGeometry(c.body, false), t.centerScrollGeometry(c.list, true)} {
+		if g.size <= 0 {
+			continue
+		}
+		if msg == 0x0201 && mouse.X >= g.track.Left && mouse.X < g.track.Right && mouse.Y >= g.track.Top && mouse.Y < g.track.Bottom {
+			c.scrollDrag = g.hwnd
+			c.scrollGrab = g.size / 2
+			if mouse.Y >= g.track.Top+g.offset && mouse.Y < g.track.Top+g.offset+g.size {
+				c.scrollGrab = mouse.Y - g.track.Top - g.offset
+			}
+			call(user32, "SetCapture", c.hwnd)
+		} else if msg != 0x0200 || c.scrollDrag != g.hwnd {
+			continue
+		}
+		next := centerThumbPosition(g.count, g.page, g.track.Bottom-g.track.Top, g.size, mouse.Y-g.track.Top-c.scrollGrab)
+		if g.list {
+			send(g.hwnd, 0x0197, int(next), 0)
+		} else {
+			send(g.hwnd, 0x00b6, 0, int(next-g.top))
+		}
+		call(user32, "InvalidateRect", c.hwnd, 0, 0)
+		return true
+	}
+	return false
+}
+func (t *tray) fitCenterBody(m *panelMetrics, maxHeight int32) int32 {
+	var sz struct{ X, Y int32 }
+	dc := call(user32, "GetDC", t.center.body)
+	if dc != 0 {
+		old := call(gdi, "SelectObject", dc, m.fonts[0])
+		value := utf16("国Ag")
+		call(gdi, "GetTextExtentPoint32W", dc, ptr(value), 3, uintptr(unsafe.Pointer(&sz)))
+		call(gdi, "SelectObject", dc, old)
+		call(user32, "ReleaseDC", t.center.body, dc)
+	}
+	lineHeight := max(m.px(16), sz.Y)
+	t.center.bodyLineHeight = lineHeight
+	lines := int32(send(t.center.body, 0x00ba, 0, 0))
+	return centerBodyHeight(lines, lineHeight, maxHeight, m.px(6))
 }

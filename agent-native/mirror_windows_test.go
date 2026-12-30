@@ -1,0 +1,68 @@
+package main
+
+import "testing"
+
+func TestReadBeforeMirrorWorkerConsumesSnapshot(t *testing.T) {
+	tr := &tray{mirrorReady: true, mirrorDesired: map[string]string{}, saveSig: make(chan struct{}, 1), pref: settings{SystemNotify: true}}
+	tr.history.add(notice{ID: "a", Title: "A", URL: "http://example.invalid/a"})
+	tr.offerMirror("a")
+	tr.scheduleHistorySave()
+	a := tr.history[0].ShellTag
+	if tr.pendingMirror[a] == nil || tr.pendingSave.mirrorIndex(a) < 0 {
+		t.Fatal("publication not paired with history snapshot")
+	}
+	tr.history.add(notice{ID: "b", Title: "B", URL: "http://example.invalid/b"})
+	tr.offerMirror("b")
+	if !tr.history.mark("a") {
+		t.Fatal("unable to mark a")
+	}
+	tr.scheduleHistorySave()
+	b := tr.history[0].ShellTag
+	if tr.pendingMirror[a] != nil || tr.pendingMirror[b] == nil {
+		t.Fatal("read before worker consumption resurrected or removed peer")
+	}
+	tr.history[tr.history.index("a")].Read = false
+	tr.scheduleHistorySave()
+	if tr.pendingMirror[a] != nil {
+		t.Fatal("marking unread must not republish")
+	}
+	tr.pref.SystemNotify = false
+	tr.scheduleHistorySave()
+	if tr.pendingMirror[b] != nil {
+		t.Fatal("disabled policy must remove outstanding mirror")
+	}
+}
+func TestCenterSplitFitsNarrowViewport(t *testing.T) {
+	for _, w := range []int32{600, 700, 880, 1000, 1920} {
+		left := centerSplit(w)
+		if left < 230 || left > 386 || w-left < 250 {
+			t.Fatalf("unsafe split for %d: %d", w, left)
+		}
+	}
+}
+
+func TestMirrorSettingPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hr      uintptr
+		setting int32
+		allowed bool
+	}{
+		{"enabled", 0, 0, true},
+		{"success-status", 1, 0, true},
+		{"app-disabled", 0, 1, false},
+		{"user-disabled", 0, 2, false},
+		{"policy-disabled", 0, 3, false},
+		{"manifest-disabled", 0, 4, false},
+		{"unknown-setting", 0, 5, false},
+		{"no-setting-entry", 0x80070490, 0, true},
+		{"access-denied", 0x80070005, 0, false},
+		{"generic-failure", 0x80004005, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mirrorSettingPermission(tc.hr, tc.setting) == nil; got != tc.allowed {
+				t.Fatalf("allowed=%v want %v", got, tc.allowed)
+			}
+		})
+	}
+}

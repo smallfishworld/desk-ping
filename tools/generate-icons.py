@@ -402,8 +402,11 @@ def main():
         (ROOT / "agent-native" / "cmd" / "configurator", build_version_info("DeskPing Configurator", "DeskPing", "DeskPingConfigurator.exe")),
     ]
     for target, version_bytes in targets:
-        (target / "rsrc_windows_amd64.syso").write_bytes(build_rsrc_coff(0x8664, images, manifest_bytes, version_bytes))
-        (target / "rsrc_windows_386.syso").write_bytes(build_rsrc_coff(0x014C, images, manifest_bytes, version_bytes))
+        target_manifest = manifest_bytes
+        if target == ROOT / "agent-native":
+            target_manifest = MANIFEST_XML.replace(">true</dpiAware>", ">true/pm</dpiAware>\n      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2, PerMonitor</dpiAwareness>").encode("utf-8")
+        (target / "rsrc_windows_amd64.syso").write_bytes(build_rsrc_coff(0x8664, images, target_manifest, version_bytes))
+        (target / "rsrc_windows_386.syso").write_bytes(build_rsrc_coff(0x014C, images, target_manifest, version_bytes))
     print(f"Generated SVG ({len(DESKPING_SVG)} B), ICO ({len(ico_bytes)} B), icon.ts, and 4 Windows .syso files.")
 
 
