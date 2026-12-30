@@ -853,9 +853,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			case 0x21: // WM_MOUSEACTIVATE, consume no focus but allow click.
 				return 3
 			case wmLButtonUp:
-				width, _ := t.size(c.n)
+				var area rect
+				call(user32, "GetClientRect", c.wnd, ptr(&area))
 				x, y := int32(int16(l&0xffff)), int32(int16((l>>16)&0xffff))
-				if x >= width-t.cardPx(40) && y <= t.cardPx(32) {
+				if notificationHeaderGeometry(area.Right, dpiForWindow(c.wnd, t.dpi)).closes(x, y) {
 					t.closeCard(c)
 				} else if c.n.URL != "" && t.open(c.n.URL) {
 					t.markRead(c.n.ID)
@@ -1230,12 +1231,13 @@ func (t *tray) paint(c *card) {
 		}
 
 		// Time + close X on top right
+		header := notificationHeaderGeometry(w, t.dpi)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
 		draw(dc, "×", rect{w - p(28), p(9), w - p(8), p(30)}, clrTextSub, single|1)
 		if c.n.sticky() {
-			drawMenuGlyph(dc, 6, w-p(48), p(13), p(12), bar)
+			drawMenuGlyph(dc, 6, header.pinLeft, p(13), header.pinSize, bar)
 		} else if !c.n.Received.IsZero() {
-			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{w - p(96), p(11), w - p(30), p(29)}, clrMuted, single|2)
+			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(11), header.timeRight, p(29)}, clrMuted, single|2)
 		}
 
 		// Title & body

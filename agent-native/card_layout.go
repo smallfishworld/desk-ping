@@ -16,3 +16,17 @@ func noticeCardHeight(body string) int32 {
 	}
 	return 126 + min(84, max(28, lines*18))
 }
+
+type cardHeaderGeometry struct {
+	closeLeft, closeBottom, pinLeft, pinSize, timeLeft, timeRight int32
+}
+
+func notificationHeaderGeometry(width, dpi int32) cardHeaderGeometry {
+	p := func(n int32) int32 { return n * dpi / 96 }
+	closeLeft := width - p(40)
+	return cardHeaderGeometry{closeLeft, p(32), closeLeft - p(20), p(12), width - p(96), closeLeft - p(4)}
+}
+
+func (g cardHeaderGeometry) closes(x, y int32) bool {
+	return x >= g.closeLeft && y <= g.closeBottom
+}

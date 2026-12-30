@@ -17,3 +17,15 @@ func TestNoticeCardHeight(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationHeaderGeometry(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192} {
+		for _, width := range []int32{250, 420, 800} {
+			w := width * dpi / 96
+			g := notificationHeaderGeometry(w, dpi)
+			if g.closes(g.pinLeft, 13*dpi/96) || g.closes(g.pinLeft+g.pinSize, 25*dpi/96) || !g.closes(g.closeLeft, g.closeBottom) || g.closes(g.closeLeft-1, g.closeBottom) || g.timeRight >= g.closeLeft {
+				t.Fatalf("width=%d dpi=%d: %+v", width, dpi, g)
+			}
+		}
+	}
+}

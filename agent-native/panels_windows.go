@@ -449,10 +449,11 @@ func (t *tray) paintPanel(hwnd uintptr) {
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
 			draw(dc, "网关连接", rect{p(34), p(162), p(200), p(180)}, clrText, 0x0820)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "网关主机名或 IP", rect{p(34), p(182), p(300), p(198)}, clrMuted, 0x0820)
-			draw(dc, "API / WS 端口", rect{p(404), p(182), w - p(34), p(198)}, clrMuted, 0x0820)
-			drawRoundedBox(dc, rect{p(34), p(200), p(394), p(232)}, p(8), clrInputBg, clrInputBdr)
-			drawRoundedBox(dc, rect{p(404), p(200), w - p(34), p(232)}, p(8), clrInputBg, clrInputBdr)
+			hostInput, portInput := settingsGatewayInputs(w * 96 / t.dpi)
+			draw(dc, "网关主机名或 IP", rect{p(hostInput.left), p(182), p(hostInput.right), p(198)}, clrMuted, 0x8820)
+			draw(dc, "API / WS 端口", rect{p(portInput.left), p(182), p(portInput.right), p(198)}, clrMuted, 0x0820)
+			drawRoundedBox(dc, rect{p(hostInput.left), p(200), p(hostInput.right), p(232)}, p(8), clrInputBg, clrInputBdr)
+			drawRoundedBox(dc, rect{p(portInput.left), p(200), p(portInput.right), p(232)}, p(8), clrInputBg, clrInputBdr)
 
 			// Card 3: Preferences
 			drawGradientRoundedBox(dc, rect{p(18), p(256), w - p(18), p(506)}, p(10), clrCard, clrCardBot, clrBorder, false)

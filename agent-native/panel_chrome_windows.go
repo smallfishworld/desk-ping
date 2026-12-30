@@ -189,10 +189,13 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 		} else {
 			dx := w - 600
 			switch c.hwnd {
-			case t.options.host:
-				cw = max(60, cw+dx)
-			case t.options.port:
-				x += dx
+			case t.options.host, t.options.port:
+				host, port := settingsGatewayInputs(w)
+				input := host
+				if c.hwnd == t.options.port {
+					input = port
+				}
+				x, cw = input.editLeft(), input.editWidth()
 			case t.options.historyDays, t.options.duration, t.options.test:
 				x += dx
 			case t.options.result, t.options.sysNotify, t.options.sound:
