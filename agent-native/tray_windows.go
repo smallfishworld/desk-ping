@@ -777,10 +777,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			return 0
 		case wmTray:
 			switch l & 0xffff {
-			case wmLButtonUp, 0x0400: // WM_LBUTTONUP / NIN_SELECT
+			case wmLButtonUp, 0x0400, 0x0401: // WM_LBUTTONUP / NIN_SELECT / NIN_KEYSELECT
 				t.showCenter()
 			case wmRButtonUp, 0x007B: // WM_RBUTTONUP / WM_CONTEXTMENU
-				t.menu()
+				t.menu(l&0xffff == 0x007B)
 			}
 			return 0
 		case 0x007E, 0x001A: // WM_DISPLAYCHANGE / WM_SETTINGCHANGE
