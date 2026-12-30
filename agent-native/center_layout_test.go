@@ -49,3 +49,42 @@ func TestCenterThumbPosition(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestCenterDetailMinimum150DPI(t *testing.T) {
+	// Minimum 700×480 DIP, title bar is 40 DIP. At 150% the
+	// 14pt two-line title gets at least 78 native pixels.
+	px := func(dip int32) int32 { return dip * 144 / 96 }
+	const bodyArea int32 = 480 - 40
+	if px(centerTitleBottom-centerTitleTop) < 78 {
+		t.Fatal("two-line title clipped")
+	}
+	if centerDetailDivider <= centerTitleBottom || centerBodyTop <= centerDetailDivider {
+		t.Fatal("header overlap")
+	}
+	maxBody := centerBodyLimit(bodyArea, true)
+	if maxBody < 36 {
+		t.Fatal("long body inaccessible")
+	}
+	linkBottom := px(centerBodyTop) + px(maxBody) + px(22) + px(27)
+	if linkBottom > px(bodyArea-92) {
+		t.Fatal("report link overlaps footer")
+	}
+	if centerBodyLimit(bodyArea, false) <= maxBody {
+		t.Fatal("no-link body fails to use space")
+	}
+}
+
+func TestCenterListWheelBounds(t *testing.T) {
+	for _, c := range []struct{ count, page, top, step, want int32 }{
+		{100, 5, 90, -1000, 95},
+		{100, 5, 95, -3, 95},
+		{100, 5, 2, 20, 0},
+		{4, 5, 0, -100, 0},
+		{0, 5, 0, -3, 0},
+		{100, 5, 50, -3, 53},
+	} {
+		if got := centerListTop(c.count, c.page, c.top, c.step); got != c.want {
+			t.Fatalf("%+v got %d", c, got)
+		}
+	}
+}

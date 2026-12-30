@@ -125,7 +125,7 @@ func (t *tray) showCenter() bool {
 		send(c.list, 0x01a0, 0, int(t.px(88))) // LB_SETITEMHEIGHT
 
 		// Right detail pane: borderless selectable body + footer buttons
-		c.body = t.controlFont(h, "Edit", "", 0x00010844, t.fontBody, 0, 404, 186, 442, 282)
+		c.body = t.controlFont(h, "Edit", "", 0x00010844, t.fontBody, 0, 404, int(centerBodyTop), 442, 282)
 		installCenterScrolling(c.body, false)
 		installCenterScrolling(c.list, true)
 		c.readToggle = t.controlFont(h, "Button", "标为未读", 0x0001000B, t.fontBody, centerReadToggle, 404, 522, 90, 32)
@@ -514,16 +514,16 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 
 		// Full title (up to 2 lines)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
-		draw(dc, n.Title, rect{p(404) + dx, p(123), w - p(34), p(151)}, clrText, 0x8810)
+		draw(dc, n.Title, rect{p(404) + dx, p(centerTitleTop), w - p(34), p(centerTitleBottom)}, clrText, 0x8810)
 
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, "来源："+n.App, rect{p(404) + dx, p(151), w - p(34), p(174)}, clrMuted, 0x8824)
+		draw(dc, "来源："+n.App, rect{p(404) + dx, p(centerTitleBottom), w - p(34), p(centerDetailDivider - 3)}, clrMuted, 0x8824)
 		// Header/body separator
-		fillFast(dc, rect{p(387) + dx, p(177), w - p(17), p(178)}, clrDivider)
+		fillFast(dc, rect{p(387) + dx, p(centerDetailDivider), w - p(17), p(centerDetailDivider) + 1}, clrDivider)
 
 		// URL info bar above footer
 		if u := reportURL(n.URL); u != "" {
-			urlTop := p(186) + c.bodyHeight + p(22)
+			urlTop := p(centerBodyTop) + c.bodyHeight + p(22)
 			draw(dc, "报告链接", rect{p(404) + dx, urlTop - p(17), w - p(34), urlTop}, clrMuted, 0x0824)
 			urlBox := rect{p(404) + dx, urlTop, w - p(34), urlTop + p(27)}
 			drawRoundedBox(dc, urlBox, p(8), clrInputBg, clrBorder)
@@ -735,8 +735,13 @@ var centerScrollCallback = syscall.NewCallback(func(hwnd, msg, w, l, id, data ui
 			return 0
 		}
 		if data == 1 {
-			top := int(send(hwnd, 0x018e, 0, 0))
-			send(hwnd, 0x0197, max(0, top-step), 0)
+			top := int32(send(hwnd, 0x018e, 0, 0))
+			count := int32(send(hwnd, 0x018b, 0, 0))
+			var client rect
+			call(user32, "GetClientRect", hwnd, ptr(&client))
+			rowHeight := int32(send(hwnd, 0x01a1, 0, 0))
+			page := max(1, client.Bottom/max(1, rowHeight))
+			send(hwnd, 0x0197, int(centerListTop(count, page, top, int32(step))), 0)
 		} else {
 			send(hwnd, 0x00b6, 0, -step)
 		}

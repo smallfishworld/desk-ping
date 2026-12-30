@@ -161,10 +161,8 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				ch = max(34, h-214)
 			case t.center.body:
 				cw = max(50, w-split-61)
-				ch = max(36, h-353)
-				if i := t.history.index(t.center.selected); i < 0 || reportURL(t.history[i].Notice.URL) == "" {
-					ch = max(36, h-292)
-				}
+				i := t.history.index(t.center.selected)
+				ch = centerBodyLimit(h, i >= 0 && reportURL(t.history[i].Notice.URL) != "")
 			case t.center.open:
 				available := max(160, w-split-38)
 				cw = min(110, available/3)
@@ -205,7 +203,7 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 		var r rect
 		call(user32, "GetClientRect", t.center.body, ptr(&r))
 		t.center.bodyHeight = t.fitCenterBody(m, r.Bottom)
-		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(186+titleHeight), r.Right, t.center.bodyHeight, 1)
+		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right, t.center.bodyHeight, 1)
 	}
 	if center && t.center.list != 0 {
 		send(t.center.list, 0x01a0, 0, int(m.px(88)))

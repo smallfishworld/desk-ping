@@ -36,3 +36,27 @@ func centerThumbPosition(count, page, height, size, offset int32) int32 {
 	offset = max(0, min(offset, travel))
 	return int32(int64(offset) * int64(count-page) / int64(travel))
 }
+
+// Notification-center detail geometry, in logical 96-DPI units.
+// Two lines at size 14pt retain 52 DIP, with source, divider and body below.
+const (
+	centerTitleTop      int32 = 123
+	centerTitleBottom   int32 = 175
+	centerDetailDivider int32 = 201
+	centerBodyTop       int32 = 210
+)
+
+func centerBodyLimit(h int32, link bool) int32 {
+	reserve := int32(106)
+	if link {
+		reserve = 167
+	}
+	return max(0, h-centerBodyTop-reserve)
+}
+func centerListTop(count, page, top, step int32) int32 {
+	if count <= 0 {
+		return 0
+	}
+	last := max(0, count-max(1, page))
+	return int32(max(int64(0), min(int64(last), int64(top)-int64(step))))
+}
