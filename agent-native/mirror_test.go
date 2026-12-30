@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/xml"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -48,5 +49,39 @@ func TestMirrorIdentitySurvivesHistoryAndReadChanges(t *testing.T) {
 	}
 	if h.mirrorIndex("BAD") != -1 {
 		t.Fatal("invalid tag accepted")
+	}
+}
+
+func TestSweep5000HistoryEntries(t *testing.T) {
+	h, desired := largeMirrorFixture()
+	stale := staleMirrorTags(h, desired, true)
+	if len(stale) != 2500 {
+		t.Fatalf("stale count = %d", len(stale))
+	}
+	for _, tag := range stale {
+		idx := h.index(desired[tag])
+		if idx < 0 || !h[idx].Read {
+			t.Fatal("removed unread peer")
+		}
+	}
+	if n := len(staleMirrorTags(h, desired, false)); n != 5000 {
+		t.Fatalf("disabled count = %d", n)
+	}
+}
+
+func largeMirrorFixture() (inbox, map[string]string) {
+	h := make(inbox, 5000)
+	desired := make(map[string]string, len(h))
+	for i := range h {
+		id := fmt.Sprint(i)
+		h[i] = entry{Notice: notice{ID: id}, Read: i%2 == 0}
+		desired["tag"+id] = id
+	}
+	return h, desired
+}
+func BenchmarkSweep5000HistoryEntries(b *testing.B) {
+	h, desired := largeMirrorFixture()
+	for b.Loop() {
+		_ = staleMirrorTags(h, desired, true)
 	}
 }

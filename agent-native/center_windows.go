@@ -93,12 +93,12 @@ func (t *tray) fontOrStock(f uintptr) uintptr {
 	return call(gdi, "GetStockObject", 17)
 }
 
-func (t *tray) showCenter() {
+func (t *tray) showCenter() bool {
 	c := &t.center
 	if c.hwnd == 0 {
 		c.hwnd = t.panelTheme("DeskPing · 通知中心", 880, 580, true)
 		if c.hwnd == 0 {
-			return
+			return false
 		}
 		h := c.hwnd
 		// Header action buttons (owner-drawn rounded Fluent buttons)
@@ -127,6 +127,7 @@ func (t *tray) showCenter() {
 	t.layoutPanel(c.hwnd)
 	t.renderHistory()
 	raisePanel(c.hwnd)
+	return call(user32, "IsWindow", c.hwnd) != 0 && call(user32, "IsWindowVisible", c.hwnd) != 0
 }
 
 func (t *tray) centerFilterCounts() (total, unread, alert int) {

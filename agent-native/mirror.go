@@ -74,3 +74,22 @@ func mirrorXML(n notice, tag string) string {
 	}
 	return fmt.Sprintf("<toast launch=\"%s\"><visual><binding template=\"ToastGeneric\"><text>%s</text><text>%s</text></binding></visual><audio silent=\"true\"/></toast>", tag, esc(title, 120), esc(n.Body, 560))
 }
+
+// Build the unread set once, so each cleanup check is linear in history size.
+func staleMirrorTags(h inbox, desired map[string]string, enabled bool) []string {
+	unread := make(map[string]struct{}, len(h))
+	if enabled {
+		for _, item := range h {
+			if !item.Read {
+				unread[item.Notice.ID] = struct{}{}
+			}
+		}
+	}
+	var tags []string
+	for tag, id := range desired {
+		if _, ok := unread[id]; !ok {
+			tags = append(tags, tag)
+		}
+	}
+	return tags
+}

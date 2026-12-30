@@ -508,15 +508,12 @@ func (t *tray) sweepMirrors() {
 	if !t.mirrorReady {
 		return
 	}
-	for tag, id := range t.mirrorDesired {
-		i := t.history.index(id)
-		if i < 0 || t.history[i].Read || !t.pref.SystemNotify {
-			if t.mirrorChanges == nil {
-				t.mirrorChanges = make(map[string]*notice)
-			}
-			t.mirrorChanges[tag] = nil
-			delete(t.mirrorDesired, tag)
+	for _, tag := range staleMirrorTags(t.history, t.mirrorDesired, t.pref.SystemNotify) {
+		if t.mirrorChanges == nil {
+			t.mirrorChanges = make(map[string]*notice)
 		}
+		t.mirrorChanges[tag] = nil
+		delete(t.mirrorDesired, tag)
 	}
 }
 func (t *tray) startHistorySaver() {
@@ -554,6 +551,7 @@ func (t *tray) startHistorySaver() {
 			t.saveFileMu.Unlock()
 			if canMirror {
 				var mirrorErr error
+				showAttempted := false
 				if clear {
 					mirrorErr = mirrorClear()
 				}
@@ -586,6 +584,7 @@ func (t *tray) startHistorySaver() {
 					if skip {
 						continue
 					}
+					showAttempted = true
 					if e := mirrorShow(*n, tag); e != nil {
 						mirrorErr = e
 					}
@@ -597,8 +596,11 @@ func (t *tray) startHistorySaver() {
 						_ = mirrorRemove(tag)
 					}
 				}
-				if mirrorErr != nil {
-					s := mirrorErr.Error()
+				if mirrorErr != nil || showAttempted {
+					s := ""
+					if mirrorErr != nil {
+						s = mirrorErr.Error()
+					}
 					select {
 					case t.events <- uiEvent{mirrorErr: &s}:
 						call(user32, "PostMessageW", t.root, wmUser, 0, 0)
@@ -828,9 +830,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 					t.closeCard(c)
 				} else if c.n.URL == "" {
 					t.center.selected = c.n.ID
-					t.showCenter()
-					t.markRead(c.n.ID)
-					t.closeCard(c)
+					if t.showCenter() {
+						t.markRead(c.n.ID)
+						t.closeCard(c)
+					}
 				}
 				return 0
 			case wmClose:
@@ -852,7 +855,11 @@ func (t *tray) drain() {
 				continue
 			}
 			if e.mirrorErr != nil {
+				recovered := t.mirrorFailure != "" && *e.mirrorErr == ""
 				t.mirrorFailure = *e.mirrorErr
+				if recovered && t.options.hwnd != 0 && t.options.pending == nil {
+					put(t.options.result, "Windows 通知同步已恢复。")
+				}
 				t.updateInfo()
 				continue
 			}
