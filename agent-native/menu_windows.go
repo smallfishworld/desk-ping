@@ -36,7 +36,7 @@ type trackMouseEvent struct {
 func (t *tray) buildMenuState() trayMenuState {
 	p := t.px
 	w := p(256)
-	headerH := p(36)
+	headerH := p(58)
 	y := headerH + p(5)
 
 	var entries []menuEntry
@@ -156,15 +156,20 @@ func (t *tray) paintMenu(hwnd uintptr) {
 		if strings.HasPrefix(t.status, "已连接 ") {
 			dotColor = clrSuccessBar
 		}
-		drawCircle(dc, p(16), headerH/2, p(4), dotColor)
-
+		call(user32, "DrawIconEx", dc, p(12), p(8), t.smallIcon, p(22), p(22), 0, 0, 3)
 		call(gdi, "SetBkMode", dc, 1)
-		const singleVC = 0x20 | 0x04 | 0x8000 // DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
-		verText := "v" + normalizeUpgradeVersion(agentVersion)
-		verW := p(104)
+		const singleVC = 0x20 | 0x04 | 0x8000
+		call(gdi, "SelectObject", dc, t.fontBold)
+		draw(dc, "DeskPing", rect{p(42), p(6), w - p(76), p(32)}, clrText, singleVC)
+		status := "离线"
+		if strings.HasPrefix(t.status, "已连接 ") {
+			status = "在线"
+		}
+		drawCircle(dc, w-p(59), p(19), p(3), dotColor)
 		call(gdi, "SelectObject", dc, t.fontSmall)
-		draw(dc, t.status, rect{p(27), 0, w - verW - p(8), headerH - 1}, clrText, singleVC)
-		draw(dc, verText, rect{w - verW - p(8), 0, w - p(10), headerH - 1}, clrMuted, singleVC|2)
+		draw(dc, status, rect{w - p(49), p(6), w - p(10), p(32)}, dotColor, singleVC)
+		verText := "v" + normalizeUpgradeVersion(agentVersion)
+		draw(dc, verText, rect{p(12), p(34), w - p(10), p(52)}, clrMuted, singleVC)
 
 		for i, item := range t.menuState.items {
 			if item.separator {
@@ -187,7 +192,8 @@ func (t *tray) paintMenu(hwnd uintptr) {
 				}
 			}
 			call(gdi, "SelectObject", dc, t.fontBody)
-			draw(dc, item.label, rect{p(14), item.top, w - p(48), item.bottom}, textColor, singleVC)
+			drawMenuGlyph(dc, item.id, p(14), (item.top+item.bottom-p(14))/2, p(14), textColor)
+			draw(dc, item.label, rect{p(42), item.top, w - p(48), item.bottom}, textColor, singleVC)
 			if item.checked {
 				call(gdi, "SelectObject", dc, t.fontBold)
 				draw(dc, "✓", rect{w - p(34), item.top, w - p(12), item.bottom}, clrAccent, singleVC|2)
@@ -279,4 +285,45 @@ func (t *tray) menuProc(hwnd, msg, w, l uintptr) uintptr {
 		return 0
 	}
 	return call(user32, "DefWindowProcW", hwnd, msg, w, l)
+}
+
+// Small native line icons share one stroke weight and scale with window DPI.
+func drawMenuGlyph(dc uintptr, id int, x, y, sz int32, color uintptr) {
+	pen := call(gdi, "CreatePen", 0, max(1, sz/9), color)
+	if pen == 0 {
+		return
+	}
+	old := call(gdi, "SelectObject", dc, pen)
+	defer call(gdi, "DeleteObject", pen)
+	defer call(gdi, "SelectObject", dc, old)
+	path := func(points ...int32) {
+		call(gdi, "MoveToEx", dc, x+points[0]*sz/16, y+points[1]*sz/16, 0)
+		for i := 2; i < len(points); i += 2 {
+			call(gdi, "LineTo", dc, x+points[i]*sz/16, y+points[i+1]*sz/16)
+		}
+	}
+	switch id {
+	case 4: // bell
+		path(2, 12, 4, 10, 4, 6, 6, 3, 10, 3, 12, 6, 12, 10, 14, 12, 2, 12)
+		path(6, 15, 10, 15)
+	case 5: // sliders
+		path(1, 3, 15, 3)
+		path(5, 1, 5, 5)
+		path(1, 8, 15, 8)
+		path(11, 6, 11, 10)
+		path(1, 13, 15, 13)
+		path(6, 11, 6, 15)
+	case 1:
+		path(2, 8, 6, 12, 14, 3)
+	case 3: // link
+		path(8, 3, 5, 3, 1, 7, 1, 10, 4, 13, 8, 11)
+		path(8, 5, 12, 3, 15, 6, 15, 9, 11, 13, 8, 13)
+		path(5, 11, 11, 5)
+	case 2: // power
+		path(8, 1, 8, 8)
+		path(4, 3, 1, 6, 1, 11, 4, 14, 12, 14, 15, 11, 15, 6, 12, 3)
+	case 6: // pin
+		path(5, 1, 11, 1, 10, 6, 13, 10, 3, 10, 6, 6, 5, 1)
+		path(8, 10, 8, 15)
+	}
 }

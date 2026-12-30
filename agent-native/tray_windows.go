@@ -392,6 +392,10 @@ func main() {
 		if result <= 0 {
 			break
 		}
+		if isPanelMsg(ui.options.hwnd, m.HWND) && m.Msg == 0x0100 && m.W == 9 {
+			ui.tabSettings(call(user32, "GetKeyState", 16)&0x8000 != 0)
+			continue
+		}
 		if (isPanelMsg(ui.options.hwnd, m.HWND) && call(user32, "IsDialogMessageW", ui.options.hwnd, ptr(&m)) != 0) ||
 			(isPanelMsg(ui.center.hwnd, m.HWND) && call(user32, "IsDialogMessageW", ui.center.hwnd, ptr(&m)) != 0) {
 			continue
@@ -1156,10 +1160,7 @@ func (t *tray) cardPx(n int32) int32 {
 	return n * dpi / 96
 }
 func (t *tray) size(n notice) (int32, int32) {
-	height := int32(126)
-	if n.Body != "" {
-		height = 154
-	}
+	height := noticeCardHeight(n.Body)
 	work := monitorWork(t.cardMonitor)
 	return min(t.cardPx(420), max(1, work.Right-work.Left-t.cardPx(32))), min(t.cardPx(height), max(1, work.Bottom-work.Top-t.cardPx(32)))
 }
@@ -1223,15 +1224,17 @@ func (t *tray) paint(c *card) {
 
 		titleL := bx + bw + p(8)
 		if app := strings.TrimSpace(c.n.App); app != "" {
-			appW := min(measureTextWidth(dc, t.fontOrStock(t.fontSmall), app)+p(12), p(120))
+			appW := max(0, min(measureTextWidth(dc, t.fontOrStock(t.fontSmall), app)+p(12), w-p(104)-titleL))
 			appBox := rect{titleL, by, titleL + appW, by + bh}
-			drawRoundedBox(dc, appBox, p(6), clrNeutralBg, clrNeutralBg)
 			draw(dc, app, rect{appBox.Left + p(4), appBox.Top, appBox.Right - p(4), appBox.Bottom}, clrNeutralFg, 0x8825)
 		}
 
 		// Time + close X on top right
-		draw(dc, "×", rect{w - p(28), p(9), w - p(8), p(30)}, clrMuted, single|1)
-		if !c.n.Received.IsZero() {
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+		draw(dc, "×", rect{w - p(28), p(9), w - p(8), p(30)}, clrTextSub, single|1)
+		if c.n.sticky() {
+			drawMenuGlyph(dc, 6, w-p(48), p(13), p(12), bar)
+		} else if !c.n.Received.IsZero() {
 			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{w - p(96), p(11), w - p(30), p(29)}, clrMuted, single|2)
 		}
 
@@ -1247,8 +1250,7 @@ func (t *tray) paint(c *card) {
 }
 func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {
 	p := t.px
-	fillFast(dc, rect{1, h - p(36), w - 1, h - 1}, clrCardBot)
-	drawRoundedBox(dc, rect{p(1), h - p(36), p(5), h - p(12)}, p(2), bar, bar)
+	fillFast(dc, rect{p(6), h - p(36), w - 1, h - 1}, clrCardBot)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	label := "查看详情"
 	if c.n.URL != "" {
@@ -1263,15 +1265,13 @@ func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {
 	}
 	draw(dc, remain, rect{w - p(100), h - p(35), w - p(14), h - p(7)}, clrMuted, 0x0826)
 	// Bottom countdown bar
-	fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
 	if !c.n.sticky() && c.duration > 0 {
+		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
 		remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
 		barW := int32(float64(w-2) * remaining)
 		if barW > 0 {
 			fillFast(dc, rect{1, h - p(3), 1 + barW, h - 1}, bar)
 		}
-	} else {
-		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, bar)
 	}
 }
 

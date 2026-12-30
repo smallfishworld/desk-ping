@@ -7,7 +7,7 @@ import (
 
 const titleHeight int32 = 40
 const panelBaseCenterW int32 = 880
-const panelBaseSettingsH int32 = 506
+const panelBaseSettingsH int32 = 606
 
 type panelControl struct {
 	hwnd       uintptr
@@ -193,8 +193,8 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				cw = max(60, cw+dx)
 			case t.options.port:
 				x += dx
-			case t.options.historyDays:
-				cw = max(60, cw+dx)
+			case t.options.historyDays, t.options.duration, t.options.test:
+				x += dx
 			case t.options.result, t.options.sysNotify, t.options.sound:
 				cw = max(60, cw+dx)
 			case t.options.save, t.options.cancelBtn:
@@ -391,4 +391,53 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 		}
 	}
 	return 0, false
+}
+
+// Tab traverses the logical controls, scrolling hidden rows into view first.
+func (t *tray) tabSettings(reverse bool) {
+	m := panels[t.options.hwnd]
+	if m == nil {
+		return
+	}
+	s := &t.options
+	order := []uintptr{s.host, s.port, s.test, s.duration, s.sysNotify, s.sound, s.historyDays, s.cancelBtn, s.save}
+	focus := call(user32, "GetFocus")
+	i := -1
+	for j, h := range order {
+		if h == focus {
+			i = j
+			break
+		}
+	}
+	dir := 1
+	if reverse {
+		dir = -1
+		if i == -1 {
+			i = 0
+		}
+	}
+	var cr rect
+	call(user32, "GetClientRect", s.hwnd, ptr(&cr))
+	h := cr.Bottom*96/m.dpi - titleHeight
+	for j := 0; j < len(order); j++ {
+		i = (i + dir + len(order)) % len(order)
+		next := order[i]
+		if next == 0 || call(user32, "IsWindowEnabled", next) == 0 {
+			continue
+		}
+		for _, c := range m.controls {
+			if c.hwnd != next {
+				continue
+			}
+			if c.y < m.scroll {
+				m.scroll = c.y
+			}
+			if c.y+c.h > h+m.scroll {
+				m.scroll = c.y + c.h - h
+			}
+			t.layoutPanel(s.hwnd)
+			call(user32, "SetFocus", next)
+			return
+		}
+	}
 }
