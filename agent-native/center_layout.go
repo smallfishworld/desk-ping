@@ -70,3 +70,11 @@ func centerRowHeight(dpi int32) int32 {
 func centerRowDPI(dpi int32) int32 {
 	return min(dpi, 255*96/centerRowDIP)
 }
+
+// Match the reference's roughly 36% list at normal window sizes, while
+// retaining the existing 386-DIP readability cap for maximized windows.
+// Extra horizontal space belongs to the full message, not an oversized
+// list of one-line titles and summaries.
+func centerSplit(w int32) int32 {
+	return min(386, max(230, w*36/100))
+}

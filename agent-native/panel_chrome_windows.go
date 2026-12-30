@@ -26,8 +26,6 @@ type panelMetrics struct {
 
 var panels = map[uintptr]*panelMetrics{}
 
-func centerSplit(w int32) int32 { return max(230, w*36/100) }
-
 var monitorDLL = windows.NewLazySystemDLL("shcore.dll")
 
 func dpiForWindow(hwnd uintptr, fallback int32) int32 {

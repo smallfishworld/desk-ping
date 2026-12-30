@@ -103,3 +103,23 @@ func TestCenterRowHeightHighDPI(t *testing.T) {
 		}
 	}
 }
+
+func TestCenterResponsiveSplit(t *testing.T) {
+	for _, c := range []struct{ width, left int32 }{
+		{600, 230}, {700, 252}, {880, 316}, {1000, 360},
+		{1920, 386}, {2560, 386}, {3840, 386},
+	} {
+		got := centerSplit(c.width)
+		if got != c.left || c.width-got < 250 {
+			t.Fatalf("split %d: %d want %d", c.width, got, c.left)
+		}
+	}
+	// A 4K monitor at 100%,150%,200% DPI keeps the same logical
+	// upper list width, scaled to native pixels.
+	for _, dpi := range []int32{96, 144, 192} {
+		logical := 3840 * 96 / dpi
+		if centerSplit(logical) != 386 {
+			t.Fatalf("4K DPI %d split changed", dpi)
+		}
+	}
+}
