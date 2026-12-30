@@ -20,6 +20,7 @@ type drawItemStruct struct {
 
 type centerWindow struct {
 	hwnd, list, body, search, open, readToggle, copyBtn, markAllBtn, clearBtn uintptr
+	settingsBtn                                                               uintptr
 	tabAll, tabUnread, tabAlert                                               uintptr
 	selected                                                                  string
 	filter                                                                    string // "", "unread", "alert"
@@ -39,6 +40,7 @@ const (
 	centerTabAlertID  = 17
 	centerSearchID    = 18
 	centerCopyID      = 19
+	centerSettingsID  = 20
 )
 
 func noticeLevelMeta(level string) (label string, fg, bg, bar uintptr) {
@@ -101,7 +103,8 @@ func (t *tray) showCenter() {
 		h := c.hwnd
 		// Header action buttons (owner-drawn rounded Fluent buttons)
 		c.markAllBtn = t.controlFont(h, "Button", "全部已读", 0x0001000B, t.fontBody, centerMarkAllID, 672, 18, 90, 32)
-		c.clearBtn = t.controlFont(h, "Button", "清空记录", 0x0001000B, t.fontBody, centerClearID, 772, 18, 90, 32)
+		c.clearBtn = t.controlFont(h, "Button", "清空记录", 0x0001000B, t.fontBody, centerClearID, 724, 18, 90, 32)
+		c.settingsBtn = t.controlFont(h, "Button", "设置", 0x0001000B, t.fontBody, centerSettingsID, 824, 18, 38, 32)
 
 		// Left master pane: segmented filter tabs + search + owner-drawn card list
 		c.tabAll = t.controlFont(h, "Button", "全部", 0x0001000B, t.fontSmall, centerTabAllID, 29, 95, 108, 24)
@@ -121,6 +124,7 @@ func (t *tray) showCenter() {
 		c.copyBtn = t.controlFont(h, "Button", "复制内容", 0x0001000B, t.fontBody, centerCopyID, 502, 522, 90, 32)
 		c.open = t.controlFont(h, "Button", "打开报告 ↗", 0x0001000B, t.fontBold, centerOpenID, 736, 522, 110, 32)
 	}
+	t.layoutPanel(c.hwnd)
 	t.renderHistory()
 	raisePanel(c.hwnd)
 }
@@ -308,6 +312,7 @@ func (t *tray) centerCommand(id, event int) {
 				if idx >= 0 && idx < len(t.history) {
 					c.selected = t.history[idx].Notice.ID
 					if t.history.mark(c.selected) {
+						t.closeNoticeCard(c.selected)
 						t.scheduleHistorySave()
 						t.renderCenterHeader()
 						t.renderHistoryRow(idx)
@@ -316,9 +321,12 @@ func (t *tray) centerCommand(id, event int) {
 				}
 			}
 		}
+	case centerSettingsID:
+		t.showSettings()
 	case centerOpenID:
 		if i := t.history.index(c.selected); i >= 0 && t.open(t.history[i].Notice.URL) {
 			t.markRead(c.selected)
+			t.closeNoticeCard(c.selected)
 		}
 	case centerMarkAllID:
 		changed := false
@@ -329,6 +337,9 @@ func (t *tray) centerCommand(id, event int) {
 			}
 		}
 		if changed {
+			for len(t.cards) > 0 {
+				t.closeCard(t.cards[0])
+			}
 			t.historyChanged()
 		}
 	case centerClearID:
@@ -338,12 +349,18 @@ func (t *tray) centerCommand(id, event int) {
 				return
 			}
 			t.history, t.historyError = nil, false
+			for len(t.cards) > 0 {
+				t.closeCard(t.cards[0])
+			}
 			c.selected = ""
 			t.renderHistory()
 		}
 	case centerReadToggle:
 		if i := t.history.index(c.selected); i >= 0 {
 			t.history[i].Read = !t.history[i].Read
+			if t.history[i].Read {
+				t.closeNoticeCard(c.selected)
+			}
 			t.scheduleHistorySave()
 			t.renderCenterHeader()
 			t.renderHistoryRow(i)
@@ -397,6 +414,7 @@ func (t *tray) centerCommand(id, event int) {
 
 func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	p := t.px
+	dx := p(centerSplit(w*96/t.dpi) - 386)
 	c := &t.center
 	// Charcoal Aurora gradient obsidian canvas
 	fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
@@ -439,16 +457,16 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	draw(dc, sub, rect{p(20), p(41), p(650), p(60)}, subClr, 0x0820)
 
 	// Left master card + elevated top filter area + recessed filter track + dark search input + divider
-	drawGradientRoundedBox(dc, rect{p(16), p(82), p(372), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
-	fillGradient(dc, rect{p(17), p(83), p(371), p(165)}, clrCardAlt, clrCardAltBot, false)
-	drawRoundedBox(dc, rect{p(26), p(92), p(362), p(122)}, p(8), clrTrackBg, clrTrackBg)
-	drawRoundedBox(dc, rect{p(26), p(129), p(362), p(158)}, p(8), clrInputBg, clrInputBdr)
-	fillFast(dc, rect{p(17), p(165), p(371), p(166)}, clrDivider)
+	drawGradientRoundedBox(dc, rect{p(16), p(82), p(372) + dx, h - p(16)}, p(12), clrCard, clrCardBot, clrBorder, false)
+	fillGradient(dc, rect{p(17), p(83), p(371) + dx, p(165)}, clrCardAlt, clrCardAltBot, false)
+	drawRoundedBox(dc, rect{p(26), p(92), p(362) + dx, p(122)}, p(8), clrTrackBg, clrTrackBg)
+	drawRoundedBox(dc, rect{p(26), p(129), p(362) + dx, p(158)}, p(8), clrInputBg, clrInputBdr)
+	fillFast(dc, rect{p(17), p(165), p(371) + dx, p(166)}, clrDivider)
 
 	// Right detail card + elevated header strip + footer divider
-	drawGradientRoundedBox(dc, rect{p(386), p(82), w - p(16), p(564)}, p(12), clrCard, clrCardBot, clrBorder, false)
-	fillGradient(dc, rect{p(387), p(83), w - p(17), p(177)}, clrCardAlt, clrCardAltBot, false)
-	fillFast(dc, rect{p(387), p(510), w - p(17), p(511)}, clrDivider)
+	drawGradientRoundedBox(dc, rect{p(386) + dx, p(82), w - p(16), h - p(16)}, p(12), clrCard, clrCardBot, clrBorder, false)
+	fillGradient(dc, rect{p(387) + dx, p(83), w - p(17), p(177)}, clrCardAlt, clrCardAltBot, false)
+	fillFast(dc, rect{p(387) + dx, h - p(70), w - p(17), h - p(69)}, clrDivider)
 
 	// Detail structured header & optional URL pill
 	if i := t.history.index(c.selected); i >= 0 {
@@ -456,7 +474,7 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 		lbl, fg, bg, bar := noticeLevelMeta(n.Level)
 		// Level badge with colored dot
 		lblW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), lbl)
-		badgeR := rect{p(404), p(96), p(404) + lblW + p(26), p(118)}
+		badgeR := rect{p(404) + dx, p(96), p(404) + dx + lblW + p(26), p(118)}
 		drawRoundedBox(dc, badgeR, p(11), bg, bg)
 		drawCircle(dc, badgeR.Left+p(10), (badgeR.Top+badgeR.Bottom)/2, p(3), bar)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
@@ -479,14 +497,14 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 
 		// Full title (up to 2 lines)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
-		draw(dc, n.Title, rect{p(404), p(126), w - p(34), p(172)}, clrText, 0x8810)
+		draw(dc, n.Title, rect{p(404) + dx, p(126), w - p(34), p(172)}, clrText, 0x8810)
 
 		// Header/body separator
-		fillFast(dc, rect{p(387), p(177), w - p(17), p(178)}, clrDivider)
+		fillFast(dc, rect{p(387) + dx, p(177), w - p(17), p(178)}, clrDivider)
 
 		// URL info bar above footer
 		if u := reportURL(n.URL); u != "" {
-			urlBox := rect{p(404), p(476), w - p(34), p(502)}
+			urlBox := rect{p(404) + dx, h - p(104), w - p(34), h - p(78)}
 			drawRoundedBox(dc, urlBox, p(8), clrInputBg, clrBorder)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 			draw(dc, u, rect{urlBox.Left + p(10), urlBox.Top, urlBox.Right - p(66), urlBox.Bottom}, clrMuted, 0x8824)
@@ -494,8 +512,8 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 		}
 	} else {
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-		draw(dc, "详情预览", rect{p(404), p(102), w - p(34), p(126)}, clrText, 0x0820)
-		fillFast(dc, rect{p(387), p(134), w - p(17), p(135)}, clrDivider)
+		draw(dc, "详情预览", rect{p(404) + dx, p(102), w - p(34), p(126)}, clrText, 0x0820)
+		fillFast(dc, rect{p(387) + dx, p(134), w - p(17), p(135)}, clrDivider)
 	}
 }
 

@@ -1,0 +1,52 @@
+package main
+
+import (
+	"encoding/xml"
+	"strings"
+	"testing"
+)
+
+func TestMirrorTagAndXML(t *testing.T) {
+	var h inbox
+	for i := 0; i < 100; i++ {
+		tag := newMirrorTag(h)
+		if !validMirrorTag(tag) || h.mirrorIndex(tag) >= 0 {
+			t.Fatalf("invalid/duplicate tag %q", tag)
+		}
+		h = append(h, entry{ShellTag: tag})
+	}
+	n := notice{Title: "<hello>&\x00", Body: "\"带文本\"\n测试", URL: "http://secret.invalid/private"}
+	raw := mirrorXML(n, h[0].ShellTag)
+	var v struct {
+		XMLName xml.Name
+		Launch  string `xml:"launch,attr"`
+	}
+	if err := xml.Unmarshal([]byte(raw), &v); err != nil || v.Launch != h[0].ShellTag {
+		t.Fatalf("bad xml %q %v", raw, err)
+	}
+	if strings.Contains(raw, "secret.invalid") || !strings.Contains(raw, `silent="true"`) {
+		t.Fatal(raw)
+	}
+	if mirrorXML(n, "bad tag") != "" {
+		t.Fatal("invalid token accepted")
+	}
+}
+
+func TestMirrorIdentitySurvivesHistoryAndReadChanges(t *testing.T) {
+	var h inbox
+	h.add(notice{ID: "first", URL: "http://invalid.example/a"})
+	h[0].ShellTag = newMirrorTag(h)
+	a := h[0].ShellTag
+	h.add(notice{ID: "second", URL: "http://invalid.example/b"})
+	h[0].ShellTag = newMirrorTag(h)
+	b := h[0].ShellTag
+	if a == b || h[h.mirrorIndex(a)].Notice.ID != "first" || h[h.mirrorIndex(b)].Notice.ID != "second" {
+		t.Fatal("tag is not unique per message")
+	}
+	if !h.mark("second") || h[h.mirrorIndex(a)].Read || !h[h.mirrorIndex(b)].Read {
+		t.Fatal("read state changed wrong message")
+	}
+	if h.mirrorIndex("BAD") != -1 {
+		t.Fatal("invalid tag accepted")
+	}
+}

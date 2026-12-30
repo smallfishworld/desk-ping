@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"embed"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -109,6 +109,7 @@ type uiEvent struct {
 	notice     *notice
 	policy     *clientPolicy
 	historyErr *bool
+	mirrorErr  *string
 	restart    bool
 }
 type card struct {
@@ -120,52 +121,62 @@ type card struct {
 }
 
 type tray struct {
-	root           uintptr
-	events         chan uiEvent
-	cards          []*card
-	queue          []notice
-	history        inbox
-	historyPath    string
-	historyError   bool
-	prefsPath      string
-	cfg            config
-	configErr      error
-	ctx            context.Context
-	disconnect     context.CancelFunc
-	generation     int
-	source         string
-	connectedAt    time.Time
-	center         centerWindow
-	options        settingsWindow
-	menuWnd        uintptr
-	menuState      trayMenuState
-	shown          map[string]bool
-	order          []string
-	status         string
-	pref           settings
-	cancel         context.CancelFunc
-	noAutostart    bool
-	exe            string
-	icon           notifyIcon
-	dpi            int32
-	bgBrush        uintptr
-	cardBrush      uintptr
-	headerBrush    uintptr
-	inputBrush     uintptr
-	bigIcon        uintptr
-	smallIcon      uintptr
-	fontBody       uintptr
-	fontBold       uintptr
-	fontTitle      uintptr
-	fontSmall      uintptr
-	lastBalloon    *notice
-	taskbarRestart uintptr
-	cardTimerOn    bool
-	saveFileMu     sync.Mutex
-	saveMu         sync.Mutex
-	pendingSave    *inbox
-	saveSig        chan struct{}
-	saveDone       chan struct{}
+	root                   uintptr
+	events                 chan uiEvent
+	cards                  []*card
+	queue                  []notice
+	history                inbox
+	historyPath            string
+	historyError           bool
+	prefsPath              string
+	cfg                    config
+	configErr              error
+	ctx                    context.Context
+	disconnect             context.CancelFunc
+	generation             int
+	source                 string
+	connectedAt            time.Time
+	center                 centerWindow
+	options                settingsWindow
+	menuWnd                uintptr
+	menuState              trayMenuState
+	shown                  map[string]bool
+	order                  []string
+	status                 string
+	pref                   settings
+	cancel                 context.CancelFunc
+	noAutostart            bool
+	exe                    string
+	icon                   notifyIcon
+	dpi                    int32
+	bgBrush                uintptr
+	cardBrush              uintptr
+	headerBrush            uintptr
+	inputBrush             uintptr
+	bigIcon                uintptr
+	smallIcon              uintptr
+	fontBody               uintptr
+	fontBold               uintptr
+	fontTitle              uintptr
+	fontSmall              uintptr
+	mirrorReady            bool
+	mirrorFailure          string
+	mirrorDesired          map[string]string
+	pendingMirror          map[string]*notice
+	mirrorChanges          map[string]*notice
+	mirrorReconcilePending bool
+	mirrorCookie           uint32
+	mirrorClearPending     bool
+	taskbarRestart         uintptr
+	cardTimerOn            bool
+	cardMonitor            uintptr
+	cardDPI                int32
+	cardFonts              [4]uintptr
+	saveFileMu             sync.Mutex
+	saveMu                 sync.Mutex
+	pendingSave            *inbox
+	saveSig                chan struct{}
+	saveDone               chan struct{}
 }
 
 const (
@@ -286,6 +297,7 @@ func main() {
 	runtime.LockOSThread()
 	defer recoverAndLog("main")
 	flagNoAutostart := flag.Bool("no-autostart", false, "don't modify user startup; for testing")
+	flagEmbedding := flag.Bool("Embedding", false, "Windows notification activation")
 	flagUpgraded := flag.Bool("upgraded", false, "wait for previous instance to exit after upgrade")
 	flag.Parse()
 
@@ -294,7 +306,7 @@ func main() {
 		return
 	}
 
-	mutex := acquireSingleInstanceMutex(*flagUpgraded)
+	mutex := acquireSingleInstanceMutex(*flagUpgraded || *flagEmbedding)
 	if mutex == 0 {
 		return
 	}
@@ -344,7 +356,23 @@ func main() {
 		call(user32, "MessageBoxW", 0, ptr(utf16("DeskPing 无法初始化 Windows 托盘。")), ptr(utf16("DeskPing")), 0x10)
 		return
 	}
+	// The STA is initialized before handing the class factory to COM.
+	if r := call(combase, "RoInitialize", 0); hrError(r) == nil && cachedProc(combase, "RoInitialize").Find() == nil {
+		defer call(combase, "RoUninitialize")
+		if cookie, err := registerMirrorActivator(exe); err == nil {
+			ui.mirrorReady = true
+			ui.mirrorCookie = cookie
+			defer ui.revokeMirror()
+		} else {
+			ui.mirrorFailure = err.Error()
+		}
+	} else {
+		ui.mirrorFailure = "Windows 通知服务无法初始化"
+	}
+	startGDIPlus()
+	defer stopGDIPlus()
 	ui.startHistorySaver()
+	ui.initMirrorState()
 	if prunedStartup {
 		ui.scheduleHistorySave()
 	}
@@ -382,7 +410,7 @@ func windowsUsername() string {
 }
 
 func (t *tray) setup() error {
-	call(user32, "SetProcessDPIAware")
+	// Per-monitor DPI awareness is declared in the client manifest.
 	initVisualStyles()
 	dc := call(user32, "GetDC", 0)
 	if dc != 0 {
@@ -436,6 +464,61 @@ func (t *tray) setup() error {
 	return nil
 }
 
+func (t *tray) closeNoticeCard(id string) {
+	for _, c := range t.cards {
+		if c.n.ID == id {
+			t.closeCard(c)
+			return
+		}
+	}
+}
+func (t *tray) initMirrorState() {
+	t.mirrorDesired = make(map[string]string)
+	for _, item := range t.history {
+		if validMirrorTag(item.ShellTag) {
+			t.mirrorDesired[item.ShellTag] = item.Notice.ID
+		}
+	}
+	t.saveMu.Lock()
+	t.mirrorReconcilePending = !t.historyError
+	t.saveMu.Unlock()
+	t.scheduleHistorySave()
+}
+func (t *tray) offerMirror(id string) {
+	if !t.mirrorReady || !t.pref.SystemNotify || t.historyError {
+		return
+	}
+	i := t.history.index(id)
+	if i < 0 {
+		return
+	}
+	tag := newMirrorTag(t.history)
+	if tag == "" {
+		return
+	}
+	t.history[i].ShellTag = tag
+	t.mirrorDesired[tag] = id
+	if t.mirrorChanges == nil {
+		t.mirrorChanges = make(map[string]*notice)
+	}
+	n := t.history[i].Notice
+	t.mirrorChanges[tag] = &n
+}
+func (t *tray) sweepMirrors() {
+	if !t.mirrorReady {
+		return
+	}
+	for tag, id := range t.mirrorDesired {
+		i := t.history.index(id)
+		if i < 0 || t.history[i].Read || !t.pref.SystemNotify {
+			if t.mirrorChanges == nil {
+				t.mirrorChanges = make(map[string]*notice)
+			}
+			t.mirrorChanges[tag] = nil
+			delete(t.mirrorDesired, tag)
+		}
+	}
+}
 func (t *tray) startHistorySaver() {
 	if t.historyPath == "" {
 		return
@@ -445,17 +528,84 @@ func (t *tray) startHistorySaver() {
 	go func() {
 		defer recoverAndLog("historySaver")
 		defer close(t.saveDone)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		canMirror := t.mirrorReady && cachedProc(combase, "RoInitialize").Find() == nil && hrError(call(combase, "RoInitialize", 1)) == nil
+		if canMirror {
+			defer call(combase, "RoUninitialize")
+		}
 		for range t.saveSig {
 			t.saveFileMu.Lock()
 			t.saveMu.Lock()
 			snap := t.pendingSave
 			t.pendingSave = nil
+			operations := t.pendingMirror
+			t.pendingMirror = nil
+			clear := t.mirrorClearPending
+			t.mirrorClearPending = false
+			reconcile := t.mirrorReconcilePending
+			t.mirrorReconcilePending = false
 			t.saveMu.Unlock()
 			var err error
+			var retained inbox
 			if snap != nil {
-				err = snap.save(t.historyPath)
+				retained, err = snap.saveRetained(t.historyPath)
 			}
 			t.saveFileMu.Unlock()
+			if canMirror {
+				var mirrorErr error
+				if clear {
+					mirrorErr = mirrorClear()
+				}
+				if err == nil && (reconcile || snap != nil && len(retained) < len(*snap)) {
+					if e := mirrorReconcile(retained); e != nil {
+						mirrorErr = e
+					}
+				}
+				for tag, n := range operations {
+					if n == nil {
+						if e := mirrorRemove(tag); e != nil {
+							mirrorErr = e
+						}
+					}
+				}
+				// Post oldest first so Windows FIFO reflects arrival order.
+				for i := len(retained) - 1; i >= 0; i-- {
+					tag := retained[i].ShellTag
+					n := operations[tag]
+					if n == nil || retained[i].Read {
+						continue
+					}
+					if err != nil {
+						continue
+					}
+					t.saveMu.Lock()
+					later, changed := t.pendingMirror[tag]
+					skip := t.mirrorClearPending || changed && later == nil
+					t.saveMu.Unlock()
+					if skip {
+						continue
+					}
+					if e := mirrorShow(*n, tag); e != nil {
+						mirrorErr = e
+					}
+					t.saveMu.Lock()
+					later, changed = t.pendingMirror[tag]
+					skip = t.mirrorClearPending || changed && later == nil
+					t.saveMu.Unlock()
+					if skip {
+						_ = mirrorRemove(tag)
+					}
+				}
+				if mirrorErr != nil {
+					s := mirrorErr.Error()
+					select {
+					case t.events <- uiEvent{mirrorErr: &s}:
+						call(user32, "PostMessageW", t.root, wmUser, 0, 0)
+					default:
+					}
+				}
+			}
 			if err != nil {
 				failed := true
 				t.post(t.ctx, uiEvent{historyErr: &failed})
@@ -465,17 +615,38 @@ func (t *tray) startHistorySaver() {
 }
 
 func (t *tray) scheduleHistorySave() {
-	if t.historyError {
-		return
-	}
-	snap := append(inbox(nil), t.history...)
-	if t.saveSig == nil {
-		t.historyError = snap.save(t.historyPath) != nil
-		return
-	}
+	t.sweepMirrors()
 	t.saveMu.Lock()
-	t.pendingSave = &snap
+	if len(t.mirrorChanges) > 0 {
+		if t.pendingMirror == nil {
+			t.pendingMirror = make(map[string]*notice)
+		}
+		for tag, n := range t.mirrorChanges {
+			t.pendingMirror[tag] = n
+		}
+		t.mirrorChanges = nil
+	}
+	// Publish the snapshot in the same critical section as its new mirror operations.
+	if !t.historyError {
+		snap := append(inbox(nil), t.history...)
+		t.pendingSave = &snap
+	} else {
+		t.pendingSave = nil
+	}
 	t.saveMu.Unlock()
+	if t.historyError {
+		if t.saveSig != nil {
+			select {
+			case t.saveSig <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	if t.saveSig == nil {
+		t.historyError = t.history.save(t.historyPath) != nil
+		return
+	}
 	select {
 	case t.saveSig <- struct{}{}:
 	default:
@@ -495,11 +666,21 @@ func (t *tray) flushHistory() {
 func (t *tray) clearHistoryFile() error {
 	t.saveFileMu.Lock()
 	defer t.saveFileMu.Unlock()
-	t.saveMu.Lock()
-	t.pendingSave = nil
-	t.saveMu.Unlock()
 	if err := os.Remove(t.historyPath); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	t.saveMu.Lock()
+	t.pendingSave = nil
+	t.pendingMirror = nil
+	t.mirrorChanges = nil
+	t.mirrorClearPending = true
+	t.mirrorDesired = make(map[string]string)
+	t.saveMu.Unlock()
+	if t.saveSig != nil {
+		select {
+		case t.saveSig <- struct{}{}:
+		default:
+		}
 	}
 	return nil
 }
@@ -539,6 +720,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			ret = call(user32, "DefWindowProcW", hwnd, msg, w, l)
 		}
 	}()
+	if msg == 0x0082 {
+		releasePaintBuffer(hwnd)
+		releasePanel(hwnd)
+	}
 	t := active
 	if t == nil {
 		return call(user32, "DefWindowProcW", hwnd, msg, w, l)
@@ -562,14 +747,27 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 				t.showCenter()
 			case wmRButtonUp, 0x007B: // WM_RBUTTONUP / WM_CONTEXTMENU
 				t.menu()
-			case 0x0405: // NIN_BALLOONUSERCLICK
-				if t.lastBalloon != nil {
-					b := *t.lastBalloon
-					if b.URL != "" && t.open(b.URL) {
-						t.markRead(b.ID)
-					} else {
-						t.showCenter()
+			}
+			return 0
+		case 0x007E, 0x001A: // WM_DISPLAYCHANGE / WM_SETTINGCHANGE
+			if len(t.cards) > 0 {
+				t.cardMonitor = call(user32, "MonitorFromWindow", t.cards[0].wnd, 2)
+				t.updateCardDPI()
+				work := monitorWork(t.cardMonitor)
+				for len(t.cards) > 1 {
+					used := t.cardPx(16)
+					for _, c := range t.cards {
+						_, ch := t.size(c.n)
+						used += ch + t.cardPx(10)
 					}
+					if used <= work.Bottom-work.Top {
+						break
+					}
+					t.closeCard(t.cards[len(t.cards)-1])
+				}
+				t.relayout()
+				for _, c := range t.cards {
+					call(user32, "InvalidateRect", c.wnd, 0, 0)
 				}
 			}
 			return 0
@@ -577,6 +775,7 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			call(user32, "DestroyWindow", hwnd)
 			return 0
 		case wmDestroy:
+			t.revokeMirror()
 			if t.cardTimerOn {
 				call(user32, "KillTimer", hwnd, timerCardID)
 				t.cardTimerOn = false
@@ -587,6 +786,9 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 				if obj != 0 {
 					call(gdi, "DeleteObject", obj)
 				}
+			}
+			for _, f := range t.cardFonts {
+				deleteUIFont(f)
 			}
 			t.cancel()
 			call(user32, "PostQuitMessage", 0)
@@ -619,9 +821,14 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			case wmLButtonUp:
 				width, _ := t.size(c.n)
 				x, y := int32(int16(l&0xffff)), int32(int16((l>>16)&0xffff))
-				if x >= width-t.px(40) && y <= t.px(32) {
+				if x >= width-t.cardPx(40) && y <= t.cardPx(32) {
 					t.closeCard(c)
 				} else if c.n.URL != "" && t.open(c.n.URL) {
+					t.markRead(c.n.ID)
+					t.closeCard(c)
+				} else if c.n.URL == "" {
+					t.center.selected = c.n.ID
+					t.showCenter()
 					t.markRead(c.n.ID)
 					t.closeCard(c)
 				}
@@ -642,6 +849,11 @@ func (t *tray) drain() {
 		case e := <-t.events:
 			if e.probe != nil {
 				t.applyProbe(e.probe)
+				continue
+			}
+			if e.mirrorErr != nil {
+				t.mirrorFailure = *e.mirrorErr
+				t.updateInfo()
 				continue
 			}
 			if e.historyErr != nil {
@@ -720,55 +932,16 @@ func (t *tray) recordDisplayed(n notice) {
 		t.order = t.order[1:]
 	}
 	t.history.add(n)
+	t.offerMirror(n.ID)
 	t.historyChanged()
 	if n.Displayed != nil {
 		n.Displayed()
 	}
 }
 
-func (t *tray) showSystemToast(n notice) bool {
-	nid := t.icon
-	nid.Flags = 0x17 // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
-	title := strings.TrimSpace(n.Title)
-	if title == "" {
-		title = "DeskPing 通知"
-	}
-	copyUTF16(nid.Title[:], title)
-	body := strings.TrimSpace(n.Body)
-	if body == "" {
-		if n.App != "" {
-			body = "来源：" + n.App
-		} else {
-			body = "点击查看详情"
-		}
-	}
-	if n.URL != "" {
-		body += "\n点击查看报告详情"
-	}
-	copyUTF16(nid.Info[:], body)
-	switch n.Level {
-	case "error":
-		nid.InfoFlags = 0x03 // NIIF_ERROR
-	case "warning":
-		nid.InfoFlags = 0x02 // NIIF_WARNING
-	default:
-		nid.InfoFlags = 0x24 // NIIF_USER | NIIF_LARGE_ICON
-		nid.BalloonIcon = t.bigIcon
-	}
-	if !t.pref.Sound {
-		nid.InfoFlags |= 0x10 // NIIF_NOSOUND
-	}
-	if call(shell, "Shell_NotifyIconW", 1, ptr(&nid)) == 0 {
-		return false
-	}
-	copied := n
-	t.lastBalloon = &copied
-	return true
-}
-
 func (t *tray) ensureCardTimer() {
 	if !t.cardTimerOn && t.root != 0 {
-		call(user32, "SetTimer", t.root, timerCardID, 100, 0)
+		call(user32, "SetTimer", t.root, timerCardID, 250, 0)
 		t.cardTimerOn = true
 	}
 }
@@ -780,22 +953,49 @@ func (t *tray) stopCardTimerIfIdle() {
 	}
 }
 
+func (t *tray) updateCardDPI() {
+	dpi := dpiForMonitor(t.cardMonitor, t.dpi)
+	if dpi == t.cardDPI {
+		return
+	}
+	for _, f := range t.cardFonts {
+		deleteUIFont(f)
+	}
+	t.cardFonts = [4]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 11, 700), makeFont(dpi, 8, 400)}
+	t.cardDPI = dpi
+}
 func (t *tray) displayPending() {
+	if len(t.queue) > 0 {
+		var state int32
+		if cachedProc(shell, "SHQueryUserNotificationState").Find() == nil && hrError(call(shell, "SHQueryUserNotificationState", ptr(&state))) == nil && (state >= 1 && state <= 4 || state == 6) {
+			t.ensureCardTimer()
+			return
+		}
+	}
+	if len(t.cards) == 0 && len(t.queue) > 0 {
+		t.cardMonitor = call(user32, "MonitorFromWindow", call(user32, "GetForegroundWindow"), 2)
+		t.updateCardDPI()
+	}
 	for len(t.cards) < 3 && len(t.queue) > 0 {
 		n := t.queue[0]
 		if n.expired() {
 			t.queue = t.queue[1:]
 			continue
 		}
-		if t.pref.SystemNotify && t.showSystemToast(n) {
-			t.queue = t.queue[1:]
-			t.recordDisplayed(n)
-			continue
+		work := monitorWork(t.cardMonitor)
+		used := t.cardPx(16)
+		for _, c := range t.cards {
+			_, ch := t.size(c.n)
+			used += ch + t.cardPx(10)
 		}
 		width, height := t.size(n)
+		if len(t.cards) > 0 && used+height > work.Bottom-work.Top {
+			t.ensureCardTimer()
+			return
+		}
 		inst := call(kernel, "GetModuleHandleW", 0)
 		wnd := call(user32, "CreateWindowExW", exStylesPopup, ptr(utf16("DeskPingNativeCard")), ptr(utf16(n.Title)),
-			uintptr(wsPopup), 0, 0, uintptr(width), uintptr(height), 0, 0, inst, 0)
+			uintptr(wsPopup), work.Right-width-t.cardPx(16), work.Bottom-height-t.cardPx(16), uintptr(width), uintptr(height), 0, 0, inst, 0)
 		if wnd == 0 {
 			t.ensureCardTimer()
 			return
@@ -862,20 +1062,48 @@ func (t *tray) tick() {
 		if c.duration <= 0 || c.elapsed >= c.duration {
 			t.closeCard(c)
 		} else {
-			call(user32, "InvalidateRect", c.wnd, 0, 0)
+			var cr rect
+			call(user32, "GetClientRect", c.wnd, ptr(&cr))
+			footer := rect{0, cr.Bottom - t.cardPx(36), cr.Right, cr.Bottom}
+			call(user32, "InvalidateRect", c.wnd, ptr(&footer), 0)
 		}
 	}
 	for len(t.queue) > 0 && t.queue[0].expired() {
 		t.queue = t.queue[1:]
 	}
-	if len(t.queue) > 0 && len(t.cards) == 3 {
+	if len(t.queue) > 0 && len(t.cards) > 0 {
 		var active [3]notice
 		for i, c := range t.cards {
 			active[i] = c.n
 			active[i].Received = c.sample // Sticky cards keep their initial display timestamp.
 		}
-		if i := yieldCard(active[:], len(t.queue), now); i >= 0 {
-			t.closeCard(t.cards[i])
+		actual := len(t.cards)
+		if actual == 3 {
+			if i := yieldCard(active[:], len(t.queue), now); i >= 0 {
+				t.closeCard(t.cards[i])
+			}
+		} else {
+			work := monitorWork(t.cardMonitor)
+			used := t.cardPx(16)
+			for _, c := range t.cards {
+				_, h := t.size(c.n)
+				used += h + t.cardPx(10)
+			}
+			_, nextH := t.size(t.queue[0])
+			if used+nextH > work.Bottom-work.Top {
+				all := true
+				for _, c := range t.cards {
+					all = all && c.n.sticky()
+				}
+				if all {
+					for _, c := range t.cards {
+						if now.Sub(c.sample) >= 30*time.Second {
+							t.closeCard(c)
+							break
+						}
+					}
+				}
+			}
 		}
 	}
 	t.displayPending()
@@ -883,28 +1111,31 @@ func (t *tray) tick() {
 }
 
 func (t *tray) px(n int32) int32 { return n * t.dpi / 96 }
-func (t *tray) size(n notice) (int32, int32) {
-	if n.Body == "" {
-		return t.px(372), t.px(96)
+func (t *tray) cardPx(n int32) int32 {
+	dpi := t.cardDPI
+	if dpi == 0 {
+		dpi = t.dpi
 	}
-	return t.px(372), t.px(124)
+	return n * dpi / 96
+}
+func (t *tray) size(n notice) (int32, int32) {
+	height := int32(126)
+	if n.Body != "" {
+		height = 154
+	}
+	work := monitorWork(t.cardMonitor)
+	return min(t.cardPx(420), max(1, work.Right-work.Left-t.cardPx(32))), min(t.cardPx(height), max(1, work.Bottom-work.Top-t.cardPx(32)))
 }
 func (t *tray) relayout() {
-	var work rect
-	if call(user32, "SystemParametersInfoW", 48, 0, ptr(&work), 0) == 0 {
-		work.Right = int32(call(user32, "GetSystemMetrics", 0))
-		work.Bottom = int32(call(user32, "GetSystemMetrics", 1))
-	}
-	y := work.Bottom - t.px(16)
+	work := monitorWork(t.cardMonitor)
+	y := work.Bottom - t.cardPx(16)
 	for _, c := range t.cards {
 		width, height := t.size(c.n)
 		y -= height
-		call(user32, "SetWindowPos", c.wnd, ^uintptr(0), uintptr(max(work.Left, work.Right-width-t.px(16))),
-			uintptr(max(work.Top, y)), uintptr(width), uintptr(height), 0x0010)
-		y -= t.px(10)
+		call(user32, "SetWindowPos", c.wnd, ^uintptr(0), max(work.Left, work.Right-width-t.cardPx(16)), max(work.Top, y), width, height, 0x0010)
+		y -= t.cardPx(10)
 	}
 }
-
 func rgb(red, green, blue uintptr) uintptr { return red | green<<8 | blue<<16 }
 func fill(dc uintptr, area rect, color uintptr) {
 	fillFast(dc, area, color)
@@ -915,9 +1146,22 @@ func draw(dc uintptr, content string, area rect, color, style uintptr) {
 	call(user32, "DrawTextW", dc, ptr(utf16(content)), ^uintptr(0), ptr(&area), style)
 }
 func (t *tray) paint(c *card) {
-	paintBuffered(c.wnd, func(dc uintptr, w, h int32) {
+	dpi, fonts := t.dpi, [4]uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall}
+	if t.cardDPI != 0 {
+		t.dpi = t.cardDPI
+		t.fontBody, t.fontBold, t.fontTitle, t.fontSmall = t.cardFonts[0], t.cardFonts[1], t.cardFonts[2], t.cardFonts[3]
+	}
+	defer func() {
+		t.dpi = dpi
+		t.fontBody, t.fontBold, t.fontTitle, t.fontSmall = fonts[0], fonts[1], fonts[2], fonts[3]
+	}()
+	paintBufferedRegion(c.wnd, func(dc uintptr, w, h int32, dirty rect, fresh bool) {
 		p := t.px
 		badgeText, tone, badgeBg, bar := noticeLevelMeta(c.n.Level)
+		if !fresh && dirty.Top >= h-p(36) {
+			t.paintCardFooter(dc, c, w, h, bar)
+			return
+		}
 		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
 		// Subtle 1px outer border
 		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
@@ -959,24 +1203,39 @@ func (t *tray) paint(c *card) {
 		draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
 		if c.n.Body != "" {
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), h - p(26)}, clrTextSub, 0x10|0x800|0x40000)
+			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), h - p(42)}, clrTextSub, 0x10|0x800|0x40000)
 		}
-		if c.n.URL != "" {
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "点击查看完整报告 ↗", rect{p(14), h - p(23), w - p(14), h - p(6)}, clrDotUnread, single)
-		}
-		// Bottom countdown bar
-		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
-		if !c.n.sticky() && c.duration > 0 {
-			remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
-			barW := int32(float64(w-2) * remaining)
-			if barW > 0 {
-				fillFast(dc, rect{1, h - p(3), 1 + barW, h - 1}, bar)
-			}
-		} else {
-			fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, bar)
-		}
+		t.paintCardFooter(dc, c, w, h, bar)
 	})
+}
+func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {
+	p := t.px
+	fillFast(dc, rect{1, h - p(36), w - 1, h - 1}, clrCardBot)
+	drawRoundedBox(dc, rect{p(1), h - p(36), p(5), h - p(12)}, p(2), bar, bar)
+	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+	label := "查看详情"
+	if c.n.URL != "" {
+		label = "打开报告 ↗"
+	}
+	btn := rect{p(14), h - p(35), p(104), h - p(7)}
+	drawRoundedBox(dc, btn, p(8), clrPillBg, clrBorder)
+	draw(dc, label, btn, clrDotUnread, 0x0825)
+	remain := "常驻提醒"
+	if !c.n.sticky() {
+		remain = fmt.Sprintf("%d 秒", max(0, int((c.duration-c.elapsed+time.Second-1)/time.Second)))
+	}
+	draw(dc, remain, rect{w - p(100), h - p(35), w - p(14), h - p(7)}, clrMuted, 0x0826)
+	// Bottom countdown bar
+	fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
+	if !c.n.sticky() && c.duration > 0 {
+		remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
+		barW := int32(float64(w-2) * remaining)
+		if barW > 0 {
+			fillFast(dc, rect{1, h - p(3), 1 + barW, h - 1}, bar)
+		}
+	} else {
+		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, bar)
+	}
 }
 
 func (t *tray) open(uri string) bool {

@@ -768,7 +768,7 @@ tbody tr:last-child td{border-block-end:0}
           <form id="clientPolicyForm" class="row">
             <label for="clientDurationSec">默认浮窗时长（3–60 秒）<input id="clientDurationSec" type="number" min="3" max="60" value="60" required></label>
             <label for="clientHistoryDays">客户端记录保留（1–3650 天）<input id="clientHistoryDays" type="number" min="1" max="3650" value="365" required></label>
-            <label class="check" for="clientSystemNotify"><input id="clientSystemNotify" type="checkbox" checked>默认使用 Windows 系统通知</label>
+            <label class="check" for="clientSystemNotify"><input id="clientSystemNotify" type="checkbox" checked>同步未读到 Windows 通知中心（新版静默，旧版系统横幅）</label>
             <label class="check" for="clientSound"><input id="clientSound" type="checkbox">默认开启提示音</label>
             <label class="check" for="clientPolicyForce"><input id="clientPolicyForce" type="checkbox">强制覆盖已自定义本地设置的客户端</label>
             <button id="clientPolicySave" type="submit" disabled>保存并下发客户端</button>

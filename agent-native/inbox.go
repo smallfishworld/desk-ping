@@ -11,8 +11,9 @@ import (
 const maxInboxEntries = 5000
 
 type entry struct {
-	Notice notice
-	Read   bool
+	Notice   notice
+	Read     bool
+	ShellTag string `json:"shellTag,omitempty"`
 }
 
 type inbox []entry
