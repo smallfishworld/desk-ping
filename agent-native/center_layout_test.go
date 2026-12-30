@@ -88,3 +88,18 @@ func TestCenterListWheelBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestCenterRowHeightHighDPI(t *testing.T) {
+	for _, c := range []struct{ dpi, height int32 }{{96, 88}, {144, 132}, {192, 176}, {240, 220}, {288, 255}, {384, 255}, {480, 255}} {
+		h := centerRowHeight(c.dpi)
+		if h != c.height {
+			t.Fatalf("%+v got %d", c, h)
+		}
+		if centerRowDPI(c.dpi) > c.dpi || centerRowDIP*centerRowDPI(c.dpi)/96 > 255 {
+			t.Fatal("row font scaling exceeds cap")
+		}
+		if p := func(n int32) int32 { return n * h / centerRowDIP }; p(57) >= h-p(7)-p(1) {
+			t.Fatal("preview clipped")
+		}
+	}
+}

@@ -60,3 +60,13 @@ func centerListTop(count, page, top, step int32) int32 {
 	last := max(0, count-max(1, page))
 	return int32(max(int64(0), min(int64(last), int64(top)-int64(step))))
 }
+
+// LBS_OWNERDRAWFIXED has a documented physical 255-pixel height limit.
+const centerRowDIP int32 = 88
+
+func centerRowHeight(dpi int32) int32 {
+	return max(1, min(255, centerRowDIP*dpi/96))
+}
+func centerRowDPI(dpi int32) int32 {
+	return min(dpi, 255*96/centerRowDIP)
+}

@@ -19,6 +19,7 @@ type panelMetrics struct {
 	dpi      int32
 	controls []panelControl
 	fonts    [4]uintptr
+	rowFonts [2]uintptr
 	scroll   int32
 	hover    int
 }
@@ -68,6 +69,8 @@ func (m *panelMetrics) updateFonts(dpi int32) {
 		return
 	}
 	old := m.fonts
+	oldRows := m.rowFonts
+	m.rowFonts = [2]uintptr{}
 	m.dpi = dpi
 	m.fonts = [4]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 11, 700), makeFont(dpi, 8, 400)}
 	if m.title == "DeskPing · 通知中心" {
@@ -75,9 +78,15 @@ func (m *panelMetrics) updateFonts(dpi int32) {
 			deleteUIFont(f)
 		}
 		m.fonts = [4]uintptr{makeFontFace(dpi, 10, 400, "Segoe UI"), makeFontFace(dpi, 10, 600, "Segoe UI"), makeFontFace(dpi, 14, 700, "Segoe UI"), makeFontFace(dpi, 9, 400, "Segoe UI")}
+		if rowDPI := centerRowDPI(dpi); rowDPI < dpi {
+			m.rowFonts = [2]uintptr{makeFontFace(rowDPI, 10, 400, "Segoe UI"), makeFontFace(rowDPI, 9, 400, "Segoe UI")}
+		}
 	}
 	for _, c := range m.controls {
 		send(c.hwnd, 0x30, int(m.fonts[c.font]), 1)
+	}
+	for _, f := range oldRows {
+		deleteUIFont(f)
 	}
 	for _, f := range old {
 		deleteUIFont(f)
@@ -91,6 +100,9 @@ func deleteUIFont(f uintptr) {
 func releasePanel(hwnd uintptr) {
 	if m := panels[hwnd]; m != nil {
 		delete(panels, hwnd)
+		for _, f := range m.rowFonts {
+			deleteUIFont(f)
+		}
 		for _, f := range m.fonts {
 			deleteUIFont(f)
 		}
@@ -206,7 +218,7 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right, t.center.bodyHeight, 1)
 	}
 	if center && t.center.list != 0 {
-		send(t.center.list, 0x01a0, 0, int(m.px(88)))
+		send(t.center.list, 0x01a0, 0, int(centerRowHeight(m.dpi)))
 	}
 	call(user32, "InvalidateRect", hwnd, 0, 0)
 }

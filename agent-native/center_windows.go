@@ -122,7 +122,7 @@ func (t *tray) showCenter() bool {
 
 		// WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT
 		c.list = t.control(h, "ListBox", "", 0x00010111, centerListID, 22, 170, 344, 386)
-		send(c.list, 0x01a0, 0, int(t.px(88))) // LB_SETITEMHEIGHT
+		send(c.list, 0x01a0, 0, int(centerRowHeight(t.dpi))) // LB_SETITEMHEIGHT
 
 		// Right detail pane: borderless selectable body + footer buttons
 		c.body = t.controlFont(h, "Edit", "", 0x00010844, t.fontBody, 0, 404, int(centerBodyTop), 442, 282)
@@ -563,7 +563,11 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	p := t.px
+	p := func(n int32) int32 { return n * h / centerRowDIP }
+	bodyFont, smallFont := t.fontOrStock(t.fontBody), t.fontOrStock(t.fontSmall)
+	if m := panels[t.center.hwnd]; m != nil && m.rowFonts[0] != 0 {
+		bodyFont, smallFont = m.rowFonts[0], m.rowFonts[1]
+	}
 
 	// Buffer each row off-screen for flicker-free scrolling
 	drawRow := func(dc uintptr, rw, rh int32) {
@@ -586,7 +590,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		} else {
 			fillFast(dc, rect{cardR.Left, cardR.Bottom - 1, cardR.Right, cardR.Bottom}, clrDivider)
 		}
-		font := t.fontOrStock(t.fontSmall)
+		font := smallFont
 		call(gdi, "SelectObject", dc, font)
 		badge := rect{cardR.Left + p(11), cardR.Top + p(9), cardR.Left + p(23) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
 		drawRoundedBox(dc, badge, p(5), bg, bg)
@@ -597,7 +601,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 			drawCircle(dc, textL+p(3), cardR.Top+p(43), p(3), clrDotUnread)
 			textL += p(12)
 		}
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+		call(gdi, "SelectObject", dc, bodyFont)
 		draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
 		call(gdi, "SelectObject", dc, font)
 		preview := strings.Join(strings.Fields(n.Body), " ")
@@ -786,7 +790,7 @@ func (t *tray) centerScrollGeometry(hwnd uintptr, list bool) centerScrollGeometr
 	g.count, g.top = int32(send(hwnd, 0x00ba, 0, 0)), int32(send(hwnd, 0x00ce, 0, 0))
 	if list {
 		g.count, g.top = int32(send(hwnd, 0x018b, 0, 0)), int32(send(hwnd, 0x018e, 0, 0))
-		unit = t.px(88)
+		unit = int32(send(hwnd, 0x01a1, 0, 0))
 	}
 	g.page = max(1, (r.Bottom-r.Top)/max(1, unit))
 	g.offset, g.size = centerThumb(g.count, g.top, g.page, r.Bottom-r.Top, t.px(20))
