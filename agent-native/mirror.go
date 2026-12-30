@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const mirrorGroup = "DeskPing"
@@ -101,3 +102,63 @@ func mirrorFeedback(showAttempted bool, operationErr error) (string, bool) {
 	}
 	return "", showAttempted
 }
+
+// Only the saver owns these tombstones. Retry deletions without ever replaying Show.
+type mirrorCleanup struct {
+	tags  map[string]struct{}
+	next  time.Time
+	delay time.Duration
+	err   error
+}
+
+func (c *mirrorCleanup) remove(now time.Time, tag string, remove func(string) error) {
+	if _, pending := c.tags[tag]; pending {
+		return
+	}
+	if err := remove(tag); err != nil {
+		if c.tags == nil {
+			c.tags = make(map[string]struct{})
+		}
+		c.tags[tag] = struct{}{}
+		c.err = err
+		if c.next.IsZero() {
+			c.delay = time.Second
+			c.next = now.Add(c.delay)
+		}
+	}
+}
+func (c *mirrorCleanup) run(now time.Time, remove func(string) error) bool {
+	if len(c.tags) == 0 || now.Before(c.next) {
+		return false
+	}
+	recovering := c.err != nil
+	for tag := range c.tags {
+		if err := remove(tag); err != nil {
+			c.err = err
+		} else {
+			delete(c.tags, tag)
+		}
+	}
+	if len(c.tags) == 0 {
+		*c = mirrorCleanup{}
+		return recovering
+	}
+	c.delay = min(time.Minute, max(time.Second, 2*c.delay))
+	c.next = now.Add(c.delay)
+	return false
+}
+
+type mirrorStatus struct{ operation error }
+
+func (s *mirrorStatus) update(show bool, operation, cleanup error, recovered bool) (string, bool) {
+	if show || operation != nil {
+		s.operation = operation
+	}
+	if cleanup != nil {
+		return cleanup.Error(), true
+	}
+	return mirrorFeedback(show || recovered, s.operation)
+}
+
+// Notification Center may cold-start an EXE first run with -no-autostart.
+func initAutostartOnLaunch(disabled, embedding bool) bool { return !disabled && !embedding }

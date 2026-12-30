@@ -379,7 +379,7 @@ func main() {
 	defer ui.flushHistory()
 
 	ui.connect()
-	if configErr == nil && cfg.valid() {
+	if initAutostartOnLaunch(*flagNoAutostart, *flagEmbedding) && configErr == nil && cfg.valid() {
 		ui.firstAutostart()
 	}
 	isPanelMsg := func(panel, target uintptr) bool {
@@ -522,6 +522,7 @@ func (t *tray) startHistorySaver() {
 	}
 	t.saveSig = make(chan struct{}, 1)
 	t.saveDone = make(chan struct{})
+	sig := t.saveSig
 	go func() {
 		defer recoverAndLog("historySaver")
 		defer close(t.saveDone)
@@ -531,7 +532,18 @@ func (t *tray) startHistorySaver() {
 		if canMirror {
 			defer call(combase, "RoUninitialize")
 		}
-		for range t.saveSig {
+		var cleanup mirrorCleanup
+		var retry <-chan time.Time
+		var feedback mirrorStatus
+		for {
+			select {
+			case _, ok := <-sig:
+				if !ok {
+					return
+				}
+			case <-retry:
+				retry = nil
+			}
 			t.saveFileMu.Lock()
 			t.saveMu.Lock()
 			snap := t.pendingSave
@@ -552,8 +564,14 @@ func (t *tray) startHistorySaver() {
 			if canMirror {
 				var mirrorErr error
 				showAttempted := false
+				clearedPending := false
 				if clear {
 					mirrorErr = mirrorClear()
+					if mirrorErr == nil {
+						clearedPending = cleanup.err != nil
+						cleanup = mirrorCleanup{}
+						retry = nil
+					}
 				}
 				if err == nil && (reconcile || snap != nil && len(retained) < len(*snap)) {
 					if e := mirrorReconcile(retained); e != nil {
@@ -562,11 +580,10 @@ func (t *tray) startHistorySaver() {
 				}
 				for tag, n := range operations {
 					if n == nil {
-						if e := mirrorRemove(tag); e != nil {
-							mirrorErr = e
-						}
+						cleanup.remove(time.Now(), tag, mirrorRemove)
 					}
 				}
+				retried := cleanup.run(time.Now(), mirrorRemove)
 				// Post oldest first so Windows FIFO reflects arrival order.
 				for i := len(retained) - 1; i >= 0; i-- {
 					tag := retained[i].ShellTag
@@ -593,10 +610,13 @@ func (t *tray) startHistorySaver() {
 					skip = t.mirrorClearPending || changed && later == nil
 					t.saveMu.Unlock()
 					if skip {
-						_ = mirrorRemove(tag)
+						cleanup.remove(time.Now(), tag, mirrorRemove)
 					}
 				}
-				if s, notify := mirrorFeedback(showAttempted, mirrorErr); notify {
+				if !cleanup.next.IsZero() && retry == nil {
+					retry = time.After(time.Until(cleanup.next))
+				}
+				if s, notify := feedback.update(showAttempted, mirrorErr, cleanup.err, retried || clearedPending); notify {
 					select {
 					case t.events <- uiEvent{mirrorErr: &s}:
 						call(user32, "PostMessageW", t.root, wmUser, 0, 0)
@@ -1274,9 +1294,6 @@ func (t *tray) setAutostart(enable bool) error {
 	return nil
 }
 func (t *tray) firstAutostart() {
-	if t.noAutostart {
-		return
-	}
 	marker := filepath.Join(filepath.Dir(t.exe), ".autostart-initialized")
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		return

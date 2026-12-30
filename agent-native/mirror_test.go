@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMirrorTagAndXML(t *testing.T) {
@@ -99,5 +100,72 @@ func TestMirrorFeedbackOnlyPostingSuccessClearsFailure(t *testing.T) {
 	msg, report = mirrorFeedback(true, nil)
 	if !report || msg != "" {
 		t.Fatal("successful posting must clear prior failure")
+	}
+}
+
+func TestColdClickNeverInitializesAutostart(t *testing.T) {
+	for _, tt := range []struct{ disabled, embedding, want bool }{
+		{true, false, false}, {false, true, false}, {true, true, false}, {false, false, true},
+	} {
+		if got := initAutostartOnLaunch(tt.disabled, tt.embedding); got != tt.want {
+			t.Fatalf("disabled=%v embedding=%v init=%v", tt.disabled, tt.embedding, got)
+		}
+	}
+}
+
+func TestRemovalFailureSurvivesNewShowAndRetriesOnlyReadTag(t *testing.T) {
+	shell := map[string]bool{"A": true}
+	n := 0
+	remove := func(tag string) error {
+		if tag != "A" {
+			t.Fatalf("removed peer %s", tag)
+		}
+		n++
+		if n == 1 {
+			return errors.New("shell unavailable")
+		}
+		delete(shell, tag)
+		return nil
+	}
+	now := time.Unix(0, 0)
+	var cleanup mirrorCleanup
+	var status mirrorStatus
+	cleanup.remove(now, "A", remove)
+	shell["B"] = true
+	if msg, ok := status.update(true, nil, cleanup.err, false); !ok || msg == "" {
+		t.Fatal("show hid deletion failure")
+	}
+	cleanup.remove(now, "A", remove)
+	if cleanup.run(now, remove) || n != 1 {
+		t.Fatal("retried early")
+	}
+	recovered := cleanup.run(now.Add(time.Second), remove)
+	if !recovered || n != 2 || shell["A"] || !shell["B"] || len(cleanup.tags) != 0 || !cleanup.next.IsZero() {
+		t.Fatalf("retry state: %v %d %v", recovered, n, shell)
+	}
+	if msg, ok := status.update(false, nil, cleanup.err, recovered); !ok || msg != "" {
+		t.Fatal("recovery not reported")
+	}
+	if cleanup.run(now.Add(time.Hour), remove) || n != 2 {
+		t.Fatal("retried completed cleanup")
+	}
+}
+func TestMirrorCleanupBackoffAndIndependentPostingError(t *testing.T) {
+	now := time.Unix(0, 0)
+	fail := func(string) error { return errors.New("remove") }
+	var c mirrorCleanup
+	var status mirrorStatus
+	c.remove(now, "A", fail)
+	status.update(true, errors.New("post"), c.err, false)
+	for range 10 {
+		now = c.next
+		c.run(now, fail)
+		if c.next.Sub(now) > time.Minute {
+			t.Fatal("unbounded backoff")
+		}
+	}
+	ok := c.run(c.next, func(string) error { return nil })
+	if msg, report := status.update(false, nil, c.err, ok); !report || msg != "post" {
+		t.Fatal("deletion hid failed post")
 	}
 }
