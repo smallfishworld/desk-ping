@@ -405,8 +405,7 @@ func (t *tray) activateMirror(tag string) {
 		t.closeNoticeCard(item.Notice.ID)
 		return
 	}
-	t.center.selected = item.Notice.ID
-	if t.showCenter() && item.Notice.URL == "" {
+	if t.showCenterFor(item.Notice.ID) && item.Notice.URL == "" {
 		t.markRead(item.Notice.ID)
 		t.closeNoticeCard(item.Notice.ID)
 	}

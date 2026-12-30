@@ -596,11 +596,7 @@ func (t *tray) startHistorySaver() {
 						_ = mirrorRemove(tag)
 					}
 				}
-				if mirrorErr != nil || showAttempted {
-					s := ""
-					if mirrorErr != nil {
-						s = mirrorErr.Error()
-					}
+				if s, notify := mirrorFeedback(showAttempted, mirrorErr); notify {
 					select {
 					case t.events <- uiEvent{mirrorErr: &s}:
 						call(user32, "PostMessageW", t.root, wmUser, 0, 0)
@@ -829,8 +825,7 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 					t.markRead(c.n.ID)
 					t.closeCard(c)
 				} else if c.n.URL == "" {
-					t.center.selected = c.n.ID
-					if t.showCenter() {
+					if t.showCenterFor(c.n.ID) {
 						t.markRead(c.n.ID)
 						t.closeCard(c)
 					}

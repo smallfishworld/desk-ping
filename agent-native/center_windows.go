@@ -127,7 +127,20 @@ func (t *tray) showCenter() bool {
 	t.layoutPanel(c.hwnd)
 	t.renderHistory()
 	raisePanel(c.hwnd)
-	return call(user32, "IsWindow", c.hwnd) != 0 && call(user32, "IsWindowVisible", c.hwnd) != 0
+	return call(user32, "IsWindow", c.hwnd) != 0 && call(user32, "IsWindowVisible", c.hwnd) != 0 &&
+		call(user32, "IsWindow", c.body) != 0 && call(user32, "IsWindowVisible", c.body) != 0
+}
+func (t *tray) showCenterFor(id string) bool {
+	if t.history.index(id) < 0 {
+		return false
+	}
+	t.center.selected = id
+	t.center.filter = ""
+	t.center.query = ""
+	if t.center.search != 0 {
+		put(t.center.search, "")
+	}
+	return t.showCenter() && t.center.selected == id
 }
 
 func (t *tray) centerFilterCounts() (total, unread, alert int) {

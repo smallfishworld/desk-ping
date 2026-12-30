@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -83,5 +84,20 @@ func BenchmarkSweep5000HistoryEntries(b *testing.B) {
 	h, desired := largeMirrorFixture()
 	for b.Loop() {
 		_ = staleMirrorTags(h, desired, true)
+	}
+}
+
+func TestMirrorFeedbackOnlyPostingSuccessClearsFailure(t *testing.T) {
+	msg, report := mirrorFeedback(true, errors.New("failed"))
+	if !report || msg != "failed" {
+		t.Fatal("failure not surfaced")
+	}
+	msg, report = mirrorFeedback(false, nil)
+	if report {
+		t.Fatal("unrelated successful cleanup must not clear failure")
+	}
+	msg, report = mirrorFeedback(true, nil)
+	if !report || msg != "" {
+		t.Fatal("successful posting must clear prior failure")
 	}
 }

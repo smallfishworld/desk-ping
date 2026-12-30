@@ -93,3 +93,11 @@ func staleMirrorTags(h inbox, desired map[string]string, enabled bool) []string 
 	}
 	return tags
 }
+
+// A successful deletion alone does not establish successful mirror posting.
+func mirrorFeedback(showAttempted bool, operationErr error) (string, bool) {
+	if operationErr != nil {
+		return operationErr.Error(), true
+	}
+	return "", showAttempted
+}
