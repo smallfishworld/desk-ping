@@ -736,6 +736,9 @@ func (t *tray) tipText(s string) {
 
 func (t *tray) setStatus(s string) {
 	t.status = s
+	if t.center.hwnd != 0 {
+		call(user32, "InvalidateRect", t.center.hwnd, 0, 0)
+	}
 	t.tipText(s)
 	call(shell, "Shell_NotifyIconW", 1, ptr(&t.icon))
 }

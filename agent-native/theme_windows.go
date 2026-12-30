@@ -147,10 +147,14 @@ func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool)
 }
 
 func makeFont(dpi int32, pt int, weight int) uintptr {
+	return makeFontFace(dpi, pt, weight, "Microsoft YaHei UI")
+}
+
+func makeFontFace(dpi int32, pt, weight int, face string) uintptr {
 	height := -(pt*int(dpi) + 36) / 72
 	f := call(gdi, "CreateFontW",
 		height, 0, 0, 0, weight,
-		0, 0, 0, 1, 0, 0, 5, 0, ptr(utf16("Microsoft YaHei UI")),
+		0, 0, 0, 1, 0, 0, 5, 0, ptr(utf16(face)),
 	)
 	if f == 0 {
 		return call(gdi, "GetStockObject", 17)

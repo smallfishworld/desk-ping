@@ -25,7 +25,7 @@ type panelMetrics struct {
 
 var panels = map[uintptr]*panelMetrics{}
 
-func centerSplit(w int32) int32 { return min(386, max(230, w*40/100)) }
+func centerSplit(w int32) int32 { return max(230, w*36/100) }
 
 var monitorDLL = windows.NewLazySystemDLL("shcore.dll")
 
@@ -70,6 +70,12 @@ func (m *panelMetrics) updateFonts(dpi int32) {
 	old := m.fonts
 	m.dpi = dpi
 	m.fonts = [4]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 11, 700), makeFont(dpi, 8, 400)}
+	if m.title == "DeskPing · 通知中心" {
+		for _, f := range m.fonts {
+			deleteUIFont(f)
+		}
+		m.fonts = [4]uintptr{makeFontFace(dpi, 10, 400, "Segoe UI"), makeFontFace(dpi, 10, 600, "Segoe UI"), makeFontFace(dpi, 14, 700, "Segoe UI"), makeFontFace(dpi, 9, 400, "Segoe UI")}
+	}
 	for _, c := range m.controls {
 		send(c.hwnd, 0x30, int(m.fonts[c.font]), 1)
 	}
@@ -152,22 +158,25 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				x = w - 56
 			case t.center.list:
 				cw += dx
-				ch = max(34, h-194)
+				ch = max(34, h-214)
 			case t.center.body:
-				cw = max(50, w-split-52)
-				ch = max(36, h-298)
+				cw = max(50, w-split-61)
+				ch = max(36, h-353)
+				if i := t.history.index(t.center.selected); i < 0 || reportURL(t.history[i].Notice.URL) == "" {
+					ch = max(36, h-292)
+				}
 			case t.center.open:
 				available := max(160, w-split-38)
 				cw = min(110, available/3)
 				x = w - cw - 22
-				y = h - 58
+				y = h - 80
 			case t.center.readToggle, t.center.copyBtn:
 				cw = min(90, max(52, (w-split-54)/3))
 				x = split + 18
 				if c.hwnd == t.center.copyBtn {
 					x += cw + 8
 				}
-				y = h - 58
+				y = h - 80
 			}
 		} else {
 			dx := w - 600
@@ -192,8 +201,14 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 		}
 		call(user32, "ShowWindow", c.hwnd, show)
 	}
+	if center && t.center.body != 0 {
+		var r rect
+		call(user32, "GetClientRect", t.center.body, ptr(&r))
+		t.center.bodyHeight = t.fitCenterBody(m, r.Bottom)
+		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(186+titleHeight), r.Right, t.center.bodyHeight, 1)
+	}
 	if center && t.center.list != 0 {
-		send(t.center.list, 0x01a0, 0, int(m.px(66)))
+		send(t.center.list, 0x01a0, 0, int(m.px(88)))
 	}
 	call(user32, "InvalidateRect", hwnd, 0, 0)
 }
@@ -204,7 +219,13 @@ func (t *tray) paintChrome(dc, hwnd uintptr, w int32) {
 	fillFast(dc, rect{0, p(titleHeight) - 1, w, p(titleHeight)}, clrDivider)
 	call(user32, "DrawIconEx", dc, p(16), p(8), t.smallIcon, p(24), p(24), 0, 0, 3)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-	draw(dc, m.title, rect{p(50), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
+	if hwnd == t.center.hwnd {
+		draw(dc, "DeskPing", rect{p(50), 0, p(126), p(titleHeight)}, clrText, 0x0824)
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+		draw(dc, "通知中心", rect{p(128), 0, w - p(150), p(titleHeight)}, clrMuted, 0x8824)
+	} else {
+		draw(dc, m.title, rect{p(50), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
+	}
 	if m.hover > 0 {
 		r := rect{w - p(int32(m.hover)*44), 0, w - p(int32(m.hover-1)*44), p(titleHeight)}
 		color := clrBtnTop
@@ -242,6 +263,16 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 	var cr rect
 	call(user32, "GetClientRect", hwnd, ptr(&cr))
 	mouse := point{int32(int16(l & 65535)), int32(int16(l >> 16))}
+	if hwnd == t.center.hwnd && (msg == 0x0201 || msg == 0x0200 || msg == 0x0202 || msg == 0x0215) {
+		if msg != 0x0200 || t.center.scrollDrag != 0 {
+			restore := t.usePanelMetrics(hwnd)
+			handled := t.centerScrollMouse(msg, mouse)
+			restore()
+			if handled {
+				return 0, true
+			}
+		}
+	}
 	hit := func(pt point) int {
 		if pt.Y < 0 || pt.Y >= m.px(titleHeight) || pt.X >= cr.Right {
 			return 0
