@@ -8,7 +8,10 @@
 - [ ] x86/x64 交叉编译，原有协议/ACK/迁移/升级测试
 - [ ] DPI 与布局尺寸、工作区和 GDI 资源释放回归
 ## 3. 原生验收（未完成前不得宣称全版本通过）
-- [x] Win11 25H2 x64（26200.9711）诊断复测：无设置条目时 Setting 返回 0x80070490，允许 Show 并返回 S_OK；次条 Setting 已启用，Show S_OK。Win+N 两条可见，热点击后一条打开对应 URL，仅本条标已读并移除，另一条仍未读。冷启动及正式构建复测未在此项验收。
+- [x] Win11 25H2 x64（26200.9711）诊断构建复测：G 首次 Setting 返回 0x80070490，Show S_OK；H 的 Setting 已启用，Show S_OK。Win+N 两条可见；热点击 H 打开对应 /report-H，仅 H 标已读并移除，G 仍未读。
+- [x] 同一诊断构建正常退出后，从 Win+N 冷点击 G，由 COM 以 -Embedding 冷启动，打开对应 /report-G，注册版本保持一致，G/H 均已读且镜像移除；HKCU Run 冷启动前后均无条目。
+- [x] Win11 原生执行首发通知设置分支回归 TestMirrorSettingPermission，10 个用例通过。
+- [x] 正式逻辑 x64 验收构建（1.0.3-hybridfinal.0f8a627；SHA-256 403289519fe75cf649181fb5225b0eb50c36b7ac15e997314fddc3373122fddb）在同一 Win11 实机成功注册；I/J ACK 分别为 28/16 ms，两条自绘提醒和 Win+N 镜像均实际可见。尚未验收正式构建的点击及移除。
 - [ ] 正式修复构建复测全新 AUMID 的首次 Show、冷/热激活、明确禁用策略。
 - [ ] Win10 1507 x86/x64 净机首启与 A/B 冷/热点击；1607、1809 LTSC、22H2 x86/x64 与 Win11
 - [ ] 1080p/4K、100/125/150/200% 混合 DPI、竖屏、无 GPU/RDP、键盘/IME/Alt+F4/托盘
