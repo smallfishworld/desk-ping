@@ -138,7 +138,7 @@ func fixturePrivateAddress(t *testing.T) string {
 	return ""
 }
 
-func startRouteFixture(t *testing.T, context context.Context, host string, key ed25519.PrivateKey, title string) *routeFixture {
+func startRouteFixture(t *testing.T, context context.Context, host string, key ed25519.PrivateKey, title string, policy ...clientPolicy) *routeFixture {
 	t.Helper()
 	l, err := net.Listen("tcp4", net.JoinHostPort(host, "0"))
 	if err != nil {
@@ -185,7 +185,11 @@ func startRouteFixture(t *testing.T, context context.Context, host string, key e
 		}
 		f.firstOnline.Store(true)
 		f.registrations <- reg.Username
-		if err := writeFrame(context, conn, map[string]any{"type": "registered", "heartbeatSec": 30}); err != nil {
+		registration := map[string]any{"type": "registered", "heartbeatSec": 30}
+		if len(policy) > 0 {
+			registration["clientPolicy"] = policy[0]
+		}
+		if err := writeFrame(context, conn, registration); err != nil {
 			return
 		}
 		if err := writeFrame(context, conn, map[string]any{"type": "notify", "id": title, "title": title,
@@ -310,4 +314,59 @@ func TestClientSignedMigrationKeepsWorkingRouteAndRestart(t *testing.T) {
 	}
 	stop()
 	until(t, finished)
+}
+
+func TestCandidatePolicyWaitsForDurableMigration(t *testing.T) {
+	host := fixturePrivateAddress(t)
+	key, priv, _ := ed25519.GenerateKey(rand.Reader)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	primary := startRouteFixture(t, ctx, host, priv, "primary")
+	target := startRouteFixture(t, ctx, host, priv, "target", clientPolicy{Rev: 9, Force: true, DurationSec: 5, HistoryDays: 1})
+	path := filepath.Join(t.TempDir(), "state.json")
+	c := client{cfg: config{Host: host, Port: primary.Port, Duration: 8, TrustCode: "DP1." + base64.RawURLEncoding.EncodeToString(key) + ".0"}, user: "fixture", machine: "station", routeStatePath: path}
+	policies := make(chan clientPolicy, 1)
+	local := make(chan notice, 2)
+	c.ui = hooks{status: func(string) {}, notify: func(n notice) { local <- n }, policy: func(p clientPolicy) { policies <- p }}
+	finished := make(chan struct{})
+	go func() { defer close(finished); c.run(ctx) }()
+	defer func() { cancel(); until(t, finished) }()
+	initial := until(t, local)
+	if initial.Title != "primary" {
+		t.Fatal(initial)
+	}
+	// A directory at the target path forces atomic route replacement to fail.
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	primary.command <- makeMigration(priv, target.routeEndpoint, now.UnixMilli(), now)
+	if got := until(t, primary.responses); got != "save_failed" {
+		t.Fatal(got)
+	}
+	select {
+	case p := <-policies:
+		t.Fatalf("uncommitted policy: %+v", p)
+	default:
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	issued := time.Now()
+	// A newly signed plan needs a sequence at least as recent as its issue time.
+	second := makeMigration(priv, target.routeEndpoint, max(now.UnixMilli()+1, issued.UnixMilli()), issued)
+	if !second.authentic(key) || second.Sequence <= now.UnixMilli() {
+		t.Fatal("retry migration must have a valid signature and newer sequence")
+	}
+	primary.command <- second
+	if got := until(t, primary.responses); got != "applied" {
+		t.Fatal(got)
+	}
+	if got := until(t, policies); got.Rev != 9 {
+		t.Fatal(got)
+	}
+	routes, err := loadTrustedRoutes(c.cfg.TrustCode, path, c.user, c.machine)
+	if err != nil || routes.latest.Sequence != second.Sequence {
+		t.Fatalf("accepted target policy without durable route: %+v, %v", routes, err)
+	}
 }

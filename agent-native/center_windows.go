@@ -25,6 +25,8 @@ type centerWindow struct {
 	settingsBtn                                                               uintptr
 	tabAll, tabUnread, tabAlert                                               uintptr
 	selected                                                                  string
+	renderedDetailID, renderedBodyText                                        string
+	renderedBodyLink                                                          bool
 	filter                                                                    string // "", "unread", "alert"
 	query                                                                     string
 	visible                                                                   []int
@@ -224,6 +226,17 @@ func (t *tray) renderCenterHeader() {
 	t.invalidateCenterButtons()
 }
 
+// Updating an unchanged native Edit resets its selection and scrolling.
+func (t *tray) updateCenterBody(id, bodyText string, link bool) {
+	c := &t.center
+	if c.renderedDetailID == id && c.renderedBodyText == bodyText && c.renderedBodyLink == link {
+		return
+	}
+	c.renderedDetailID, c.renderedBodyText, c.renderedBodyLink = id, bodyText, link
+	put(c.body, bodyText)
+	t.layoutPanel(c.hwnd)
+}
+
 func (t *tray) renderCenterDetail() {
 	c := &t.center
 	if c.hwnd == 0 {
@@ -243,8 +256,7 @@ func (t *tray) renderCenterDetail() {
 		if strings.TrimSpace(bodyText) == "" {
 			bodyText = "（无正文内容）"
 		}
-		put(c.body, bodyText)
-		t.layoutPanel(c.hwnd)
+		t.updateCenterBody(c.selected, bodyText, reportURL(n.URL) != "")
 		if t.history[i].Read {
 			put(c.readToggle, "标为未读")
 		} else {
@@ -268,8 +280,7 @@ func (t *tray) renderCenterDetail() {
 	} else if len(c.visible) == 0 {
 		msg = "当前筛选条件下没有匹配的通知。试试切换标签或清空搜索关键词。"
 	}
-	put(c.body, msg)
-	t.layoutPanel(c.hwnd)
+	t.updateCenterBody("", msg, false)
 	put(c.readToggle, "标为未读")
 	call(user32, "EnableWindow", c.readToggle, 0)
 	call(user32, "EnableWindow", c.copyBtn, 0)
@@ -302,11 +313,20 @@ func (t *tray) renderHistoryRow(historyIdx int) {
 }
 
 func (t *tray) renderHistory() {
+	t.refreshCenterHistory(false)
+}
+
+// Preserve a just-read detail during background refresh, but not after an
+// explicit filter change that excludes the selected notification.
+func (t *tray) refreshCenterHistory(filterChanged bool) {
 	c := &t.center
 	if c.hwnd == 0 {
 		return
 	}
 	t.rebuildCenterVisible()
+	if filterChanged && t.visibleRowForID(c.selected) < 0 {
+		c.selected = ""
+	}
 	t.renderCenterHeader()
 	top := int(send(c.list, 0x18e, 0, 0)) // LB_GETTOPINDEX
 	send(c.list, 0x000B, 0, 0)            // WM_SETREDRAW = FALSE
@@ -318,7 +338,7 @@ func (t *tray) renderHistory() {
 		send(c.list, 0x180, 0, uintptr(idx)) // LB_ADDSTRING (owner-drawn without LBS_HASSTRINGS stores itemData)
 	}
 	t.renderCenterDetail()
-	if top > 0 && top < len(c.visible) {
+	if !filterChanged && top > 0 && top < len(c.visible) {
 		send(c.list, 0x197, top, 0) // LB_SETTOPINDEX
 	}
 	send(c.list, 0x000B, 1, 0) // WM_SETREDRAW = TRUE
@@ -393,24 +413,24 @@ func (t *tray) centerCommand(id, event int) {
 	case centerTabAllID:
 		if c.filter != "" {
 			c.filter = ""
-			t.renderHistory()
+			t.refreshCenterHistory(true)
 		}
 	case centerTabUnreadID:
 		if c.filter != "unread" {
 			c.filter = "unread"
-			t.renderHistory()
+			t.refreshCenterHistory(true)
 		}
 	case centerTabAlertID:
 		if c.filter != "alert" {
 			c.filter = "alert"
-			t.renderHistory()
+			t.refreshCenterHistory(true)
 		}
 	case centerSearchID:
 		if event == 0x0300 { // EN_CHANGE
 			next := value(c.search)
 			if next != c.query {
 				c.query = next
-				t.renderHistory()
+				t.refreshCenterHistory(true)
 			}
 		}
 	case centerCopyID:

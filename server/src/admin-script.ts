@@ -24,6 +24,7 @@ export const ADMIN_JS = String.raw`
   let activeLang = 'curl';
   let activeView = 'overview';
   let inboxRenderKey = '';
+  let inboxRequest = 0;
   let upgradeVersion = 0;
   let upgradeEnabled = false;
   let upgradeRenderKey = '';
@@ -151,6 +152,7 @@ export const ADMIN_JS = String.raw`
     routingVersion++;
     routingRenderKey = '';
     inboxRenderKey = '';
+    inboxRequest++;
     byId('routingTrust').value = '';
     byId('discoveryForm').hidden = true;
     byId('discoverMsg').textContent = '';
@@ -198,7 +200,7 @@ export const ADMIN_JS = String.raw`
     byId('logView').textContent = '';
     const probeKey = byId('probeApiKey');
     if (probeKey) probeKey.value = '';
-    for (const id of ['overviewMsg','historyMsg','testMsg','setMsg','agents','queue','history','audit','testInbox','probeMsg','testUserMsg','apiCopyMsg']) {
+    for (const id of ['overviewMsg','historyMsg','testMsg','setMsg','agents','queue','history','audit','testInbox','testInboxMsg','probeMsg','testUserMsg','apiCopyMsg']) {
       const el = byId(id);
       if (el) el.textContent = '';
     }
@@ -558,9 +560,11 @@ export const ADMIN_JS = String.raw`
     if (!appActive) return;
     const box = byId('testInbox');
     if (!box) return;
+    const request = ++inboxRequest;
+    const session = token;
     try {
       const data = await api('test-inbox');
-      if (!appActive) return;
+      if (!appActive || token !== session || request !== inboxRequest) return;
       const items = Array.isArray(data.items) ? data.items : [];
       const key = JSON.stringify(items);
       if (key === inboxRenderKey) return;
@@ -791,7 +795,8 @@ export const ADMIN_JS = String.raw`
   }
 
   const upgradeStatusNames = {
-    applied: { label: '已升级并重启', tone: 'good' },
+    staged: { label: '已交接，待目标版本重新连接', tone: 'warn' },
+    applied: { label: '目标版本已重新连接', tone: 'good' },
     already_current: { label: '已是目标版本', tone: 'good' },
     download_failed: { label: '下载安装包失败', tone: 'err' },
     verify_failed: { label: '校验或验签失败', tone: 'err' },
@@ -1246,9 +1251,36 @@ export const ADMIN_JS = String.raw`
   byId('testInboxRefresh')?.addEventListener('click', () => { inboxRenderKey = ''; loadTestInbox(); });
   byId('testInboxClear')?.addEventListener('click', async () => {
     if (!appActive) return;
-    await api('test-inbox/clear', { method: 'POST' });
-    inboxRenderKey = '';
-    loadTestInbox();
+    const session = token;
+    const button = byId('testInboxClear');
+    const message = byId('testInboxMsg');
+    if (button.disabled) return;
+    button.disabled = true;
+    message.textContent = '正在清空…';
+    message.className = 'msg';
+    try {
+      await api('test-inbox/clear', { method: 'POST' });
+      if (!appActive || token !== session) return;
+      // Invalidate older polls and confirm the clear immediately; refresh for newly arriving items.
+      inboxRenderKey = '';
+      inboxRequest++;
+      const box = byId('testInbox');
+      box.textContent = '';
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = '虚拟测试收件箱已清空。';
+      box.appendChild(empty);
+      await loadTestInbox();
+      if (!appActive || token !== session) return;
+      message.className = 'msg ok';
+      message.textContent = '收件箱已清空。';
+    } catch (error) {
+      if (!appActive || token !== session) return;
+      message.className = 'msg err';
+      message.textContent = '清空失败：' + error.message;
+    } finally {
+      button.disabled = false;
+    }
   });
   byId('hideKey').addEventListener('click', hideKey);
   byId('senderForm').addEventListener('submit', ev => {

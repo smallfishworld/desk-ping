@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"deskping/nativeagent/internal/provision"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime"
+	"sort"
 	"time"
 
 	"github.com/coder/websocket"
@@ -82,6 +85,8 @@ type client struct {
 	exePath        string
 	noAutostart    bool
 	applyUpgradeFn func(patched []byte) (string, error)
+	lookupIP       func(context.Context, string, string) ([]netip.Addr, error)
+	dnsCursor      int
 }
 
 func (c *client) effectiveArch() string {
@@ -178,14 +183,11 @@ type registeredConn struct {
 	conn         *websocket.Conn
 	cfg          config
 	heartbeatSec int
+	policy       *clientPolicy
 }
 
 func (c *client) connectBootstrap(ctx context.Context, routes *trustedRoutes) (*registeredConn, error) {
-	if routes == nil {
-		c.ui.status("正在连接 " + c.cfg.Host)
-		return c.openSession(ctx, c.cfg, nil, nil)
-	}
-	if routes.latest.Sequence > 0 {
+	if routes != nil && routes.latest.Sequence > 0 {
 		c.ui.status("正在连接已保存的受信网关 " + routes.latest.Host)
 		return c.openSession(ctx, routes.latest.config(c.cfg), routes, &routes.latest)
 	}
@@ -193,23 +195,24 @@ func (c *client) connectBootstrap(ctx context.Context, routes *trustedRoutes) (*
 	if c.cfg.Host != "" {
 		c.ui.status("正在验证网关 " + c.cfg.Host)
 		resolving, stop := context.WithTimeout(ctx, 3*time.Second)
-		ipList, _ := net.DefaultResolver.LookupNetIP(resolving, "ip4", c.cfg.Host)
+		lookup := c.lookupIP
+		if lookup == nil {
+			lookup = net.DefaultResolver.LookupNetIP
+		}
+		ipList, _ := lookup(resolving, "ip4", c.cfg.Host)
 		stop()
-		for _, ip := range ipList {
-			endpoint := routeEndpoint{ip.Unmap().String(), c.cfg.Port}
-			if !endpoint.valid() || attempted[endpoint] || ctx.Err() != nil {
-				continue
+		choices := dnsEndpoints(ipList, c.cfg.Port, routes != nil)
+		for _, endpoint := range rotateEndpoints(choices, &c.dnsCursor) {
+			if ctx.Err() != nil {
+				break
 			}
 			attempted[endpoint] = true
 			if active, err := c.openSession(ctx, endpoint.config(c.cfg), routes, nil); err == nil {
 				return active, nil
 			}
-			if len(attempted) >= 3 {
-				break
-			}
 		}
 	}
-	if routes.discoveryPort != 0 {
+	if routes != nil && routes.discoveryPort != 0 {
 		c.ui.status("正在查找同网段的受信网关")
 		discoveryCtx, stop := context.WithCancel(ctx)
 		defer stop()
@@ -228,7 +231,38 @@ func (c *client) connectBootstrap(ctx context.Context, routes *trustedRoutes) (*
 			}
 		}
 	}
-	return nil, errors.New("未找到受信网关")
+	return nil, errors.New("未找到可用网关")
+}
+
+func dnsEndpoints(ips []netip.Addr, port int, trusted bool) []routeEndpoint {
+	var result []routeEndpoint
+	seen := map[string]bool{}
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		address := ip.String()
+		if seen[address] || !ip.Is4() || !provision.PrivateIPv4(net.IP(ip.AsSlice())) || trusted && ip.IsLoopback() {
+			continue
+		}
+		seen[address] = true
+		result = append(result, routeEndpoint{address, port})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Host < result[j].Host })
+	return result
+}
+
+// Bound each attempt but rotate the starting address across reconnects.
+func rotateEndpoints(choices []routeEndpoint, cursor *int) []routeEndpoint {
+	if len(choices) == 0 {
+		return nil
+	}
+	start := *cursor % len(choices)
+	count := min(3, len(choices))
+	result := make([]routeEndpoint, count)
+	for i := range result {
+		result[i] = choices[(start+i)%len(choices)]
+	}
+	*cursor = (start + count) % len(choices)
+	return result
 }
 
 func (c *client) openSession(ctx context.Context, cfg config, routes *trustedRoutes, plan *routeMigration) (*registeredConn, error) {
@@ -277,11 +311,8 @@ func (c *client) openSession(ctx context.Context, cfg config, routes *trustedRou
 		registration.V != 1 || registration.HeartbeatSec < 1 || registration.HeartbeatSec > 86400 {
 		return nil, errors.New("invalid gateway registration")
 	}
-	if registration.ClientPolicy != nil && registration.ClientPolicy.valid() && c.ui.policy != nil {
-		c.ui.policy(*registration.ClientPolicy)
-	}
 	success = true
-	return &registeredConn{conn: conn, cfg: cfg, heartbeatSec: registration.HeartbeatSec}, nil
+	return &registeredConn{conn: conn, cfg: cfg, heartbeatSec: registration.HeartbeatSec, policy: registration.ClientPolicy}, nil
 }
 
 // Run a conventional single session; compatibility tests exercise the existing
@@ -327,7 +358,9 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 	ctx, cancel := context.WithCancel(root)
 	defer cancel()
 	c.ui.status("已连接 " + s.cfg.Host + ":" + fmt.Sprint(s.cfg.Port))
-
+	if s.policy != nil && s.policy.valid() && c.ui.policy != nil {
+		c.ui.policy(*s.policy)
+	}
 	type frame struct {
 		data []byte
 		err  error
@@ -409,8 +442,8 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 			stopUpgrade()
 			stopUpgrade, upgradeDone = nil, nil
 			upgradeReport(upOut.sequence, upOut.version, upOut.status)
-			if upOut.status == "applied" {
-				c.ui.status("客户端已升级到 " + upOut.version + "，正在重启")
+			if upOut.status == "staged" || upOut.status == "applied" {
+				c.ui.status("客户端更新 " + upOut.version + " 已交接，正在重启")
 				if c.ui.restart != nil {
 					c.ui.restart()
 				}
@@ -555,7 +588,7 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 					apply := c.applyUpgradeFn
 					if apply == nil {
 						apply = func(data []byte) (string, error) {
-							return stageAndLaunchUpgrade(c.exePath, data, c.noAutostart)
+							return stageAndLaunchUpgrade(c.exePath, raw, target, c.noAutostart)
 						}
 					}
 					status, _ := apply(patched)

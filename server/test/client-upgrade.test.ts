@@ -198,16 +198,19 @@ test('gateway uploads, signs, pushes, serves download, records feedback, cancels
     assert.equal(verifyEnvelope(pilot.frames[0], pubKey), true);
     assert.equal(RoutingIdentity.prototype !== undefined, true);
 
-    // Pilot reports applied
+    // Pilot hands off to update helper; the report is not successful installation
     pilot.ws.send(JSON.stringify({
       type: 'upgrade_result',
       v: 1,
       sequence: pilot.frames[0].sequence,
       version: '0.1.0-preview.11',
-      status: 'applied',
+      status: 'staged',
     }));
     await new Promise(r => setTimeout(r, 60));
 
+    const stagedStatus = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades`, {headers:{'x-admin-key':adminKey}});
+    const stage = await stagedStatus.json() as {reports:Array<{status:string}>};
+    assert.equal(stage.reports[0].status, 'staged');
     // Reconnecting pilot with new version receives no duplicate upgrade frame
     pilot.ws.close();
     const pilotNew = await connectEnrolledAgent(host, apiPort, 'alice', 'ALICE-PC', 'amd64', '0.1.0-preview.11');

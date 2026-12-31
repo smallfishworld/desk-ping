@@ -1,0 +1,7 @@
+- [x] Object validation and persistence boundaries with real SQLite writer-lock regression.
+- [x] Slow WS and SSE handling, multi-device ACK and retry regressions.
+- [x] Upgrade asset cleanup and streaming concurrency, timeout and shutdown tests.
+- [x] Web virtual inbox clear failure regression.
+- [x] Upgrade staged vs confirmed registration protocol and status regression.
+- [x] Run isolated Linux gateway unit/integration tests and HTTP/WS fixtures.
+- [ ] Integrated native Win10/Win11 + macOS/private-LAN acceptance; no real Windows desktop or private NIC in the cloud test environment.

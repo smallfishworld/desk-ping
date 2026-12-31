@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -55,7 +56,19 @@ func Probe(parent context.Context, p Parameters) error {
 		return err
 	}
 	if p.Host == "" {
-		return errors.New("测试直连时请填写主机或 IP")
+		key, udpPort, _ := ParseTrustCode(p.TrustCode)
+		ctx, cancel := context.WithTimeout(parent, 6*time.Second)
+		defer cancel()
+		var targets []probeTarget
+		for _, gw := range discoverSignedUDP(ctx, key, udpPort) {
+			if gw.Trusted {
+				targets = append(targets, probeTarget{gw.IP, gw.Port})
+			}
+		}
+		if probeCandidates(ctx, targets, key) {
+			return nil
+		}
+		return errors.New("未发现并验证受信网关")
 	}
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
@@ -64,15 +77,68 @@ func Probe(parent context.Context, p Parameters) error {
 	if err != nil {
 		return errors.New("无法解析主机名")
 	}
+	var targets []probeTarget
 	for _, ip := range ips {
-		if !PrivateIPv4(ip) || (key != nil && ip.IsLoopback()) {
-			continue
-		}
-		if probeIP(ctx, ip.String(), p.Port, key) {
-			return nil
-		}
+		targets = append(targets, probeTarget{ip.String(), p.Port})
+	}
+	if probeCandidates(ctx, targets, key) {
+		return nil
 	}
 	return errors.New("未通过 DeskPing 连接验证，请检查地址、端口、版本和信任码")
+}
+
+type probeTarget struct {
+	host string
+	port int
+}
+
+// A nonresponsive host must not exhaust the complete probe budget for its peers.
+func probeCandidates(parent context.Context, targets []probeTarget, key ed25519.PublicKey) bool {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	jobs := make(chan probeTarget)
+	success := make(chan struct{}, 1)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for range min(4, len(targets)) {
+		wg.Go(func() {
+			for target := range jobs {
+				check, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+				ok := probeIP(check, target.host, target.port, key)
+				stop()
+				if ok {
+					select {
+					case success <- struct{}{}:
+					default:
+					}
+					cancel()
+					return
+				}
+			}
+		})
+	}
+	go func() {
+		defer close(jobs)
+		for _, target := range targets {
+			ip := net.ParseIP(target.host)
+			if !PrivateIPv4(ip) || key != nil && ip.IsLoopback() {
+				continue
+			}
+			select {
+			case jobs <- target:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() { wg.Wait(); close(done) }()
+	<-done
+	select {
+	case <-success:
+		return true
+	default:
+		return false
+	}
 }
 
 func probeIP(ctx context.Context, host string, port int, key ed25519.PublicKey) bool {

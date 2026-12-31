@@ -556,38 +556,51 @@ func mirrorReconcile(h inbox) error {
 		return err
 	}
 	var remove []string
-	getString := func(obj uintptr, slot int) string {
+	more := false
+	getString := func(obj uintptr, slot int) (string, error) {
 		var h uintptr
-		if mirrorHR(fmt.Sprintf("HistoryToast.get_String.%d", slot), comCall(obj, slot, ptr(&h))) != nil {
-			return ""
+		if e := mirrorHR(fmt.Sprintf("HistoryToast.get_String.%d", slot), comCall(obj, slot, ptr(&h))); e != nil {
+			return "", e
 		}
 		defer deleteHstring(h)
 		var length uint32
 		raw := call(combase, "WindowsGetStringRawBuffer", h, ptr(&length))
-		if raw == 0 || length > 64 {
-			return ""
+		if length == 0 {
+			return "", nil
 		}
-		return windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(raw)), int(length)))
+		if raw == 0 || length > 64 {
+			return "", mirrorMissing("HistoryToast.get_String")
+		}
+		return windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(raw)), int(length))), nil
 	}
+	// A normal successful pass is small; bound stale removals per pass.
 	for i := uint32(0); i < min(count, 1000); i++ {
 		var toast uintptr
-		if mirrorHR("HistoryList.GetAt", comCall(list, 6, uintptr(i), ptr(&toast))) != nil {
-			continue
+		if e := mirrorHR("HistoryList.GetAt", comCall(list, 6, uintptr(i), ptr(&toast))); e != nil {
+			return e
 		}
 		if toast == 0 {
-			continue
+			return mirrorMissing("HistoryList.GetAt")
 		}
 		t2, e := comQuery(toast, "9dfb9fd1-143a-490e-90bf-b9fba7132de7")
 		comRelease(toast)
 		if e != nil {
-			continue
+			return e
 		}
-		group, tag := getString(t2, 9), getString(t2, 7)
+		group, ge := getString(t2, 9)
+		tag, te := getString(t2, 7)
 		comRelease(t2)
-		if group != mirrorGroup || !validMirrorTag(tag) {
-			continue
+		if ge != nil {
+			return ge
 		}
-		if idx := h.mirrorIndex(tag); idx < 0 || h[idx].Read {
+		if te != nil {
+			return te
+		}
+		if mirrorStaleTag(h, group, tag) {
+			if len(remove) == mirrorCleanupBatch {
+				more = true
+				break
+			}
 			remove = append(remove, tag)
 		}
 	}
@@ -595,6 +608,9 @@ func mirrorReconcile(h inbox) error {
 		if e := mirrorRemove(tag); e != nil {
 			err = e
 		}
+	}
+	if err == nil && (more || count > 1000) {
+		return errMirrorReconcileMore
 	}
 	return err
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -220,13 +221,29 @@ func downloadUpgrade(ctx context.Context, base config, sha256Hex string, expecte
 		Path:     "/api/v1/upgrade/download",
 		RawQuery: "sha256=" + url.QueryEscape(sha256Hex),
 	}).String()
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, "download_failed"
-	}
-	resp, err := httpClient().Do(req)
-	if err != nil {
-		return nil, "download_failed"
+	client := httpClient()
+	defer client.CloseIdleConnections()
+	var resp *http.Response
+	for {
+		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, "download_failed"
+		}
+		resp, err = client.Do(req)
+		if err != nil {
+			return nil, "download_failed"
+		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			break
+		}
+		wait := upgradeRetryDelay(resp.Header.Get("Retry-After"), time.Now())
+		resp.Body.Close()
+		// Spread a fleet retry while preserving the server's Retry-After minimum.
+		select {
+		case <-dlCtx.Done():
+			return nil, "download_failed"
+		case <-time.After(wait + time.Duration(rand.IntN(500))*time.Millisecond):
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -244,4 +261,51 @@ func downloadUpgrade(ctx context.Context, base config, sha256Hex string, expecte
 		return nil, "verify_failed"
 	}
 	return data, ""
+}
+
+// The download's existing 60-second context bounds even an extreme Retry-After.
+func upgradeRetryDelay(header string, now time.Time) time.Duration {
+	if n, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64); err == nil && n >= 0 {
+		return time.Duration(min(n, 60)) * time.Second
+	}
+	if date, err := http.ParseTime(header); err == nil {
+		return min(60*time.Second, max(0, date.Sub(now)))
+	}
+	return 5 * time.Second
+}
+
+// All paths stay on the same volume; replacement must never unlink the target first.
+type upgradeInstallOps struct {
+	writeBackup func() error
+	replace     func() error
+	rollback    func() error
+	launch      func() error
+}
+
+func installPreparedUpgrade(ops upgradeInstallOps) error {
+	if err := ops.writeBackup(); err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	if err := ops.replace(); err != nil {
+		return fmt.Errorf("replace: %w", err)
+	}
+	if err := ops.launch(); err != nil {
+		if rollback := ops.rollback(); rollback != nil {
+			return errors.Join(fmt.Errorf("launch: %w", err), fmt.Errorf("rollback: %w", rollback))
+		}
+		return fmt.Errorf("launch: %w", err)
+	}
+	return nil
+}
+
+// Recheck the signed original package after the asynchronous helper handoff.
+func verifyStagedUpgrade(raw []byte, plan clientUpgrade, key ed25519.PublicKey, user, machine, arch string, now time.Time) error {
+	if !plan.authentic(key) || !plan.forAgent(user, machine, arch) || !routeFresh(plan.IssuedAt, plan.ExpiresAt, now) || int64(len(raw)) != plan.Size {
+		return errors.New("invalid staged upgrade")
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != plan.SHA256 {
+		return errors.New("staged upgrade digest mismatch")
+	}
+	return nil
 }

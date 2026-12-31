@@ -457,3 +457,28 @@ test('dual-port isolation, favicon endpoints, virtual test_user inbox, and api-t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('virtual inbox clear failure retains visible items and gives an actionable retry', async () => {
+  let fail = true;
+  const item = { id:'fixture',title:'Keep on failure',receiver:'test_user',app:'fixture',createdAt:1 };
+  let items = [item];
+  const fetcher = (async (u:string) => {
+    if (u.endsWith('/session')) return Response.json({mustChange:false});
+    if (u.endsWith('/test-inbox/clear')) {
+      if (fail) return Response.json({error:'temporary network fixture'}, {status:503});
+      items=[];return Response.json({ok:true,items:[]});
+    }
+    if (u.endsWith('/test-inbox')) return Response.json({items});
+    return Response.json({});
+  }) as typeof fetch;
+  const el=browser({stored:'fixture',scriptedFetch:fetcher});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.match(el('testInbox').textContent,/Keep on failure/);
+  await el('testInboxClear').invoke('click');
+  assert.match(el('testInboxMsg').textContent,/清空失败.*temporary network fixture/);
+  assert.match(el('testInbox').textContent,/Keep on failure/);
+  assert.equal(el('testInboxClear').disabled,false);
+  fail=false;await el('testInboxClear').invoke('click');
+  assert.match(el('testInboxMsg').textContent,/已清空/);
+  assert.doesNotMatch(el('testInbox').textContent,/Keep on failure/);
+});
