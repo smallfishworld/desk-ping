@@ -5,7 +5,7 @@ import "strings"
 // Allocate additional bounded space for multi-line notification bodies.
 func noticeCardHeight(body string) int32 {
 	if body == "" {
-		return 126
+		return 140
 	}
 	lines := int32(0)
 	for _, line := range strings.Split(body, "\n") {
@@ -14,7 +14,7 @@ func noticeCardHeight(body string) int32 {
 			break
 		}
 	}
-	return 126 + min(84, max(28, lines*18))
+	return 140 + min(84, max(28, lines*18))
 }
 
 type cardHeaderGeometry struct {
@@ -29,4 +29,18 @@ func notificationHeaderGeometry(width, dpi int32) cardHeaderGeometry {
 
 func (g cardHeaderGeometry) closes(x, y int32) bool {
 	return x >= g.closeLeft && y <= g.closeBottom
+}
+
+const cardFooterHeightDIP int32 = 50
+
+type cardFooterGeometry struct {
+	top, bodyBottom, buttonLeft, buttonTop, buttonRight, buttonBottom, statusLeft, statusRight, trackTop int32
+}
+
+func notificationFooterGeometry(width, height, dpi int32) cardFooterGeometry {
+	p := func(n int32) int32 { return n * dpi / 96 }
+	top := height - p(cardFooterHeightDIP)
+	left := p(14)
+	right := max(left, min(left+p(132), width-p(96)))
+	return cardFooterGeometry{top, top - p(6), left, height - p(7) - p(36), right, height - p(7), right + p(8), width - p(14), height - p(3)}
 }

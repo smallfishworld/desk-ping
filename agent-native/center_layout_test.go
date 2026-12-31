@@ -123,3 +123,14 @@ func TestCenterResponsiveSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestCenterUnreadMarkerGeometry(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192, 288, 384} {
+		h := centerRowHeight(dpi)
+		unread := centerRowMarker(h, false)
+		read := centerRowMarker(h, true)
+		if !unread.visible || read.visible || unread.contentLeft != read.contentLeft || unread.left+unread.diameter >= unread.contentLeft || unread.diameter != 6*h/centerRowDIP || unread.top < h*9/centerRowDIP || unread.top+unread.diameter > h*30/centerRowDIP {
+			t.Fatalf("dpi=%d unread=%+v read=%+v", dpi, unread, read)
+		}
+	}
+}

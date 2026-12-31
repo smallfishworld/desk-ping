@@ -1106,7 +1106,7 @@ func (t *tray) tick() {
 		} else {
 			var cr rect
 			call(user32, "GetClientRect", c.wnd, ptr(&cr))
-			footer := rect{0, cr.Bottom - t.cardPx(36), cr.Right, cr.Bottom}
+			footer := rect{0, cr.Bottom - t.cardPx(cardFooterHeightDIP), cr.Right, cr.Bottom}
 			call(user32, "InvalidateRect", c.wnd, ptr(&footer), 0)
 		}
 	}
@@ -1197,7 +1197,8 @@ func (t *tray) paint(c *card) {
 	paintBufferedRegion(c.wnd, func(dc uintptr, w, h int32, dirty rect, fresh bool) {
 		p := t.px
 		badgeText, tone, badgeBg, bar := noticeLevelMeta(c.n.Level)
-		if !fresh && dirty.Top >= h-p(36) {
+		footer := notificationFooterGeometry(w, h, t.dpi)
+		if !fresh && dirty.Top >= footer.top {
 			t.paintCardFooter(dc, c, w, h, bar)
 			return
 		}
@@ -1245,34 +1246,36 @@ func (t *tray) paint(c *card) {
 		draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
 		if c.n.Body != "" {
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), h - p(42)}, clrTextSub, 0x10|0x800|0x40000)
+			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), footer.bodyBottom}, clrTextSub, 0x10|0x800|0x40000)
 		}
 		t.paintCardFooter(dc, c, w, h, bar)
 	})
 }
 func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {
 	p := t.px
-	fillFast(dc, rect{p(6), h - p(36), w - 1, h - 1}, clrCardBot)
-	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+	footer := notificationFooterGeometry(w, h, t.dpi)
+	fillFast(dc, rect{p(6), footer.top, w - 1, h - 1}, clrCardBot)
+	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
 	label := "查看详情"
 	if c.n.URL != "" {
 		label = "打开报告 ↗"
 	}
-	btn := rect{p(14), h - p(35), p(104), h - p(7)}
-	drawRoundedBox(dc, btn, p(8), clrPillBg, clrBorder)
-	draw(dc, label, btn, clrDotUnread, 0x0825)
+	btn := rect{footer.buttonLeft, footer.buttonTop, footer.buttonRight, footer.buttonBottom}
+	drawRoundedBox(dc, btn, p(8), clrDotUnread, clrDotUnread)
+	draw(dc, label, btn, rgb(16, 36, 38), 0x8825)
+	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	remain := "常驻提醒"
 	if !c.n.sticky() {
 		remain = fmt.Sprintf("%d 秒", max(0, int((c.duration-c.elapsed+time.Second-1)/time.Second)))
 	}
-	draw(dc, remain, rect{w - p(100), h - p(35), w - p(14), h - p(7)}, clrMuted, 0x0826)
+	draw(dc, remain, rect{footer.statusLeft, footer.buttonTop, footer.statusRight, footer.buttonBottom}, clrMuted, 0x0826)
 	// Bottom countdown bar
 	if !c.n.sticky() && c.duration > 0 {
-		fillFast(dc, rect{1, h - p(3), w - 1, h - 1}, clrDivider)
+		fillFast(dc, rect{1, footer.trackTop, w - 1, h - 1}, clrDivider)
 		remaining := max(0, 1-float64(c.elapsed)/float64(c.duration))
 		barW := int32(float64(w-2) * remaining)
 		if barW > 0 {
-			fillFast(dc, rect{1, h - p(3), 1 + barW, h - 1}, bar)
+			fillFast(dc, rect{1, footer.trackTop, 1 + barW, h - 1}, bar)
 		}
 	}
 }

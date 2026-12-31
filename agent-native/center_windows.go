@@ -592,15 +592,16 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		}
 		font := smallFont
 		call(gdi, "SelectObject", dc, font)
-		badge := rect{cardR.Left + p(11), cardR.Top + p(9), cardR.Left + p(23) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
+		marker := centerRowMarker(rh, item.Read)
+		badge := rect{marker.contentLeft, cardR.Top + p(9), marker.contentLeft + p(12) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
 		drawRoundedBox(dc, badge, p(5), bg, bg)
 		draw(dc, label, badge, fg, 0x0825)
 		draw(dc, formatRelativeTime(n.Received, time.Now()), rect{badge.Right + p(8), badge.Top, cardR.Right - p(10), badge.Bottom}, clrMuted, 0x8826)
-		textL := cardR.Left + p(11)
-		if !item.Read {
-			drawCircle(dc, textL+p(3), cardR.Top+p(43), p(3), clrDotUnread)
-			textL += p(12)
+		if marker.visible {
+			dot := rect{marker.left, marker.top, marker.left + marker.diameter, marker.top + marker.diameter}
+			drawFilledEllipse(dc, dot, clrListUnread)
 		}
+		textL := marker.contentLeft
 		call(gdi, "SelectObject", dc, bodyFont)
 		draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
 		call(gdi, "SelectObject", dc, font)
@@ -608,7 +609,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		if preview == "" {
 			preview = "（无正文内容）"
 		}
-		draw(dc, preview, rect{cardR.Left + p(11), cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
+		draw(dc, preview, rect{textL, cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
 	}
 
 	memDC := call(gdi, "CreateCompatibleDC", dis.HDC)

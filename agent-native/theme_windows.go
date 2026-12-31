@@ -51,6 +51,7 @@ var (
 	clrAccentEnd  = rgb(34, 94, 87)
 	clrAccentPrs  = rgb(30, 75, 72)
 	clrDotUnread  = rgb(106, 214, 196)
+	clrListUnread = rgb(255, 98, 109)
 	clrPillBg     = rgb(35, 59, 67)
 	clrPillFg     = rgb(106, 214, 196)
 	clrSuccess    = rgb(104, 213, 173)
@@ -234,11 +235,15 @@ func drawFeatheredDivider(dc uintptr, x1, y, x2 int32, edgeClr, midClr uintptr) 
 }
 
 func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
+	drawFilledEllipse(dc, rect{cx - r, cy - r, cx + r, cy + r}, fillColor)
+}
+
+func drawFilledEllipse(dc uintptr, r rect, fillColor uintptr) {
 	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
 	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
 	call(gdi, "SetDCBrushColor", dc, fillColor)
 	call(gdi, "SetDCPenColor", dc, fillColor)
-	call(gdi, "Ellipse", dc, int(cx-r), int(cy-r), int(cx+r), int(cy+r))
+	call(gdi, "Ellipse", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
 	call(gdi, "SelectObject", dc, oldPen)
 	call(gdi, "SelectObject", dc, oldBrush)
 }

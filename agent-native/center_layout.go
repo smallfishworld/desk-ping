@@ -78,3 +78,15 @@ func centerRowDPI(dpi int32) int32 {
 func centerSplit(w int32) int32 {
 	return min(386, max(230, w*36/100))
 }
+
+type centerRowMarkerGeometry struct {
+	left, top, diameter, contentLeft int32
+	visible                          bool
+}
+
+// Use physical row height to honor the owner-draw height cap and row-font scaling.
+func centerRowMarker(rowHeight int32, read bool) centerRowMarkerGeometry {
+	p := func(n int32) int32 { return n * rowHeight / centerRowDIP }
+	d := max(1, p(6))
+	return centerRowMarkerGeometry{p(4) + p(6), p(1) + p(19) - d/2, d, p(4) + p(21), !read}
+}
