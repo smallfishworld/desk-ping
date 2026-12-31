@@ -5,9 +5,9 @@ import (
 	"unsafe"
 )
 
-const titleHeight int32 = 40
+const titleHeight int32 = uiTitleBarH
 const panelBaseCenterW int32 = 880
-const panelBaseSettingsH int32 = 606
+const panelBaseSettingsH int32 = 664
 
 type panelControl struct {
 	hwnd       uintptr
@@ -71,14 +71,13 @@ func (m *panelMetrics) updateFonts(dpi int32) {
 	oldRows := m.rowFonts
 	m.rowFonts = [2]uintptr{}
 	m.dpi = dpi
-	m.fonts = [4]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 11, 700), makeFont(dpi, 8, 400)}
+	m.fonts = makeUIFontSet(dpi)
 	if m.title == "DeskPing · 通知中心" {
-		for _, f := range m.fonts {
-			deleteUIFont(f)
-		}
-		m.fonts = [4]uintptr{makeFontFace(dpi, 10, 400, "Segoe UI"), makeFontFace(dpi, 10, 600, "Segoe UI"), makeFontFace(dpi, 14, 700, "Segoe UI"), makeFontFace(dpi, 9, 400, "Segoe UI")}
 		if rowDPI := centerRowDPI(dpi); rowDPI < dpi {
-			m.rowFonts = [2]uintptr{makeFontFace(rowDPI, 10, 400, "Segoe UI"), makeFontFace(rowDPI, 9, 400, "Segoe UI")}
+			m.rowFonts = [2]uintptr{
+				makeFontHalfPt(rowDPI, 19, 400, "Microsoft YaHei UI"),
+				makeFontHalfPt(rowDPI, 17, 400, "Microsoft YaHei UI"),
+			}
 		}
 	}
 	for _, c := range m.controls {
@@ -99,6 +98,9 @@ func deleteUIFont(f uintptr) {
 func releasePanel(hwnd uintptr) {
 	if m := panels[hwnd]; m != nil {
 		delete(panels, hwnd)
+		for _, c := range m.controls {
+			releasePaintBuffer(c.hwnd)
+		}
 		for _, f := range m.rowFonts {
 			deleteUIFont(f)
 		}
@@ -140,51 +142,76 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 		info := scrollInfo{Size: uint32(unsafe.Sizeof(scrollInfo{})), Mask: 7, Max: panelBaseSettingsH - 1, Page: uint32(h), Pos: m.scroll}
 		call(user32, "SetScrollInfo", hwnd, 1, ptr(&info), 1)
 	}
+	type pendingMove struct {
+		hwnd          uintptr
+		x, y, w, h    int32
+		flags         uint32
+	}
+	var moves []pendingMove
+	bodyRectChanged := false
+	nonBodyMoved := false
 	for _, c := range m.controls {
 		x, y, cw, ch := c.x, c.y, c.w, c.h
 		if center {
 			split := centerSplit(w)
-			dx := split - 386
-			if c.x >= 386 {
-				x += dx
-			}
 			switch c.hwnd {
 			case t.center.tabAll, t.center.tabUnread, t.center.tabAlert:
-				cell := max(60, (split-62)/3)
-				x = 29
+				// Trough rect is {32, 92, split-20, 124}, inset 3 DIP inside.
+				cell := max(54, (split-64)/3)
+				x = 35
 				if c.hwnd == t.center.tabUnread {
 					x += cell + 3
 				}
 				if c.hwnd == t.center.tabAlert {
 					x += (cell + 3) * 2
 				}
+				y = 95
 				cw = cell
+				ch = 26
 			case t.center.search:
-				cw = max(50, cw+dx)
+				x = 42
+				y = 140
+				cw = max(50, split-72)
+				ch = uiEditInnerH
 			case t.center.markAllBtn:
-				x = w - 256
+				x = w - 254
+				y = 18
+				cw = 96
+				ch = uiControlH
 			case t.center.clearBtn:
-				x = w - 156
+				x = w - 150
+				y = 18
+				cw = 88
+				ch = uiControlH
 			case t.center.settingsBtn:
-				x = w - 56
+				x = w - 54
+				y = 18
+				cw = 34
+				ch = uiControlH
 			case t.center.list:
-				cw += dx
-				ch = max(34, h-214)
+				x = 28
+				y = 176
+				cw = max(50, split-48)
+				ch = max(34, h-224)
 			case t.center.body:
-				cw = max(50, w-split-61)
+				x = split + 18
+				y = centerBodyTop
+				cw = max(50, w-split-66)
 				i := t.history.index(t.center.selected)
 				ch = centerBodyLimit(h, i >= 0 && reportURL(t.history[i].Notice.URL) != "")
 			case t.center.open:
 				footer := centerFooterButtons(w)
 				x, cw = footer.openLeft, footer.openWidth
-				y = h - 80
+				y = h - 85
+				ch = uiPrimaryH
 			case t.center.readToggle, t.center.copyBtn:
 				footer := centerFooterButtons(w)
 				x, cw = footer.readLeft, footer.secondaryWidth
 				if c.hwnd == t.center.copyBtn {
 					x = footer.copyLeft
 				}
-				y = h - 80
+				y = h - 85
+				ch = uiPrimaryH
 			}
 		} else {
 			dx := w - 600
@@ -204,37 +231,101 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				x += dx
 			}
 		}
-		// Position controls without painting intermediate layouts.
-		flags := uint32(0x001c | 0x0040) // NOZORDER | NOREDRAW | NOACTIVATE | SHOWWINDOW
-		if y < m.scroll || y+ch-m.scroll > h {
-			flags = 0x001c | 0x0080 // HIDEWINDOW
+		px, py, pw, ph := m.px(x), m.px(y+titleHeight-m.scroll), m.px(cw), m.px(ch)
+		wantVisible := !(y < m.scroll || y+ch-m.scroll > h)
+		var cur rect
+		gotRect := call(user32, "GetWindowRect", c.hwnd, ptr(&cur)) != 0
+		if gotRect {
+			call(user32, "MapWindowPoints", 0, hwnd, ptr(&cur), 2)
 		}
-		call(user32, "SetWindowPos", c.hwnd, 0, m.px(x), m.px(y+titleHeight-m.scroll), m.px(cw), m.px(ch), flags)
+		curVisible := (call(user32, "GetWindowLongW", c.hwnd, -16) & 0x10000000) != 0
+		posChanged := !gotRect || cur.Left != px || cur.Top != py || (cur.Right-cur.Left) != pw || (cur.Bottom-cur.Top) != ph
+		visChanged := curVisible != wantVisible
+		if !posChanged && !visChanged {
+			continue
+		}
+		// Position controls without painting intermediate layouts.
+		flags := uint32(0x001c) // SWP_NOZORDER | SWP_NOREDRAW | SWP_NOACTIVATE
+		if visChanged {
+			if wantVisible {
+				flags |= 0x0040 // SWP_SHOWWINDOW
+			} else {
+				flags |= 0x0080 // SWP_HIDEWINDOW
+			}
+		}
+		if gotRect && cur.Left == px && cur.Top == py {
+			flags |= 0x0002 // SWP_NOMOVE
+		}
+		if gotRect && (cur.Right-cur.Left) == pw && (cur.Bottom-cur.Top) == ph {
+			flags |= 0x0001 // SWP_NOSIZE
+		}
+		moves = append(moves, pendingMove{hwnd: c.hwnd, x: px, y: py, w: pw, h: ph, flags: flags})
+		if center && c.hwnd == t.center.body {
+			bodyRectChanged = true
+		} else {
+			nonBodyMoved = true
+		}
+	}
+	if len(moves) > 0 {
+		hdwp := call(user32, "BeginDeferWindowPos", len(moves))
+		if hdwp != 0 {
+			for _, mv := range moves {
+				hdwp = call(user32, "DeferWindowPos", hdwp, mv.hwnd, 0, mv.x, mv.y, mv.w, mv.h, mv.flags)
+				if hdwp == 0 {
+					break
+				}
+			}
+			if hdwp != 0 {
+				call(user32, "EndDeferWindowPos", hdwp)
+			}
+		}
+		if hdwp == 0 {
+			for _, mv := range moves {
+				call(user32, "SetWindowPos", mv.hwnd, 0, mv.x, mv.y, mv.w, mv.h, mv.flags)
+			}
+		}
 	}
 	if center && t.center.body != 0 {
 		var r rect
 		call(user32, "GetClientRect", t.center.body, ptr(&r))
-		t.center.bodyHeight = t.fitCenterBody(m, r.Bottom)
-		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right, t.center.bodyHeight, 0)
+		fitted := t.fitCenterBody(m, r.Bottom)
+		var cur rect
+		gotRect := call(user32, "GetWindowRect", t.center.body, ptr(&cur)) != 0
+		if gotRect {
+			call(user32, "MapWindowPoints", 0, hwnd, ptr(&cur), 2)
+		}
+		bx, by, bw := m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right
+		t.center.bodyHeight = fitted
+		if !gotRect || cur.Left != bx || cur.Top != by || (cur.Right-cur.Left) != bw || (cur.Bottom-cur.Top) != fitted {
+			call(user32, "MoveWindow", t.center.body, bx, by, bw, fitted, 0)
+			bodyRectChanged = true
+		}
 	}
 	if center && t.center.list != 0 {
-		send(t.center.list, 0x01a0, 0, int(centerRowHeight(m.dpi)))
+		targetRowH := centerRowHeight(m.dpi)
+		if int32(send(t.center.list, 0x01a1, 0, 0)) != targetRowH {
+			send(t.center.list, 0x01a0, 0, int(targetRowH))
+			nonBodyMoved = true
+		}
 	}
-	call(user32, "RedrawWindow", hwnd, 0, 0, 0x00a1) // INVALIDATE | NOERASE | ALLCHILDREN
+	if call(user32, "IsWindowVisible", hwnd) == 0 {
+		return
+	}
+	if nonBodyMoved {
+		call(user32, "RedrawWindow", hwnd, 0, 0, 0x0185) // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+	} else if bodyRectChanged {
+		call(user32, "InvalidateRect", hwnd, 0, 0)
+		call(user32, "RedrawWindow", t.center.body, 0, 0, 0x0105) // RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW
+	}
 }
 
 // Keep the native sizing frame, but prevent the system theme from drawing a bright edge.
 func configurePanelPresentation(hwnd uintptr, m *panelMetrics, center bool) {
-	if cachedProc(dwmapi, "DwmSetWindowAttribute").Find() != nil {
+	disableWindowTransitions(hwnd)
+	if setWindowBorderColor(hwnd, clrHeader) {
 		return
 	}
-	disableTransitions := uint32(1)
-	call(dwmapi, "DwmSetWindowAttribute", hwnd, 3, ptr(&disableTransitions), 4)
 	if !center {
-		return
-	}
-	border := uint32(clrHeader)
-	if hrError(call(dwmapi, "DwmSetWindowAttribute", hwnd, 34, ptr(&border), 4)) == nil {
 		return
 	}
 	// Windows 10 lacks DWMWA_BORDER_COLOR; draw only the non-client frame ourselves.
@@ -283,16 +374,20 @@ func paintPanelFrame(hwnd uintptr) bool {
 func (t *tray) paintChrome(dc, hwnd uintptr, w int32) {
 	p := t.px
 	m := panels[hwnd]
+	if m == nil {
+		return
+	}
 	fillFast(dc, rect{0, 0, w, p(titleHeight)}, clrHeader)
 	fillFast(dc, rect{0, p(titleHeight) - 1, w, p(titleHeight)}, clrDivider)
-	call(user32, "DrawIconEx", dc, p(16), p(8), t.smallIcon, p(24), p(24), 0, 0, 3)
+	call(user32, "DrawIconEx", dc, p(16), p(9), t.smallIcon, p(22), p(22), 0, 0, 3)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
 	if hwnd == t.center.hwnd {
-		draw(dc, "DeskPing", rect{p(50), 0, p(126), p(titleHeight)}, clrText, 0x0824)
+		brandW := measureTextWidth(dc, t.fontOrStock(t.fontBold), "DeskPing")
+		draw(dc, "DeskPing", rect{p(46), 0, p(46) + brandW + p(4), p(titleHeight)}, clrText, 0x0824)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, "通知中心", rect{p(128), 0, w - p(150), p(titleHeight)}, clrMuted, 0x8824)
+		draw(dc, "·  通知中心", rect{p(46) + brandW + p(8), 0, w - p(150), p(titleHeight)}, clrMuted, 0x8824)
 	} else {
-		draw(dc, m.title, rect{p(50), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
+		draw(dc, m.title, rect{p(46), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
 	}
 	if m.hover > 0 {
 		r := rect{w - p(int32(m.hover)*44), 0, w - p(int32(m.hover-1)*44), p(titleHeight)}
@@ -381,15 +476,19 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 		next := hit(mouse)
 		if m.hover != next {
 			m.hover = next
-			call(user32, "InvalidateRect", hwnd, 0, 0)
+			bar := rect{0, 0, cr.Right, m.px(titleHeight)}
+			call(user32, "InvalidateRect", hwnd, ptr(&bar), 0)
 		}
 		if next != 0 {
 			te := trackMouseEvent{Size: uint32(unsafe.Sizeof(trackMouseEvent{})), Flags: 2, Window: hwnd}
 			call(user32, "TrackMouseEvent", ptr(&te))
 		}
 	case 0x02A3:
-		m.hover = 0
-		call(user32, "InvalidateRect", hwnd, 0, 0)
+		if m.hover != 0 {
+			m.hover = 0
+			bar := rect{0, 0, cr.Right, m.px(titleHeight)}
+			call(user32, "InvalidateRect", hwnd, ptr(&bar), 0)
+		}
 	case wmLButtonUp:
 		switch hit(mouse) {
 		case 1:
@@ -437,29 +536,42 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 		return 0, true
 	case 0x0115: // WM_VSCROLL
 		if hwnd == t.options.hwnd {
+			next := m.scroll
 			switch w & 65535 {
 			case 0:
-				m.scroll -= 30
+				next -= 30
 			case 1:
-				m.scroll += 30
+				next += 30
 			case 2:
-				m.scroll -= 150
+				next -= 150
 			case 3:
-				m.scroll += 150
+				next += 150
 			case 4, 5:
-				m.scroll = int32(w >> 16)
+				next = int32(w >> 16)
 			case 6:
-				m.scroll = 0
+				next = 0
 			case 7:
-				m.scroll = panelBaseSettingsH
+				next = panelBaseSettingsH
 			}
-			t.layoutPanel(hwnd)
+			h := max(1, cr.Bottom*96/m.dpi-titleHeight)
+			maxScroll := max(0, panelBaseSettingsH-h)
+			next = min(maxScroll, max(0, next))
+			if next != m.scroll {
+				m.scroll = next
+				t.layoutPanel(hwnd)
+			}
 			return 0, true
 		}
 	case 0x020A: // WM_MOUSEWHEEL on a small settings window
 		if hwnd == t.options.hwnd {
-			m.scroll -= int32(int16(w>>16)) / 120 * 48
-			t.layoutPanel(hwnd)
+			next := m.scroll - int32(int16(w>>16))/120*48
+			h := max(1, cr.Bottom*96/m.dpi-titleHeight)
+			maxScroll := max(0, panelBaseSettingsH-h)
+			next = min(maxScroll, max(0, next))
+			if next != m.scroll {
+				m.scroll = next
+				t.layoutPanel(hwnd)
+			}
 			return 0, true
 		}
 	}

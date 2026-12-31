@@ -106,4 +106,28 @@ func TestNativeCenterScrollAndLayout(t *testing.T) {
 	if ui.center.selected != "" || call(user32, "IsWindowEnabled", ui.center.open) != 0 {
 		t.Fatal("explicit tab change retained nonmatching detail")
 	}
+
+	// Verify list scrolling erases nothing directly and only invalidates the scrollbar track on parent.
+	send(ui.center.hwnd, wmCommand, centerTabAllID, ui.center.tabAll)
+	for i := 0; i < 30; i++ {
+		ui.history.add(notice{ID: "scroll-" + strings.Repeat("x", i%3) + string(rune('a'+i%26)) + string(rune('0'+i/10)), Title: "滚动压测", Body: "测试双缓冲与局部轨道重绘"})
+	}
+	ui.renderHistory()
+	if call(user32, "SendMessageW", ui.center.list, 0x0014, 0, 0) != 1 {
+		t.Fatal("list WM_ERASEBKGND must be suppressed")
+	}
+	// Clear pending parent update rect before wheel scroll.
+	call(user32, "ValidateRect", ui.center.hwnd, 0)
+	send(ui.center.list, 0x0197, 0, 0)
+	call(user32, "ValidateRect", ui.center.hwnd, 0)
+	call(user32, "SendMessageW", ui.center.list, 0x020A, uintptr(uint16(65416))<<16, 0)
+	var dirty rect
+	if call(user32, "GetUpdateRect", ui.center.hwnd, ptr(&dirty), 0) != 0 {
+		restore := ui.usePanelMetrics(ui.center.hwnd)
+		track := ui.centerScrollGeometry(ui.center.list, true).track
+		restore()
+		if dirty.Left < track.Left || dirty.Top < track.Top || dirty.Right > track.Right || dirty.Bottom > track.Bottom {
+			t.Fatalf("list scroll invalidated outside scrollbar track: dirty=%+v track=%+v", dirty, track)
+		}
+	}
 }

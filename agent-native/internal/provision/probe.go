@@ -20,6 +20,8 @@ import (
 func HTTPClient() *http.Client {
 	// Deliberately omit Proxy; environment proxies could forward plaintext.
 	transport := &http.Transport{
+		DisableKeepAlives: true,
+		IdleConnTimeout:   10 * time.Second,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {

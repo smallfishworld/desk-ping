@@ -143,8 +143,8 @@ func TestCenterWideSplitActions(t *testing.T) {
 		for _, w := range []int32{600, 700, 720, 880, 1080, 1440, 1920, 2560} {
 			split := centerSplit(w)
 			b := centerFooterButtons(w)
-			cell := max(60, (split-62)/3)
-			if p(29+2*(cell+3)+cell) > p(split-7) || p(b.readLeft) < p(split+18) || p(b.readLeft)+p(b.secondaryWidth) >= p(b.copyLeft) || p(b.copyLeft)+p(b.secondaryWidth) >= p(b.openLeft) || p(b.openLeft)+p(b.openWidth) > p(w-20) || b.openWidth < 100 || w-split-61 < 300 {
+			cell := max(54, (split-64)/3)
+			if p(35+2*(cell+3)+cell) > p(split-20) || p(b.readLeft) < p(split+18) || p(b.readLeft)+p(b.secondaryWidth) >= p(b.copyLeft) || p(b.copyLeft)+p(b.secondaryWidth) >= p(b.openLeft) || p(b.openLeft)+p(b.openWidth) != p(w-36) || b.openWidth < 100 || w-split-66 < 300 {
 				t.Fatalf("width=%d dpi=%d split=%d footer=%+v", w, dpi, split, b)
 			}
 		}

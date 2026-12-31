@@ -113,11 +113,12 @@ type uiEvent struct {
 	restart    bool
 }
 type card struct {
-	n        notice
-	wnd      uintptr
-	elapsed  time.Duration
-	duration time.Duration
-	sample   time.Time
+	n         notice
+	wnd       uintptr
+	elapsed   time.Duration
+	duration  time.Duration
+	sample    time.Time
+	ownBorder bool
 }
 
 type tray struct {
@@ -447,10 +448,8 @@ func (t *tray) setup() error {
 	}
 	inst := call(kernel, "GetModuleHandleW", 0)
 	t.bigIcon, t.smallIcon = loadAppIcons(inst, t.dpi)
-	t.fontBody = makeFont(t.dpi, 9, 400)
-	t.fontBold = makeFont(t.dpi, 9, 600)
-	t.fontTitle = makeFont(t.dpi, 11, 700)
-	t.fontSmall = makeFont(t.dpi, 8, 400)
+	fonts := makeUIFontSet(t.dpi)
+	t.fontBody, t.fontBold, t.fontTitle, t.fontSmall = fonts[0], fonts[1], fonts[2], fonts[3]
 	t.bgBrush = call(gdi, "CreateSolidBrush", clrBg)
 	t.cardBrush = call(gdi, "CreateSolidBrush", clrCard)
 	t.headerBrush = call(gdi, "CreateSolidBrush", clrHeader)
@@ -461,13 +460,13 @@ func (t *tray) setup() error {
 	if err := register(class, inst, proc, t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingNativeCard", inst, proc, t.bigIcon, t.smallIcon, 0); err != nil {
+	if err := register("DeskPingNativeCard", inst, proc, t.bigIcon, t.smallIcon, t.cardBrush); err != nil {
 		return err
 	}
 	if err := register("DeskPingPanel", inst, proc, t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
 		return err
 	}
-	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, proc, 0, 0, 0); err != nil {
+	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, proc, 0, 0, t.cardBrush); err != nil {
 		return err
 	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
@@ -1082,7 +1081,7 @@ func (t *tray) updateCardDPI() {
 	for _, f := range t.cardFonts {
 		deleteUIFont(f)
 	}
-	t.cardFonts = [4]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 11, 700), makeFont(dpi, 8, 400)}
+	t.cardFonts = makeUIFontSet(dpi)
 	t.cardDPI = dpi
 }
 func (t *tray) displayPending() {
@@ -1125,9 +1124,9 @@ func (t *tray) displayPending() {
 		c := &card{n: n, wnd: wnd, sample: time.Now(), duration: time.Duration(t.pref.Duration) * time.Second}
 		t.cards = append(t.cards, c)
 		applyWindowChrome(wnd, 0, 0)
+		c.ownBorder = !setWindowBorderColor(wnd, clrBorder)
 		t.relayout()
-		call(user32, "ShowWindow", wnd, 4) // SW_SHOWNOACTIVATE
-		call(user32, "UpdateWindow", wnd)
+		presentWindow(wnd, 4, false) // SW_SHOWNOACTIVATE
 		if call(user32, "IsWindowVisible", wnd) == 0 {
 			t.cards = t.cards[:len(t.cards)-1]
 			call(user32, "DestroyWindow", wnd)
@@ -1271,13 +1270,56 @@ func (t *tray) size(n notice) (int32, int32) {
 	return width, min(height, max(1, work.Bottom-work.Top-t.cardPx(32)))
 }
 func (t *tray) relayout() {
+	if len(t.cards) == 0 {
+		return
+	}
 	work := monitorWork(t.cardMonitor)
 	y := work.Bottom - t.cardPx(16)
+	type cardMove struct {
+		hwnd       uintptr
+		x, y, w, h int32
+		flags      uint32
+	}
+	moves := make([]cardMove, 0, len(t.cards))
 	for _, c := range t.cards {
 		width, height := t.size(c.n)
 		y -= height
-		call(user32, "SetWindowPos", c.wnd, ^uintptr(0), max(work.Left, work.Right-width-t.cardPx(16)), max(work.Top, y), width, height, 0x0010)
+		tx, ty := max(work.Left, work.Right-width-t.cardPx(16)), max(work.Top, y)
 		y -= t.cardPx(10)
+		var cur rect
+		got := call(user32, "GetWindowRect", c.wnd, ptr(&cur)) != 0
+		samePos := got && cur.Left == tx && cur.Top == ty
+		sameSize := got && (cur.Right-cur.Left) == width && (cur.Bottom-cur.Top) == height
+		if samePos && sameSize {
+			continue
+		}
+		flags := uint32(0x0010) // SWP_NOACTIVATE
+		if sameSize {
+			flags |= 0x0001 // SWP_NOSIZE
+		}
+		if samePos {
+			flags |= 0x0002 // SWP_NOMOVE
+		}
+		moves = append(moves, cardMove{hwnd: c.wnd, x: tx, y: ty, w: width, h: height, flags: flags})
+	}
+	if len(moves) == 0 {
+		return
+	}
+	hdwp := call(user32, "BeginDeferWindowPos", len(moves))
+	if hdwp != 0 {
+		for _, mv := range moves {
+			hdwp = call(user32, "DeferWindowPos", hdwp, mv.hwnd, ^uintptr(0), mv.x, mv.y, mv.w, mv.h, mv.flags)
+			if hdwp == 0 {
+				break
+			}
+		}
+		if hdwp != 0 {
+			call(user32, "EndDeferWindowPos", hdwp)
+			return
+		}
+	}
+	for _, mv := range moves {
+		call(user32, "SetWindowPos", mv.hwnd, ^uintptr(0), mv.x, mv.y, mv.w, mv.h, mv.flags)
 	}
 }
 func rgb(red, green, blue uintptr) uintptr { return red | green<<8 | blue<<16 }
@@ -1308,24 +1350,26 @@ func (t *tray) paint(c *card) {
 			return
 		}
 		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
-		// Subtle 1px outer border
-		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
-		oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
-		call(gdi, "SetDCPenColor", dc, clrBorder)
-		call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
-		call(gdi, "SelectObject", dc, oldPen)
-		call(gdi, "SelectObject", dc, oldBrush)
+		// Only draw a 1px rectangular border on Windows 10 when DWM border color is unavailable.
+		if c.ownBorder {
+			oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
+			oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
+			call(gdi, "SetDCPenColor", dc, clrBorder)
+			call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
+			call(gdi, "SelectObject", dc, oldPen)
+			call(gdi, "SelectObject", dc, oldBrush)
+		}
 
 		// Left rounded 4px level bar
-		drawRoundedBox(dc, rect{p(1), p(10), p(5), h - p(12)}, p(2), bar, bar)
+		drawRadiusBox(dc, rect{p(1), p(12), p(5), h - p(12)}, p(2), bar, bar)
 		call(gdi, "SetBkMode", dc, 1)
 		const single = 0x20 | 0x800 | 0x8000
 
 		// Level badge + optional app pill
-		bx, by := p(14), p(11)
+		bx, by := p(14), p(12)
 		bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeText) + p(14)
-		bh := p(18)
-		drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(9), badgeBg, badgeBg)
+		bh := p(19)
+		drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), badgeBg, badgeBg)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 		draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
 
@@ -1338,12 +1382,13 @@ func (t *tray) paint(c *card) {
 
 		// Time + close X on top right
 		header := notificationHeaderGeometry(w, t.dpi)
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-		draw(dc, "×", rect{w - p(28), p(9), w - p(8), p(30)}, clrTextSub, single|1)
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+		draw(dc, "×", rect{w - p(34), p(10), w - p(10), p(32)}, clrTextSub, single|1)
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 		if c.n.sticky() {
-			drawMenuGlyph(dc, 6, header.pinLeft, p(13), header.pinSize, bar)
+			drawMenuGlyph(dc, 6, header.pinLeft, p(14), header.pinSize, bar)
 		} else if !c.n.Received.IsZero() {
-			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(11), header.timeRight, p(29)}, clrMuted, single|2)
+			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(12), header.timeRight, p(31)}, clrMuted, single|2)
 		}
 
 		// Title & body
@@ -1367,8 +1412,7 @@ func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {
 		label = "打开报告"
 	}
 	btn := rect{footer.buttonLeft, footer.buttonTop, footer.buttonRight, footer.buttonBottom}
-	// The rounded-box helper uses arc diameter, not radius.
-	drawRoundedBox(dc, btn, p(14), clrCardActionBg, clrCardActionBorder)
+	drawRadiusBox(dc, btn, p(uiRadiusCtrl), clrCardActionBg, clrCardActionBorder)
 	content := notificationActionContent(footer, t.dpi, measureTextWidth(dc, t.fontOrStock(t.fontBold), label), hasURL)
 	draw(dc, label, rect{content.labelLeft, btn.Top, content.labelRight, btn.Bottom}, clrCardActionText, 0x8825)
 	if content.arrowSize > 0 {

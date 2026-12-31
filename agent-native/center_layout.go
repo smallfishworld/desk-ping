@@ -47,9 +47,9 @@ const (
 )
 
 func centerBodyLimit(h int32, link bool) int32 {
-	reserve := int32(106)
+	reserve := int32(108)
 	if link {
-		reserve = 167
+		reserve = 169
 	}
 	return max(0, h-centerBodyTop-reserve)
 }
@@ -81,12 +81,15 @@ type centerFooterGeometry struct {
 	readLeft, copyLeft, secondaryWidth, openLeft, openWidth int32
 }
 
-// The three buttons use the same DIP split as the detail background.
+// Align the right edge of the primary button with detail header/body/URL (w - 36).
 func centerFooterButtons(w int32) centerFooterGeometry {
 	split := centerSplit(w)
-	secondary := min(90, max(52, (w-split-54)/3))
-	open := min(110, max(160, w-split-38)/3)
-	return centerFooterGeometry{split + 18, split + 18 + secondary + 8, secondary, w - open - 22, open}
+	right := w - 36
+	avail := right - (split + 18)
+	open := min(116, max(100, (avail-16)/3))
+	secondary := min(92, max(60, (avail-open-24)/2))
+	readLeft := split + 18
+	return centerFooterGeometry{readLeft, readLeft + secondary + 8, secondary, right - open, open}
 }
 
 type centerRowMarkerGeometry struct {

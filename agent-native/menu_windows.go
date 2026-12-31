@@ -7,15 +7,16 @@ import (
 )
 
 type trayMenuState struct {
-	items    []menuEntry
-	hover    int
-	tracking bool
-	width    int32
-	height   int32
-	headerH  int32
-	dpi      int32
-	fonts    [3]uintptr
-	keyboard bool
+	items     []menuEntry
+	hover     int
+	tracking  bool
+	width     int32
+	height    int32
+	headerH   int32
+	dpi       int32
+	fonts     [3]uintptr
+	keyboard  bool
+	ownBorder bool
 }
 
 type trackMouseEvent struct {
@@ -27,13 +28,13 @@ type trackMouseEvent struct {
 
 func (t *tray) buildMenuState(dpi int32) trayMenuState {
 	p := func(n int32) int32 { return n * dpi / 96 }
-	w := p(256)
-	headerH := p(58)
-	y := headerH + p(5)
+	w := p(264)
+	headerH := p(56)
+	y := headerH + p(6)
 
 	var entries []menuEntry
 	addItem := func(id int, label, badge string, checked, danger bool) {
-		h := p(31)
+		h := p(uiPrimaryH)
 		entries = append(entries, menuEntry{
 			id: id, label: label, badge: badge, checked: checked, danger: danger,
 			top: y, bottom: y + h,
@@ -68,7 +69,7 @@ func (t *tray) buildMenuState(dpi int32) trayMenuState {
 		items:   entries,
 		hover:   -1,
 		width:   w,
-		height:  y + p(4),
+		height:  y + p(6),
 		headerH: headerH,
 		dpi:     dpi,
 	}
@@ -120,11 +121,13 @@ func (t *tray) menu(context bool) {
 		t.menuState = trayMenuState{}
 		return
 	}
-	t.menuState.fonts = [3]uintptr{makeFont(dpi, 9, 400), makeFont(dpi, 9, 600), makeFont(dpi, 8, 400)}
+	fontSet := makeUIFontSet(dpi)
+	deleteUIFont(fontSet[2]) // Title font unused in menu
+	t.menuState.fonts = [3]uintptr{fontSet[0], fontSet[1], fontSet[3]}
 	t.menuWnd = hwnd
 	applyWindowChrome(hwnd, 0, 0)
-	call(user32, "ShowWindow", hwnd, 5) // SW_SHOW
-	call(user32, "SetForegroundWindow", hwnd)
+	t.menuState.ownBorder = !setWindowBorderColor(hwnd, clrBorder)
+	presentWindow(hwnd, 5, true) // SW_SHOW
 	call(user32, "SetFocus", hwnd)
 }
 
@@ -135,39 +138,41 @@ func (t *tray) paintMenu(hwnd uintptr) {
 		headerH := t.menuState.headerH
 
 		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
-		oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5))
-		oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))
-		call(gdi, "SetDCPenColor", dc, clrBorder)
-		call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
-		call(gdi, "SelectObject", dc, oldPen)
-		call(gdi, "SelectObject", dc, oldBrush)
+		if t.menuState.ownBorder {
+			oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5))
+			oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))
+			call(gdi, "SetDCPenColor", dc, clrBorder)
+			call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
+			call(gdi, "SelectObject", dc, oldPen)
+			call(gdi, "SelectObject", dc, oldBrush)
+		}
 
-		fillGradient(dc, rect{1, 1, w - 1, headerH}, clrCardAlt, clrCard, false)
-		drawFeatheredDivider(dc, 1, headerH-1, w-1, clrDivider, clrHeaderGlow)
+		fillGradient(dc, rect{0, 0, w, headerH}, clrHeader, clrHeaderBot, false)
+		drawFeatheredDivider(dc, 0, headerH-1, w, clrDivider, clrHeaderGlow)
 
 		dotColor := clrWarnBar
 		if strings.HasPrefix(t.status, "已连接 ") {
 			dotColor = clrSuccessBar
 		}
-		call(user32, "DrawIconEx", dc, p(12), p(8), t.smallIcon, p(22), p(22), 0, 0, 3)
+		call(user32, "DrawIconEx", dc, p(14), p(16), t.smallIcon, p(24), p(24), 0, 0, 3)
 		call(gdi, "SetBkMode", dc, 1)
 		const singleVC = 0x20 | 0x04 | 0x8000
 		call(gdi, "SelectObject", dc, t.menuState.fonts[1])
-		draw(dc, "DeskPing", rect{p(42), p(6), w - p(76), p(32)}, clrText, singleVC)
+		draw(dc, "DeskPing", rect{p(46), p(10), w - p(76), p(30)}, clrText, singleVC)
 		status := "离线"
 		if strings.HasPrefix(t.status, "已连接 ") {
 			status = "在线"
 		}
-		drawCircle(dc, w-p(59), p(19), p(3), dotColor)
+		drawCircle(dc, w-p(54), p(20), p(3), dotColor)
 		call(gdi, "SelectObject", dc, t.menuState.fonts[2])
-		draw(dc, status, rect{w - p(49), p(6), w - p(10), p(32)}, dotColor, singleVC)
+		draw(dc, status, rect{w - p(46), p(10), w - p(12), p(30)}, dotColor, singleVC)
 		verText := "v" + normalizeUpgradeVersion(agentVersion)
-		draw(dc, verText, rect{p(12), p(34), w - p(10), p(52)}, clrMuted, singleVC)
+		draw(dc, verText, rect{p(46), p(30), w - p(12), p(48)}, clrMuted, singleVC)
 
 		for i, item := range t.menuState.items {
 			if item.separator {
 				mid := (item.top + item.bottom) / 2
-				fill(dc, rect{p(10), mid, w - p(10), mid + 1}, clrBorder)
+				fill(dc, rect{p(12), mid, w - p(12), mid + 1}, clrBorder)
 				continue
 			}
 			hovered := i == t.menuState.hover
@@ -177,28 +182,26 @@ func (t *tray) paintMenu(hwnd uintptr) {
 			}
 			if hovered {
 				if item.danger {
-					drawRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), clrDangerBg, clrDangerBar)
+					drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrDangerBg, clrDangerBar)
 					textColor = clrDanger
 				} else {
-					drawGradientRoundedBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(6), clrSelBg, clrSelBg2, clrSelBorder, true)
+					drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrSelBg, clrSelBorder)
 					textColor = clrText
 				}
 			}
 			call(gdi, "SelectObject", dc, t.menuState.fonts[0])
 			drawMenuGlyph(dc, item.id, p(14), (item.top+item.bottom-p(14))/2, p(14), textColor)
-			draw(dc, item.label, rect{p(42), item.top, w - p(48), item.bottom}, textColor, singleVC)
+			draw(dc, item.label, rect{p(40), item.top, w - p(52), item.bottom}, textColor, singleVC)
 			if item.checked {
 				call(gdi, "SelectObject", dc, t.menuState.fonts[1])
-				draw(dc, "✓", rect{w - p(34), item.top, w - p(12), item.bottom}, clrAccent, singleVC|2)
+				draw(dc, "✓", rect{w - p(34), item.top, w - p(14), item.bottom}, clrDotUnread, singleVC|2)
 			} else if item.badge != "" {
-				bw := p(24)
-				if len(item.badge) > 2 {
-					bw = p(30)
-				}
-				bh := p(18)
+				textW := measureTextWidth(dc, t.menuState.fonts[2], item.badge)
+				bw := max(p(22), textW+p(14))
+				bh := p(20)
 				by := item.top + (item.bottom-item.top-bh)/2
 				bx := w - p(12) - bw
-				drawRoundedBox(dc, rect{bx, by, bx + bw, by + bh}, p(8), clrPillBg, clrPillBg)
+				drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), clrPillBg, clrPillBg)
 				call(gdi, "SelectObject", dc, t.menuState.fonts[2])
 				draw(dc, item.badge, rect{bx, by, bx + bw, by + bh}, clrPillFg, 0x20|0x04|0x01)
 			}

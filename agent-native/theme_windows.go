@@ -130,6 +130,61 @@ func applyWindowChrome(hwnd, bigIcon, smallIcon uintptr) {
 	applyWindowChromeTheme(hwnd, bigIcon, smallIcon, true)
 }
 
+func disableWindowTransitions(hwnd uintptr) {
+	if hwnd == 0 || cachedProc(dwmapi, "DwmSetWindowAttribute").Find() != nil {
+		return
+	}
+	disable := uint32(1)
+	call(dwmapi, "DwmSetWindowAttribute", hwnd, 3, ptr(&disable), 4) // DWMWA_TRANSITIONS_FORCEDISABLED
+}
+
+func setWindowBorderColor(hwnd, color uintptr) bool {
+	if hwnd == 0 || cachedProc(dwmapi, "DwmSetWindowAttribute").Find() != nil {
+		return false
+	}
+	border := uint32(color)
+	return hrError(call(dwmapi, "DwmSetWindowAttribute", hwnd, 34, ptr(&border), 4)) == nil // DWMWA_BORDER_COLOR
+}
+
+// Cloak hidden/iconic windows until their first complete frame (including children) is painted and flushed to DWM.
+func presentWindow(hwnd uintptr, showCmd int, activate bool) {
+	if hwnd == 0 {
+		return
+	}
+	hiddenOrIconic := call(user32, "IsWindowVisible", hwnd) == 0 || call(user32, "IsIconic", hwnd) != 0
+	if !hiddenOrIconic {
+		if activate {
+			call(user32, "SetForegroundWindow", hwnd)
+		}
+		return
+	}
+	cloaked := false
+	if cachedProc(dwmapi, "DwmSetWindowAttribute").Find() == nil {
+		on := uint32(1)
+		if hrError(call(dwmapi, "DwmSetWindowAttribute", hwnd, 13, ptr(&on), 4)) == nil { // DWMWA_CLOAK
+			cloaked = true
+			defer func() {
+				off := uint32(0)
+				call(dwmapi, "DwmSetWindowAttribute", hwnd, 13, ptr(&off), 4)
+			}()
+		}
+	}
+	if showCmd != 0 {
+		call(user32, "ShowWindow", hwnd, showCmd)
+	}
+	if activate {
+		call(user32, "SetForegroundWindow", hwnd)
+	}
+	call(user32, "RedrawWindow", hwnd, 0, 0, 0x0585) // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME
+	call(gdi, "GdiFlush")
+	if cloaked && cachedProc(dwmapi, "DwmIsCompositionEnabled").Find() == nil && cachedProc(dwmapi, "DwmFlush").Find() == nil {
+		var enabled int32
+		if hrError(call(dwmapi, "DwmIsCompositionEnabled", ptr(&enabled))) == nil && enabled != 0 {
+			call(dwmapi, "DwmFlush")
+		}
+	}
+}
+
 func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool) {
 	if hwnd == 0 {
 		return
@@ -140,7 +195,7 @@ func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool)
 	if smallIcon != 0 {
 		call(user32, "SendMessageW", hwnd, 0x0080, 0, smallIcon)
 	}
-	// Best-effort titlebar theme and rounded corners on Windows 10/11.
+	// Best-effort titlebar theme, rounded corners, and disabled transitions on Windows 10/11.
 	var dark uint32
 	if darkTitlebar {
 		dark = 1
@@ -148,14 +203,19 @@ func applyWindowChromeTheme(hwnd, bigIcon, smallIcon uintptr, darkTitlebar bool)
 	call(dwmapi, "DwmSetWindowAttribute", hwnd, 20, ptr(&dark), 4)
 	pref := uint32(2)
 	call(dwmapi, "DwmSetWindowAttribute", hwnd, 33, ptr(&pref), 4)
+	disableWindowTransitions(hwnd)
 }
 
 func makeFont(dpi int32, pt int, weight int) uintptr {
-	return makeFontFace(dpi, pt, weight, "Microsoft YaHei UI")
+	return makeFontHalfPt(dpi, pt*2, weight, "Microsoft YaHei UI")
 }
 
 func makeFontFace(dpi int32, pt, weight int, face string) uintptr {
-	height := -(pt*int(dpi) + 36) / 72
+	return makeFontHalfPt(dpi, pt*2, weight, face)
+}
+
+func makeFontHalfPt(dpi int32, halfPt, weight int, face string) uintptr {
+	height := -(halfPt*int(dpi) + 72) / 144
 	f := call(gdi, "CreateFontW",
 		height, 0, 0, 0, weight,
 		0, 0, 0, 1, 0, 0, 5, 0, ptr(utf16(face)),
@@ -164,6 +224,17 @@ func makeFontFace(dpi int32, pt, weight int, face string) uintptr {
 		return call(gdi, "GetStockObject", 17)
 	}
 	return f
+}
+
+// Unified font scale across notification center, settings, popup cards, and tray menu.
+// [0] Body 9.5pt, [1] Bold 9.5pt, [2] Title 13pt, [3] Small 8.5pt.
+func makeUIFontSet(dpi int32) [4]uintptr {
+	return [4]uintptr{
+		makeFontHalfPt(dpi, 19, 400, "Microsoft YaHei UI"),
+		makeFontHalfPt(dpi, 19, 600, "Microsoft YaHei UI"),
+		makeFontHalfPt(dpi, 26, 700, "Microsoft YaHei UI"),
+		makeFontHalfPt(dpi, 17, 400, "Microsoft YaHei UI"),
+	}
 }
 
 func fillFast(dc uintptr, area rect, color uintptr) {
@@ -181,6 +252,11 @@ func drawOutlinedBox(dc uintptr, r rect, fillColor, borderColor uintptr) {
 	call(gdi, "Rectangle", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
 	call(gdi, "SelectObject", dc, oldPen)
 	call(gdi, "SelectObject", dc, oldBrush)
+}
+
+// drawRadiusBox treats radius as a true corner radius (not arc diameter).
+func drawRadiusBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
+	drawRoundedBox(dc, r, max(0, radius*2), fillColor, borderColor)
 }
 
 func drawRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
@@ -319,6 +395,81 @@ func paintBufferedRegion(hwnd uintptr, drawFn func(dc uintptr, w, h int32, dirty
 	}
 	r := ps.Paint
 	call(gdi, "BitBlt", dc, r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top, b.dc, r.Left, r.Top, 0x00CC0020)
+}
+
+func drawBufferedItem(hwnd, targetDC uintptr, r rect, drawFn func(dc uintptr, w, h int32)) {
+	w, h := r.Right-r.Left, r.Bottom-r.Top
+	if targetDC == 0 || w <= 0 || h <= 0 {
+		return
+	}
+	var memDC, bmp, original uintptr
+	cached := false
+	if hwnd != 0 {
+		b := paintBuffers[hwnd]
+		if b.dc == 0 || b.w != w || b.h != h {
+			releasePaintBuffer(hwnd)
+			b = paintBuffer{w: w, h: h, dc: call(gdi, "CreateCompatibleDC", targetDC)}
+			if b.dc != 0 {
+				b.bmp = call(gdi, "CreateCompatibleBitmap", targetDC, w, h)
+			}
+			if b.bmp != 0 {
+				b.original = call(gdi, "SelectObject", b.dc, b.bmp)
+				paintBuffers[hwnd] = b
+			} else if b.dc != 0 {
+				call(gdi, "DeleteDC", b.dc)
+				b.dc = 0
+			}
+		}
+		if b.dc != 0 {
+			memDC = b.dc
+			cached = true
+		}
+	} else {
+		memDC = call(gdi, "CreateCompatibleDC", targetDC)
+		if memDC != 0 {
+			bmp = call(gdi, "CreateCompatibleBitmap", targetDC, w, h)
+			if bmp != 0 {
+				original = call(gdi, "SelectObject", memDC, bmp)
+			} else {
+				call(gdi, "DeleteDC", memDC)
+				memDC = 0
+			}
+		}
+	}
+	drawDirect := func() {
+		savedTarget := call(gdi, "SaveDC", targetDC)
+		if savedTarget == 0 {
+			return
+		}
+		defer call(gdi, "RestoreDC", targetDC, savedTarget)
+		call(gdi, "IntersectClipRect", targetDC, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+		call(gdi, "OffsetViewportOrgEx", targetDC, int(r.Left), int(r.Top), 0)
+		call(gdi, "SetBkMode", targetDC, 1)
+		drawFn(targetDC, w, h)
+	}
+	if memDC == 0 {
+		drawDirect()
+		return
+	}
+	if !cached {
+		defer func() {
+			call(gdi, "SelectObject", memDC, original)
+			call(gdi, "DeleteObject", bmp)
+			call(gdi, "DeleteDC", memDC)
+		}()
+	}
+	saved := call(gdi, "SaveDC", memDC)
+	if saved == 0 {
+		if cached {
+			releasePaintBuffer(hwnd)
+		}
+		drawDirect()
+		return
+	}
+	call(gdi, "SetBkMode", memDC, 1)
+	drawFn(memDC, w, h)
+	call(gdi, "RestoreDC", memDC, saved)
+	call(gdi, "BitBlt", targetDC, r.Left, r.Top, w, h, memDC, 0, 0, 0x00CC0020)
 }
 
 var gdiplus = windows.NewLazySystemDLL("gdiplus.dll")

@@ -572,6 +572,7 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				upgradeDone = ch
 				c.ui.status("正在静默下载客户端更新 " + up.Version)
 				go func(target clientUpgrade, arch string) {
+					defer recoverAndLog("client.upgrade")
 					raw, dlErrStatus := downloadUpgrade(upCtx, s.cfg, target.SHA256, target.Size)
 					if dlErrStatus != "" {
 						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: dlErrStatus}
