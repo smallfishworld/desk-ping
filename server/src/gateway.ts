@@ -1030,7 +1030,7 @@ export class Gateway {
           title: item.title,
           body: item.body ?? '',
           url: item.url || null,
-          level: item.level ?? 'info',
+          level: item.level ?? levelFromStatus(item.status) ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
@@ -1088,7 +1088,7 @@ export class Gateway {
           title: item.title,
           body: item.body ?? '',
           url: item.url || null,
-          level: item.level ?? 'info',
+          level: item.level ?? levelFromStatus(item.status) ?? 'info',
           priority: item.priority ?? 'normal',
           createdAt: now,
           expiresAt: now + this.cfg.queueTtlDays * 86400_000,
@@ -1446,6 +1446,35 @@ function frameTooLarge(m: StoredMessage): boolean {
   return Buffer.byteLength(JSON.stringify(toNotifyMessage(m))) > MAX_FRAME_BYTES;
 }
 
+function levelFromStatus(status: unknown): Level | undefined {
+  const value = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (!value) return undefined;
+  switch (value) {
+    case 'error':
+    case 'failed':
+    case 'fail':
+    case 'failure':
+    case '失败':
+    case '异常':
+    case '阻塞':
+      return 'error';
+    case 'warning':
+    case 'warn':
+    case '警告':
+    case '提醒':
+      return 'warning';
+    case 'success':
+    case 'passed':
+    case 'pass':
+    case '通过':
+      return 'success';
+    default:
+      // Deliberately keep '成功'/'succeeded' on 'info' so legacy Hub templates
+      // carrying defects do not trigger suppressSuccess.
+      return undefined;
+  }
+}
+
 function validateItem(item: NotifyItem): string | null {
   if (!item || typeof item.receiverUid !== 'string' || !item.receiverUid.trim()) return 'receiverUid required';
   if (typeof item.title !== 'string' || !item.title.trim()) return 'title required';
@@ -1459,6 +1488,8 @@ function validateItem(item: NotifyItem): string | null {
       return 'url must be an HTTP(S) link';
   }
   if (item.level !== undefined && !LEVELS.includes(item.level)) return 'invalid level';
+  if (item.status !== undefined && (typeof item.status !== 'string' || item.status.length > 64))
+    return 'invalid status';
   if (item.priority !== undefined && !PRIORITIES.includes(item.priority)) return 'invalid priority';
   return null;
 }

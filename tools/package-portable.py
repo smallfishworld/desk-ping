@@ -108,7 +108,7 @@ def package(args):
         args.output = args.output.resolve()
         if platform == "windows":
             archive = args.output / (basename + ".zip")
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip_out:
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zip_out:
                 for file in sorted(dest.rglob("*")):
                     if file.is_file():
                         zip_out.write(file, file.relative_to(work))

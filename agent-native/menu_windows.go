@@ -28,13 +28,13 @@ type trackMouseEvent struct {
 
 func (t *tray) buildMenuState(dpi int32) trayMenuState {
 	p := func(n int32) int32 { return n * dpi / 96 }
-	w := p(264)
-	headerH := p(56)
+	w := p(248)
+	headerH := p(54)
 	y := headerH + p(6)
 
 	var entries []menuEntry
 	addItem := func(id int, label, badge string, checked, danger bool) {
-		h := p(uiPrimaryH)
+		h := p(35)
 		entries = append(entries, menuEntry{
 			id: id, label: label, badge: badge, checked: checked, danger: danger,
 			top: y, bottom: y + h,
@@ -137,74 +137,76 @@ func (t *tray) paintMenu(hwnd uintptr) {
 		w, h := t.menuState.width, t.menuState.height
 		headerH := t.menuState.headerH
 
-		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
-		if t.menuState.ownBorder {
-			oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5))
-			oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))
-			call(gdi, "SetDCPenColor", dc, clrBorder)
-			call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
-			call(gdi, "SelectObject", dc, oldPen)
-			call(gdi, "SelectObject", dc, oldBrush)
-		}
-
-		fillGradient(dc, rect{0, 0, w, headerH}, clrHeader, clrHeaderBot, false)
-		drawFeatheredDivider(dc, 0, headerH-1, w, clrDivider, clrHeaderGlow)
-
-		dotColor := clrWarnBar
-		if strings.HasPrefix(t.status, "已连接 ") {
-			dotColor = clrSuccessBar
-		}
-		call(user32, "DrawIconEx", dc, p(14), p(16), t.smallIcon, p(24), p(24), 0, 0, 3)
-		call(gdi, "SetBkMode", dc, 1)
-		const singleVC = 0x20 | 0x04 | 0x8000
-		call(gdi, "SelectObject", dc, t.menuState.fonts[1])
-		draw(dc, "DeskPing", rect{p(46), p(10), w - p(76), p(30)}, clrText, singleVC)
-		status := "离线"
-		if strings.HasPrefix(t.status, "已连接 ") {
-			status = "在线"
-		}
-		drawCircle(dc, w-p(54), p(20), p(3), dotColor)
-		call(gdi, "SelectObject", dc, t.menuState.fonts[2])
-		draw(dc, status, rect{w - p(46), p(10), w - p(12), p(30)}, dotColor, singleVC)
-		verText := "v" + normalizeUpgradeVersion(agentVersion)
-		draw(dc, verText, rect{p(46), p(30), w - p(12), p(48)}, clrMuted, singleVC)
-
-		for i, item := range t.menuState.items {
-			if item.separator {
-				mid := (item.top + item.bottom) / 2
-				fill(dc, rect{p(12), mid, w - p(12), mid + 1}, clrBorder)
-				continue
+		withD2DFrame(dc, rect{0, 0, w, h}, func() {
+			if t.menuState.ownBorder {
+				d2dFillRoundedBox(dc, rect{0, 0, w, h}, 0, clrCard, clrBorder)
+			} else {
+				fillFast(dc, rect{0, 0, w, h}, clrCard)
 			}
-			hovered := i == t.menuState.hover
-			textColor := clrText
-			if item.danger {
-				textColor = clrDanger
+
+			fillFast(dc, rect{0, 0, w, headerH}, clrHeader)
+			fillFast(dc, rect{0, headerH - 1, w, headerH}, clrDivider)
+
+			dotColor := clrWarnBar
+			if strings.HasPrefix(t.status, "已连接 ") {
+				dotColor = clrSuccessBar
 			}
-			if hovered {
+			const singleVC = 0x20 | 0x04 | 0x8000
+			call(gdi, "SelectObject", dc, t.menuState.fonts[1])
+			draw(dc, "DeskPing", rect{p(46), p(10), w - p(76), p(30)}, clrText, singleVC)
+			status := "离线"
+			if strings.HasPrefix(t.status, "已连接 ") {
+				status = "在线"
+			}
+			drawCircle(dc, w-p(54), p(20), p(3), dotColor)
+			call(gdi, "SelectObject", dc, t.menuState.fonts[2])
+			draw(dc, status, rect{w - p(46), p(10), w - p(12), p(30)}, dotColor, singleVC)
+			verText := "v" + normalizeUpgradeVersion(agentVersion)
+			draw(dc, verText, rect{p(46), p(30), w - p(12), p(48)}, clrMuted, singleVC)
+
+			for i, item := range t.menuState.items {
+				if item.separator {
+					mid := (item.top + item.bottom) / 2
+					fillFast(dc, rect{p(12), mid, w - p(12), mid + 1}, clrDivider)
+					continue
+				}
+				hovered := i == t.menuState.hover
+				textColor := clrText
 				if item.danger {
-					drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrDangerBg, clrDangerBar)
 					textColor = clrDanger
-				} else {
-					drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrSelBg, clrSelBorder)
-					textColor = clrText
+				}
+				if hovered {
+					if item.danger {
+						drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrDangerBg, clrDangerBar)
+						textColor = clrDanger
+					} else {
+						drawRadiusBox(dc, rect{p(6), item.top + p(1), w - p(6), item.bottom - p(1)}, p(uiRadiusCtrl), clrSelBg, clrSelBorder)
+						textColor = clrText
+					}
+				}
+				call(gdi, "SelectObject", dc, t.menuState.fonts[0])
+				drawMenuGlyph(dc, item.id, p(14), (item.top+item.bottom-p(14))/2, p(14), textColor)
+				draw(dc, item.label, rect{p(40), item.top, w - p(52), item.bottom}, textColor, singleVC)
+				if item.checked {
+					d2dDrawIconGlyph(dc, "\uE73E", rect{w - p(34), item.top, w - p(14), item.bottom}, float32(p(12)), clrDotUnread)
+				} else if item.badge != "" {
+					textW := measureTextWidth(dc, t.menuState.fonts[2], item.badge)
+					bw := max(p(22), textW+p(14))
+					bh := p(20)
+					by := item.top + (item.bottom-item.top-bh)/2
+					bx := w - p(12) - bw
+					drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), clrPillBg, clrPillBg)
+					call(gdi, "SelectObject", dc, t.menuState.fonts[2])
+					draw(dc, item.badge, rect{bx, by, bx + bw, by + bh}, clrPillFg, 0x20|0x04|0x01)
 				}
 			}
-			call(gdi, "SelectObject", dc, t.menuState.fonts[0])
-			drawMenuGlyph(dc, item.id, p(14), (item.top+item.bottom-p(14))/2, p(14), textColor)
-			draw(dc, item.label, rect{p(40), item.top, w - p(52), item.bottom}, textColor, singleVC)
-			if item.checked {
-				call(gdi, "SelectObject", dc, t.menuState.fonts[1])
-				draw(dc, "✓", rect{w - p(34), item.top, w - p(14), item.bottom}, clrDotUnread, singleVC|2)
-			} else if item.badge != "" {
-				textW := measureTextWidth(dc, t.menuState.fonts[2], item.badge)
-				bw := max(p(22), textW+p(14))
-				bh := p(20)
-				by := item.top + (item.bottom-item.top-bh)/2
-				bx := w - p(12) - bw
-				drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), clrPillBg, clrPillBg)
-				call(gdi, "SelectObject", dc, t.menuState.fonts[2])
-				draw(dc, item.badge, rect{bx, by, bx + bw, by + bh}, clrPillFg, 0x20|0x04|0x01)
-			}
+		})
+		icon := t.bigIcon
+		if icon == 0 {
+			icon = t.smallIcon
+		}
+		if icon != 0 {
+			call(user32, "DrawIconEx", dc, p(14), p(15), icon, p(24), p(24), 0, 0, 3)
 		}
 	})
 }
@@ -313,40 +315,22 @@ func (t *tray) chooseMenu(hwnd uintptr, idx int) {
 
 // Small native line icons share one stroke weight and scale with window DPI.
 func drawMenuGlyph(dc uintptr, id int, x, y, sz int32, color uintptr) {
-	pen := call(gdi, "CreatePen", 0, max(1, sz/9), color)
-	if pen == 0 {
-		return
-	}
-	old := call(gdi, "SelectObject", dc, pen)
-	defer call(gdi, "DeleteObject", pen)
-	defer call(gdi, "SelectObject", dc, old)
-	path := func(points ...int32) {
-		call(gdi, "MoveToEx", dc, x+points[0]*sz/16, y+points[1]*sz/16, 0)
-		for i := 2; i < len(points); i += 2 {
-			call(gdi, "LineTo", dc, x+points[i]*sz/16, y+points[i+1]*sz/16)
-		}
-	}
+	var glyph string
 	switch id {
 	case 4: // bell
-		path(2, 12, 4, 10, 4, 6, 6, 3, 10, 3, 12, 6, 12, 10, 14, 12, 2, 12)
-		path(6, 15, 10, 15)
-	case 5: // sliders
-		path(1, 3, 15, 3)
-		path(5, 1, 5, 5)
-		path(1, 8, 15, 8)
-		path(11, 6, 11, 10)
-		path(1, 13, 15, 13)
-		path(6, 11, 6, 15)
-	case 1:
-		path(2, 8, 6, 12, 14, 3)
+		glyph = "\uEA8F"
+	case 5: // settings gear
+		glyph = "\uE713"
+	case 1: // check
+		glyph = "\uE73E"
 	case 2: // power
-		path(8, 1, 8, 8)
-		path(4, 3, 1, 6, 1, 11, 4, 14, 12, 14, 15, 11, 15, 6, 12, 3)
-	case 7: // external link
-		path(3, 13, 13, 3)
-		path(6, 3, 13, 3, 13, 10)
+		glyph = "\uE7E8"
 	case 6: // pin
-		path(5, 1, 11, 1, 10, 6, 13, 10, 3, 10, 6, 6, 5, 1)
-		path(8, 10, 8, 15)
+		glyph = "\uE718"
+	case 7: // external link
+		glyph = "\uE8A7"
+	default:
+		return
 	}
+	d2dDrawIconGlyph(dc, glyph, rect{x, y, x + sz, y + sz}, float32(sz), color)
 }

@@ -353,3 +353,67 @@ test('客户端注册收到默认策略，后台更新后实时广播给在线�
     agent.ws.close();
   }
 });
+
+test('缺省 level 时按 status 兜底映射，显式 level 优先且「成功」不被抑制', async () => {
+  const agent = await connectAgent('status-map-user');
+  try {
+    await agent.waitFor('registered');
+    agent.ws.on('message', (data) => {
+      const m = JSON.parse(data.toString());
+      if (m.type === 'notify') {
+        agent.ws.send(JSON.stringify({ type: 'ack', v: 1, id: m.id }));
+      }
+    });
+    const r1 = await notify([
+      { receiverUid: 'status-map-user', title: 'zh fail', status: '失败' },
+      { receiverUid: 'status-map-user', title: 'en fail', status: 'failed' },
+      { receiverUid: 'status-map-user', title: 'zh warn', status: '警告' },
+    ]);
+    assert.equal(r1.status, 200);
+    assert.deepEqual(r1.body.rejected, []);
+    const waitCount = async (want: number) => {
+      const deadline = Date.now() + 2000;
+      while (agent.messages.filter((m) => m.type === 'notify').length < want && Date.now() < deadline) {
+        await new Promise((res) => setTimeout(res, 20));
+      }
+    };
+    await waitCount(3);
+
+    const r2 = await notify([
+      { receiverUid: 'status-map-user', title: 'en warn', status: 'warning' },
+      { receiverUid: 'status-map-user', title: 'legacy ok', status: '成功' },
+      { receiverUid: 'status-map-user', title: 'passed ok', status: '通过' },
+    ]);
+    assert.equal(r2.status, 200);
+    assert.deepEqual(r2.body.rejected, []);
+    await waitCount(5);
+
+    const r3 = await notify([
+      { receiverUid: 'status-map-user', title: 'explicit level', status: '失败', level: 'warning' },
+      { receiverUid: 'status-map-user', title: 'bad status type', status: 123 },
+      { receiverUid: 'status-map-user', title: 'status too long', status: 'x'.repeat(65) },
+    ]);
+    assert.equal(r3.status, 200);
+    assert.equal(r3.body.rejected.length, 2);
+    assert.equal(r3.body.rejected[0].index, 1);
+    assert.equal(r3.body.rejected[0].reason, 'invalid status');
+    assert.equal(r3.body.rejected[1].index, 2);
+    assert.equal(r3.body.rejected[1].reason, 'invalid status');
+    await waitCount(6);
+
+    const levels = Object.fromEntries(
+      agent.messages.filter((m) => m.type === 'notify').map((m) => [m.title, m.level]),
+    );
+    assert.deepEqual(levels, {
+      'zh fail': 'error',
+      'en fail': 'error',
+      'zh warn': 'warning',
+      'en warn': 'warning',
+      'legacy ok': 'info',
+      'explicit level': 'warning',
+    });
+    assert.equal('passed ok' in levels, false);
+  } finally {
+    agent.ws.close();
+  }
+});

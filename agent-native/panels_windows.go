@@ -253,28 +253,28 @@ func (t *tray) updateInfo() {
 func (t *tray) showSettings() {
 	s := &t.options
 	if s.hwnd == 0 {
-		s.hwnd = t.panel("DeskPing · 设置", 600, int(panelBaseSettingsH))
+		s.hwnd = t.panel("DeskPing · 设置", int(panelBaseSettingsW), int(panelBaseSettingsH))
 		if s.hwnd == 0 {
 			return
 		}
 		h := s.hwnd
-		// Borderless Edit controls nestled inside GDI-painted dark rounded input frames (32 DIP tall)
-		s.host = t.control(h, "Edit", t.cfg.Host, 0x00010080, 0, 46, 228, 346, int(uiEditInnerH))
-		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x00012080, 0, 414, 228, 140, int(uiEditInnerH))
+		// Borderless Edit controls nestled inside Direct2D rounded input frames (32 DIP tall)
+		s.host = t.control(h, "Edit", t.cfg.Host, 0x00010080, 0, 46, 216, 426, int(uiEditInnerH))
+		s.port = t.control(h, "Edit", strconv.Itoa(t.cfg.Port), 0x00012080, 0, 494, 216, 140, int(uiEditInnerH))
 
-		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 472, 168, 92, int(uiControlH))
-		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x00012080, 0, 460, 382, 66, int(uiEditInnerH))
+		s.test = t.controlFont(h, "Button", "测试连接", 0x0001000B, t.fontBody, 21, 552, 158, 92, int(uiControlH))
+		s.duration = t.control(h, "Edit", strconv.Itoa(t.cfg.Duration), 0x00012080, 0, 538, 362, 66, int(uiEditInnerH))
 
 		s.mirrorOn = t.cfg.systemNotifyEnabled()
 		s.soundOn = t.cfg.Sound
-		s.sysNotify = t.control(h, "Button", "同步未读到 Windows 通知中心", 0x0001000B, 25, 36, 422, 528, 44)
-		s.sound = t.control(h, "Button", "通知提示音", 0x0001000B, 26, 36, 474, 528, 44)
+		s.sysNotify = t.control(h, "Button", "同步未读到 Windows 通知中心", 0x0001000B, 25, 36, 399, 608, 42)
+		s.sound = t.control(h, "Button", "通知提示音", 0x0001000B, 26, 36, 447, 608, 42)
 		t.refreshSettingToggles()
-		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x00012080, 0, 460, 538, 66, int(uiEditInnerH))
+		s.historyDays = t.control(h, "Edit", strconv.Itoa(t.cfg.historyRetentionDays()), 0x00012080, 0, 538, 506, 66, int(uiEditInnerH))
 
-		s.result = t.controlFont(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, t.fontSmall, 0, int(uiMargin), 586, 560, 28)
-		s.cancelBtn = t.control(h, "Button", "取消", 0x0001000B, 2, 368, 618, 84, int(uiPrimaryH))
-		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 460, 618, 120, int(uiPrimaryH))
+		s.result = t.controlFont(h, "Static", "只连接可信局域网。更改地址时将先验证，再保存并重新连接。", 0, t.fontSmall, 0, int(uiMargin), 552, 640, 22)
+		s.cancelBtn = t.control(h, "Button", "取消", 0x0001000B, 2, 448, 578, 84, int(uiPrimaryH))
+		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 540, 578, 120, int(uiPrimaryH))
 	}
 	t.updateInfo()
 	t.layoutPanel(s.hwnd)
@@ -431,146 +431,141 @@ func (t *tray) paintPanel(hwnd uintptr) {
 		if !fresh && hwnd == t.center.hwnd {
 			for _, g := range []centerScrollGeometry{t.centerScrollGeometry(t.center.body, false), t.centerScrollGeometry(t.center.list, true)} {
 				if dirty.Left >= g.track.Left && dirty.Top >= g.track.Top && dirty.Right <= g.track.Right && dirty.Bottom <= g.track.Bottom {
-					fillFast(dc, g.track, clrCard)
-					saved := call(gdi, "SaveDC", dc)
-					if saved != 0 {
-						call(gdi, "IntersectClipRect", dc, 0, t.px(titleHeight), w, h)
-						call(gdi, "SetViewportOrgEx", dc, 0, t.px(titleHeight), 0)
+					withD2DFrame(dc, rect{0, t.px(titleHeight), w, h}, func() {
+						d2dSetViewportOffset(0, 0)
+						fillFast(dc, g.track, clrCard)
+						d2dSetViewportOffset(0, t.px(titleHeight))
 						t.paintCenterScrollIndicators(dc)
-						call(gdi, "RestoreDC", dc, saved)
-					}
+					})
 					return
 				}
 			}
 		}
 		t.paintChrome(dc, hwnd, w)
-		saved := call(gdi, "SaveDC", dc)
-		if saved != 0 {
-			defer call(gdi, "RestoreDC", dc, saved)
-		}
-		call(gdi, "IntersectClipRect", dc, 0, t.px(titleHeight), w, h)
 		m := panels[hwnd]
 		if m == nil {
 			return
 		}
-		call(gdi, "SetViewportOrgEx", dc, 0, t.px(titleHeight-m.scroll), 0)
-		h -= t.px(titleHeight - m.scroll)
-		if hwnd == t.center.hwnd {
-			t.paintCenterBackground(dc, w, h)
-			return
-		}
-		p := t.px
-		fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
-		fillGradient(dc, rect{0, 0, w, p(68)}, clrHeader, clrHeaderBot, false)
-		drawFeatheredDivider(dc, 0, p(67), w, clrDivider, clrHeaderGlow)
-		if hwnd == t.options.hwnd {
-			left := p(uiMargin)
-			right := w - p(uiMargin)
-			innerL := p(uiMargin + uiCardPad)
-			innerR := w - p(uiMargin+uiCardPad)
-
-			title := "网关与通知设置"
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
-			draw(dc, title, rect{left, p(12), p(240), p(38)}, clrText, 0x0820)
-			titleW := measureTextWidth(dc, t.fontOrStock(t.fontTitle), title)
-
-			ver := "v" + normalizeUpgradeVersion(agentVersion)
-			verW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), ver) + p(16)
-			verL := left + titleW + p(10)
-			verR := rect{verL, p(15), verL + verW, p(35)}
-			drawRadiusBox(dc, verR, p(10), clrNeutralBg, clrNeutralBg)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, ver, verR, clrNeutralFg, 0x0825)
-
-			draw(dc, "配置局域网网关、系统通知方式、提示音与历史清理周期", rect{left, p(41), right - p(100), p(60)}, clrMuted, 0x0820)
-
-			online := strings.HasPrefix(t.status, "已连接 ")
-			stText, stBg, stFg, stDot := "未连接", clrWarnBg, clrWarning, clrWarnBar
-			if online {
-				stText, stBg, stFg, stDot = "已连接", clrSuccessBg, clrSuccess, clrSuccessBar
+		withD2DFrame(dc, rect{0, t.px(titleHeight), w, h}, func() {
+			d2dSetViewportOffset(0, t.px(titleHeight-m.scroll))
+			bodyH := h - t.px(titleHeight-m.scroll)
+			if hwnd == t.center.hwnd {
+				t.paintCenterBackground(dc, w, bodyH)
+				return
 			}
-			stW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), stText) + p(26)
-			stR := rect{right - stW, p(22), right, p(46)}
-			drawRadiusBox(dc, stR, p(12), stBg, stBg)
-			drawCircle(dc, stR.Left+p(11), (stR.Top+stR.Bottom)/2, p(3), stDot)
-			draw(dc, stText, rect{stR.Left + p(18), stR.Top, stR.Right - p(6), stR.Bottom}, stFg, 0x0824)
+			p := t.px
+			fillFast(dc, rect{0, 0, w, bodyH}, clrBg)
+			fillFast(dc, rect{0, 0, w, p(64)}, clrHeader)
+			fillFast(dc, rect{0, p(63), w, p(64)}, clrDivider)
+			if hwnd == t.options.hwnd {
+				left := p(uiMargin)
+				right := w - p(uiMargin)
+				innerL := p(uiMargin + uiCardPad)
+				innerR := w - p(uiMargin+uiCardPad)
 
-			// Card 1: Connection Status Card (y = 80..144)
-			drawRadiusBox(dc, rect{left, p(80), right, p(144)}, p(uiRadiusCard), clrCard, clrBorder)
-			drawRadiusBox(dc, rect{innerL, p(96), innerL + p(32), p(128)}, p(uiRadiusCtrl), clrPillBg, clrPillBg)
-			for _, offset := range []int32{0, 9} {
-				drawRadiusBox(dc, rect{innerL + p(7), p(104 + offset), innerL + p(25), p(111 + offset)}, p(2), clrPillFg, clrPillFg)
-				fillFast(dc, rect{innerL + p(9), p(106 + offset), innerL + p(17), p(109 + offset)}, clrPillBg)
+				title := "网关与通知设置"
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
+				draw(dc, title, rect{left, p(11), p(240), p(36)}, clrText, 0x0820)
+				titleW := measureTextWidth(dc, t.fontOrStock(t.fontTitle), title)
+
+				ver := "v" + normalizeUpgradeVersion(agentVersion)
+				verW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), ver) + p(16)
+				verL := left + titleW + p(10)
+				verR := rect{verL, p(14), verL + verW, p(34)}
+				drawRadiusBox(dc, verR, p(10), clrNeutralBg, clrNeutralBg)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				draw(dc, ver, verR, clrNeutralFg, 0x0825)
+
+				draw(dc, "配置局域网网关、系统通知方式、提示音与历史清理周期", rect{left, p(39), right - p(100), p(57)}, clrMuted, 0x0820)
+
+				online := strings.HasPrefix(t.status, "已连接 ")
+				stText, stBg, stFg, stDot := "未连接", clrWarnBg, clrWarning, clrWarnBar
+				if online {
+					stText, stBg, stFg, stDot = "已连接", clrSuccessBg, clrSuccess, clrSuccessBar
+				}
+				stW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), stText) + p(26)
+				stR := rect{right - stW, p(20), right, p(44)}
+				drawRadiusBox(dc, stR, p(12), stBg, stBg)
+				drawCircle(dc, stR.Left+p(11), (stR.Top+stR.Bottom)/2, p(3), stDot)
+				draw(dc, stText, rect{stR.Left + p(18), stR.Top, stR.Right - p(6), stR.Bottom}, stFg, 0x0824)
+
+				// Card 1: Connection Status Card (y = 76..136)
+				drawRadiusBox(dc, rect{left, p(76), right, p(136)}, p(uiRadiusCard), clrCard, clrBorder)
+				drawRadiusBox(dc, rect{innerL, p(90), innerL + p(32), p(122)}, p(uiRadiusCtrl), clrPillBg, clrPillBg)
+				for _, offset := range []int32{0, 9} {
+					drawRadiusBox(dc, rect{innerL + p(7), p(98 + offset), innerL + p(25), p(105 + offset)}, p(2), clrPillFg, clrPillFg)
+					fillFast(dc, rect{innerL + p(9), p(100 + offset), innerL + p(17), p(103 + offset)}, clrPillBg)
+				}
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+				draw(dc, t.status, rect{innerL + p(44), p(87), innerR - p(110), p(107)}, clrText, 0x8820)
+				last := "尚未连接"
+				if !t.connectedAt.IsZero() {
+					last = t.connectedAt.Format("15:04:05")
+				}
+				srcLabel := t.source
+				if t.migrated() {
+					srcLabel = "受信迁移"
+				} else if t.cfg.TrustCode != "" {
+					srcLabel = "受信绑定"
+				}
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				draw(dc, windowsUsername()+"  ·  "+srcLabel+"  ·  最近连接 "+last, rect{innerL + p(44), p(110), innerR - p(110), p(128)}, clrMuted, 0x8820)
+
+				badgeTxt, badgeBg, badgeFg := "普通直连", clrNeutralBg, clrNeutralFg
+				if t.cfg.TrustCode != "" {
+					badgeTxt, badgeBg, badgeFg = "自动升级就绪", clrPillBg, clrPillFg
+				}
+				bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeTxt) + p(16)
+				bR := rect{innerR - bw, p(95), innerR, p(117)}
+				drawRadiusBox(dc, bR, p(11), badgeBg, badgeBg)
+				draw(dc, badgeTxt, bR, badgeFg, 0x0825)
+
+				// Card 2: Gateway Connection (y = 148..252)
+				drawRadiusBox(dc, rect{left, p(148), right, p(252)}, p(uiRadiusCard), clrCard, clrBorder)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+				draw(dc, "网关连接", rect{innerL, p(158), p(220), p(190)}, clrText, 0x0824)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				hostInput, portInput := settingsGatewayInputs(w * 96 / t.dpi)
+				draw(dc, "网关主机名或 IP", rect{p(hostInput.left), p(193), p(hostInput.right), p(209)}, clrMuted, 0x8820)
+				draw(dc, "API / WS 端口", rect{p(portInput.left), p(193), p(portInput.right), p(209)}, clrMuted, 0x8820)
+				drawRadiusBox(dc, rect{p(hostInput.left), p(210), p(hostInput.right), p(242)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
+				drawRadiusBox(dc, rect{p(portInput.left), p(210), p(portInput.right), p(242)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
+
+				// Card 3: Preferences (y = 264..544) — 5 uniform 48 DIP rows
+				drawRadiusBox(dc, rect{left, p(264), right, p(544)}, p(uiRadiusCard), clrCard, clrBorder)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+				draw(dc, "通知体验", rect{innerL, p(274), p(240), p(296)}, clrText, 0x0824)
+
+				// Row 1 (300..348): 提醒方式
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				draw(dc, "提醒方式", rect{innerL, p(306), innerR - p(100), p(325)}, clrText, 0x8820)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				draw(dc, "悬停时暂停倒计时", rect{innerL, p(326), innerR - p(100), p(342)}, clrMuted, 0x8820)
+				badgeMode := rect{innerR - p(76), p(312), innerR, p(336)}
+				drawRadiusBox(dc, badgeMode, p(12), clrSuccessBg, clrSuccessBg)
+				draw(dc, "自绘卡片", badgeMode, clrSuccess, 0x0825)
+
+				// Row 2 (348..396): 浮窗显示时长
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				draw(dc, "浮窗显示时长", rect{innerL, p(354), innerR - p(140), p(373)}, clrText, 0x8820)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				draw(dc, "适用于普通通知（3–60 秒）", rect{innerL, p(374), innerR - p(140), p(390)}, clrMuted, 0x8820)
+
+				// Row 5 (492..540): 历史记录保留
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				draw(dc, "历史记录保留", rect{innerL, p(498), innerR - p(140), p(517)}, clrText, 0x8820)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				draw(dc, "本地历史独立保留（1–3650 天）", rect{innerL, p(518), innerR - p(140), p(534)}, clrMuted, 0x8820)
+
+				for _, y := range []int32{348, 396, 444, 492} {
+					fillFast(dc, rect{innerL, p(y), innerR, p(y) + 1}, clrDivider)
+				}
+				for i, y := range []int32{356, 500} {
+					drawRadiusBox(dc, rect{innerR - p(116), p(y), innerR, p(y + uiControlH)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
+					draw(dc, []string{"秒", "天"}[i], rect{innerR - p(34), p(y), innerR - p(8), p(y + uiControlH)}, clrMuted, 0x0825)
+				}
 			}
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, t.status, rect{innerL + p(44), p(92), innerR - p(110), p(113)}, clrText, 0x8820)
-			last := "尚未连接"
-			if !t.connectedAt.IsZero() {
-				last = t.connectedAt.Format("15:04:05")
-			}
-			srcLabel := t.source
-			if t.migrated() {
-				srcLabel = "受信迁移"
-			} else if t.cfg.TrustCode != "" {
-				srcLabel = "受信绑定"
-			}
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, windowsUsername()+"  ·  "+srcLabel+"  ·  最近连接 "+last, rect{innerL + p(44), p(115), innerR - p(110), p(134)}, clrMuted, 0x8820)
-
-			badgeTxt, badgeBg, badgeFg := "普通直连", clrNeutralBg, clrNeutralFg
-			if t.cfg.TrustCode != "" {
-				badgeTxt, badgeBg, badgeFg = "自动升级就绪", clrPillBg, clrPillFg
-			}
-			bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeTxt) + p(16)
-			bR := rect{innerR - bw, p(101), innerR, p(123)}
-			drawRadiusBox(dc, bR, p(11), badgeBg, badgeBg)
-			draw(dc, badgeTxt, bR, badgeFg, 0x0825)
-
-			// Card 2: Gateway Connection (y = 156..264)
-			drawRadiusBox(dc, rect{left, p(156), right, p(264)}, p(uiRadiusCard), clrCard, clrBorder)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, "网关连接", rect{innerL, p(168), p(220), p(200)}, clrText, 0x0824)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			hostInput, portInput := settingsGatewayInputs(w * 96 / t.dpi)
-			draw(dc, "网关主机名或 IP", rect{p(hostInput.left), p(204), p(hostInput.right), p(220)}, clrMuted, 0x8820)
-			draw(dc, "API / WS 端口", rect{p(portInput.left), p(204), p(portInput.right), p(220)}, clrMuted, 0x8820)
-			drawRadiusBox(dc, rect{p(hostInput.left), p(222), p(hostInput.right), p(254)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
-			drawRadiusBox(dc, rect{p(portInput.left), p(222), p(portInput.right), p(254)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
-
-			// Card 3: Preferences (y = 276..576) — 5 uniform 52 DIP rows
-			drawRadiusBox(dc, rect{left, p(276), right, p(576)}, p(uiRadiusCard), clrCard, clrBorder)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, "通知体验", rect{innerL, p(286), p(240), p(308)}, clrText, 0x0824)
-
-			// Row 1 (314..366): 提醒方式
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, "提醒方式", rect{innerL, p(321), innerR - p(100), p(340)}, clrText, 0x8820)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "悬停时暂停倒计时", rect{innerL, p(342), innerR - p(100), p(359)}, clrMuted, 0x8820)
-			badgeMode := rect{innerR - p(76), p(328), innerR, p(352)}
-			drawRadiusBox(dc, badgeMode, p(12), clrSuccessBg, clrSuccessBg)
-			draw(dc, "自绘卡片", badgeMode, clrSuccess, 0x0825)
-
-			// Row 2 (366..418): 浮窗显示时长
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, "浮窗显示时长", rect{innerL, p(373), innerR - p(140), p(392)}, clrText, 0x8820)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "适用于普通通知（3–60 秒）", rect{innerL, p(394), innerR - p(140), p(411)}, clrMuted, 0x8820)
-
-			// Row 5 (522..574): 历史记录保留
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, "历史记录保留", rect{innerL, p(529), innerR - p(140), p(548)}, clrText, 0x8820)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			draw(dc, "本地历史独立保留（1–3650 天）", rect{innerL, p(550), innerR - p(140), p(567)}, clrMuted, 0x8820)
-
-			for _, y := range []int32{366, 418, 470, 522} {
-				fillFast(dc, rect{innerL, p(y), innerR, p(y) + 1}, clrDivider)
-			}
-			for i, y := range []int32{376, 532} {
-				drawRadiusBox(dc, rect{innerR - p(116), p(y), innerR, p(y + uiControlH)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
-				draw(dc, []string{"秒", "天"}[i], rect{innerR - p(34), p(y), innerR - p(8), p(y + uiControlH)}, clrMuted, 0x0825)
-			}
-		}
+		})
 	})
 }
 
@@ -604,37 +599,39 @@ func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 			}()
 		}
 		if dis.CtlID == 25 || dis.CtlID == 26 {
-			fillFast(dc, r, clrCard)
 			on := t.options.mirrorOn
 			if dis.CtlID == 26 {
 				on = t.options.soundOn
 			}
-			track := rect{r.Right - p(42), (r.Top+r.Bottom)/2 - p(11), r.Right, (r.Top+r.Bottom)/2 + p(11)}
-			c := clrBtnBorder
-			if on {
-				c = clrDotUnread
-			}
-			if disabled {
-				c = clrDisabledBg
-			}
-			drawRadiusBox(dc, track, p(11), c, c)
-			x := track.Left + p(11)
-			if on {
-				x = track.Right - p(11)
-			}
-			drawCircle(dc, x, (track.Top+track.Bottom)/2, p(7), clrText)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			textColor := clrText
-			if disabled {
-				textColor = clrDisabledFg
-			}
-			draw(dc, label, rect{r.Left, r.Top + p(2), r.Right - p(56), r.Top + p(22)}, textColor, 0x8824)
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-			description := "静默保留未读消息，不重复弹系统横幅"
-			if dis.CtlID == 26 {
-				description = "收到新通知时只播放一次"
-			}
-			draw(dc, description, rect{r.Left, r.Top + p(23), r.Right - p(56), r.Bottom - p(2)}, clrMuted, 0x8824)
+			withD2DFrame(dc, r, func() {
+				fillFast(dc, r, clrCard)
+				track := rect{r.Right - p(42), (r.Top+r.Bottom)/2 - p(11), r.Right, (r.Top+r.Bottom)/2 + p(11)}
+				c := clrBtnBorder
+				if on {
+					c = clrDotUnread
+				}
+				if disabled {
+					c = clrDisabledBg
+				}
+				drawRadiusBox(dc, track, p(11), c, c)
+				x := track.Left + p(11)
+				if on {
+					x = track.Right - p(11)
+				}
+				drawCircle(dc, x, (track.Top+track.Bottom)/2, p(7), clrText)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				textColor := clrText
+				if disabled {
+					textColor = clrDisabledFg
+				}
+				draw(dc, label, rect{r.Left, r.Top + p(2), r.Right - p(56), r.Top + p(22)}, textColor, 0x8824)
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+				description := "静默保留未读消息，不重复弹系统横幅"
+				if dis.CtlID == 26 {
+					description = "收到新通知时只播放一次"
+				}
+				draw(dc, description, rect{r.Left, r.Top + p(23), r.Right - p(56), r.Bottom - p(2)}, clrMuted, 0x8824)
+			})
 			if dis.ItemState&0x10 != 0 {
 				focus := r
 				call(user32, "DrawFocusRect", dc, ptr(&focus))
@@ -645,41 +642,43 @@ func (t *tray) drawSettingsButton(dis *drawItemStruct) uintptr {
 		if dis.CtlID == 21 { // 测试连接 sits inside Gateway Card
 			parentBg = clrCard
 		}
-		fillFast(dc, r, parentBg)
-		if dis.CtlID == 22 { // 保存设置
+		withD2DFrame(dc, r, func() {
+			fillFast(dc, r, parentBg)
+			if dis.CtlID == 22 { // 保存设置
+				if disabled {
+					drawRadiusBox(dc, r, p(uiRadiusCtrl), clrDisabledBg, clrDivider)
+					oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+					draw(dc, label, r, clrDisabledFg, 0x0825)
+					call(gdi, "SelectObject", dc, oldFont)
+				} else {
+					c1, bdr := clrDotUnread, clrDotUnread
+					if pressed {
+						c1, bdr = clrAccentPrs, clrAccentPrs
+					}
+					drawRadiusBox(dc, r, p(uiRadiusCtrl), c1, bdr)
+					oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+					draw(dc, label, r, clrInputBg, 0x0825)
+					call(gdi, "SelectObject", dc, oldFont)
+				}
+				return
+			}
+			// 测试连接 / 取消
 			if disabled {
 				drawRadiusBox(dc, r, p(uiRadiusCtrl), clrDisabledBg, clrDivider)
-				oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+				oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
 				draw(dc, label, r, clrDisabledFg, 0x0825)
 				call(gdi, "SelectObject", dc, oldFont)
 			} else {
-				c1, bdr := clrDotUnread, clrDotUnread
+				c1, bdr, fg := clrBtnTop, clrBtnBorder, clrText
 				if pressed {
-					c1, bdr = clrAccentPrs, clrAccentPrs
+					c1, bdr, fg = clrSelBg, clrSelBorder, clrPillFg
 				}
 				drawRadiusBox(dc, r, p(uiRadiusCtrl), c1, bdr)
-				oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-				draw(dc, label, r, clrInputBg, 0x0825)
+				oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				draw(dc, label, r, fg, 0x0825)
 				call(gdi, "SelectObject", dc, oldFont)
 			}
-			return
-		}
-		// 测试连接 / 取消
-		if disabled {
-			drawRadiusBox(dc, r, p(uiRadiusCtrl), clrDisabledBg, clrDivider)
-			oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, label, r, clrDisabledFg, 0x0825)
-			call(gdi, "SelectObject", dc, oldFont)
-		} else {
-			c1, bdr, fg := clrBtnTop, clrBtnBorder, clrText
-			if pressed {
-				c1, bdr, fg = clrSelBg, clrSelBorder, clrPillFg
-			}
-			drawRadiusBox(dc, r, p(uiRadiusCtrl), c1, bdr)
-			oldFont := call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, label, r, fg, 0x0825)
-			call(gdi, "SelectObject", dc, oldFont)
-		}
+		})
 	})
 	return 1
 }

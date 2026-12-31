@@ -38,7 +38,7 @@ def build(destination):
         for name_ in ("GOFLAGS", "GO386", "GOAMD64"):
             env.pop(name_, None)
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags",
-                        f"-H=windowsgui -X main.agentVersion={version}",
+                        f"-H=windowsgui -s -w -X main.agentVersion={version}",
                         "-o", str(out / BASENAME), "."], cwd=SRC, env=env, check=True)
         targets[name] = out, env
 
@@ -46,7 +46,7 @@ def build(destination):
     flags = " ".join(allow)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     for name, (out, env) in targets.items():
-        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags", "-H=windowsgui " + flags,
+        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags", "-H=windowsgui -s -w " + flags,
                         "-o", str(out / TOOL), "./cmd/configurator"], cwd=SRC, env=env, check=True)
         shutil.copyfile(ROOT / "docs" / "portable-configurator.md", out / "README-Configurator.md")
         notices = out / "THIRD-PARTY-NOTICES.txt"

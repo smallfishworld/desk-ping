@@ -232,22 +232,22 @@ func TestHiddenParentLayoutHidesOverflowControls(t *testing.T) {
 	defer func() { active = nil }()
 
 	s := &ui.options
-	s.hwnd = ui.panel("DeskPing · 设置", 600, 360)
+	s.hwnd = ui.panel("DeskPing · 设置", int(panelBaseSettingsW), 360)
 	if s.hwnd == 0 {
 		t.Fatal("settings panel creation failed")
 	}
 	h := s.hwnd
-	s.host = ui.control(h, "Edit", ui.cfg.Host, 0x00010080, 0, 46, 228, 346, int(uiEditInnerH))
-	s.test = ui.controlFont(h, "Button", "测试连接", 0x0001000B, ui.fontBody, 21, 472, 168, 92, int(uiControlH))
-	s.cancelBtn = ui.control(h, "Button", "取消", 0x0001000B, 2, 368, 618, 84, int(uiPrimaryH))
-	s.save = ui.controlFont(h, "Button", "保存设置", 0x0001000B, ui.fontBold, 22, 460, 618, 120, int(uiPrimaryH))
+	s.host = ui.control(h, "Edit", ui.cfg.Host, 0x00010080, 0, 46, 216, 426, int(uiEditInnerH))
+	s.test = ui.controlFont(h, "Button", "测试连接", 0x0001000B, ui.fontBody, 21, 552, 158, 92, int(uiControlH))
+	s.cancelBtn = ui.control(h, "Button", "取消", 0x0001000B, 2, 448, 578, 84, int(uiPrimaryH))
+	s.save = ui.controlFont(h, "Button", "保存设置", 0x0001000B, ui.fontBold, 22, 540, 578, 120, int(uiPrimaryH))
 	m := panels[h]
 	children := make([]uintptr, len(m.controls))
 	for i, c := range m.controls {
 		children[i] = c.hwnd
 	}
 	targetH := m.px(360 + titleHeight)
-	call(user32, "SetWindowPos", h, 0, 0, 0, m.px(600), targetH, 0x0016) // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+	call(user32, "SetWindowPos", h, 0, 0, 0, m.px(panelBaseSettingsW), targetH, 0x0016) // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
 	if call(user32, "IsWindowVisible", h) != 0 {
 		t.Fatal("expected settings panel to stay hidden")
 	}

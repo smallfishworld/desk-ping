@@ -521,6 +521,7 @@ tbody tr:last-child td{border-block-end:0}
                       <tr><td><code>items[].body</code></td><td>string</td><td>否</td><td>通知正文（最多 2000 字符）</td></tr>
                       <tr><td><code>items[].url</code></td><td>string</td><td>否</td><td>HTTP(S) 报告链接</td></tr>
                       <tr><td><code>items[].level</code></td><td>enum</td><td>否</td><td><code>info</code> / <code>success</code> / <code>warning</code> / <code>error</code></td></tr>
+                      <tr><td><code>items[].status</code></td><td>string</td><td>否</td><td>缺省 <code>level</code> 时的兜底映射（失败/异常→<code>error</code>、警告→<code>warning</code>、通过→<code>success</code>，其余含「成功」→<code>info</code>）</td></tr>
                       <tr><td><code>items[].priority</code></td><td>enum</td><td>否</td><td><code>normal</code> / <code>high</code> / <code>critical</code></td></tr>
                     </tbody>
                   </table>

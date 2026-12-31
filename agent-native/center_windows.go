@@ -55,13 +55,13 @@ const (
 func noticeLevelMeta(level string) (label string, fg, bg, bar uintptr) {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "error":
-		return "阻塞/异常", clrDanger, clrDangerBg, clrDangerBar
+		return "异常", clrDanger, clrDangerBg, clrDangerBar
 	case "warning":
-		return "提醒/警告", clrWarning, clrWarnBg, clrWarnBar
+		return "警告", clrWarning, clrWarnBg, clrWarnBar
 	case "success":
-		return "完成/通过", clrSuccess, clrSuccessBg, clrSuccessBar
+		return "通过", clrSuccess, clrSuccessBg, clrSuccessBar
 	default:
-		return "普通通知", clrInfoFg, clrInfoBg, clrInfoBar
+		return "消息", clrInfoFg, clrInfoBg, clrInfoBar
 	}
 }
 
@@ -105,7 +105,7 @@ func (t *tray) fontOrStock(f uintptr) uintptr {
 func (t *tray) showCenter() bool {
 	c := &t.center
 	if c.hwnd == 0 {
-		c.hwnd = t.panelTheme("DeskPing · 通知中心", 880, 580, true)
+		c.hwnd = t.panelTheme("DeskPing · 通知中心", int(panelBaseCenterW), int(panelBaseCenterH), true)
 		if c.hwnd == 0 {
 			return false
 		}
@@ -461,12 +461,12 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	p := t.px
 	split := centerSplit(w * 96 / t.dpi)
 	c := &t.center
-	// Charcoal Aurora gradient obsidian canvas
-	fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
+	// Obsidian dark canvas
+	fillFast(dc, rect{0, 0, w, h}, clrBg)
 
-	// Dark obsidian header with subtle indigo-cyan feathered 1px bottom hairline
-	fillGradient(dc, rect{0, 0, w, p(68)}, clrHeader, clrHeaderBot, false)
-	drawFeatheredDivider(dc, 0, p(67), w, clrDivider, clrHeaderGlow)
+	// Header with crisp 1px bottom hairline
+	fillFast(dc, rect{0, 0, w, p(68)}, clrHeader)
+	fillFast(dc, rect{0, p(67), w, p(68)}, clrDivider)
 
 	// Header title + unread pill + subtitle (aligned to uiMargin = 20)
 	total, unread, _ := t.centerFilterCounts()
@@ -594,45 +594,47 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 
 	// Buffer each row off-screen for flicker-free scrolling
 	drawRow := func(dc uintptr, rw, rh int32) {
-		fillFast(dc, rect{0, 0, rw, rh}, clrCard)
-		if row < 0 || row >= len(t.center.visible) {
-			return
-		}
-		idx := t.center.visible[row]
-		if idx < 0 || idx >= len(t.history) {
-			return
-		}
-		item := t.history[idx]
-		n := item.Notice
-		selected := (dis.ItemState & 1) != 0 // ODS_SELECTED
-		label, fg, bg, _ := noticeLevelMeta(n.Level)
-		cardR := rect{p(4), p(2), rw - p(4), rh - p(2)}
-		if selected {
-			drawRadiusBox(dc, cardR, p(uiRadiusCtrl), clrSelBg, rgb(57, 86, 100))
-			drawRadiusBox(dc, rect{cardR.Left, cardR.Top + p(6), cardR.Left + p(3), cardR.Bottom - p(6)}, p(2), clrDotUnread, clrDotUnread)
-		} else {
-			fillFast(dc, rect{cardR.Left + p(4), rh - 1, cardR.Right - p(4), rh}, clrDivider)
-		}
-		font := smallFont
-		call(gdi, "SelectObject", dc, font)
-		marker := centerRowMarker(rh, item.Read)
-		badge := rect{marker.contentLeft, cardR.Top + p(8), marker.contentLeft + p(14) + measureTextWidth(dc, font, label), cardR.Top + p(28)}
-		drawRadiusBox(dc, badge, p(10), bg, bg)
-		draw(dc, label, badge, fg, 0x0825)
-		draw(dc, formatRelativeTime(n.Received, time.Now()), rect{badge.Right + p(8), badge.Top, cardR.Right - p(10), badge.Bottom}, clrMuted, 0x8826)
-		if marker.visible {
-			dot := rect{marker.left, marker.top, marker.left + marker.diameter, marker.top + marker.diameter}
-			drawFilledEllipse(dc, dot, clrListUnread)
-		}
-		textL := marker.contentLeft
-		call(gdi, "SelectObject", dc, bodyFont)
-		draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
-		call(gdi, "SelectObject", dc, font)
-		preview := strings.Join(strings.Fields(n.Body), " ")
-		if preview == "" {
-			preview = "（无正文内容）"
-		}
-		draw(dc, preview, rect{textL, cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
+		withD2DFrame(dc, rect{0, 0, rw, rh}, func() {
+			fillFast(dc, rect{0, 0, rw, rh}, clrCard)
+			if row < 0 || row >= len(t.center.visible) {
+				return
+			}
+			idx := t.center.visible[row]
+			if idx < 0 || idx >= len(t.history) {
+				return
+			}
+			item := t.history[idx]
+			n := item.Notice
+			selected := (dis.ItemState & 1) != 0 // ODS_SELECTED
+			label, fg, bg, _ := noticeLevelMeta(n.Level)
+			cardR := rect{p(4), p(2), rw - p(4), rh - p(2)}
+			if selected {
+				drawRadiusBox(dc, cardR, p(uiRadiusCtrl), clrSelBg, rgb(56, 120, 132))
+				drawRadiusBox(dc, rect{cardR.Left, cardR.Top + p(6), cardR.Left + p(3), cardR.Bottom - p(6)}, p(2), clrDotUnread, clrDotUnread)
+			} else {
+				fillFast(dc, rect{cardR.Left + p(4), rh - 1, cardR.Right - p(4), rh}, clrDivider)
+			}
+			font := smallFont
+			call(gdi, "SelectObject", dc, font)
+			marker := centerRowMarker(rh, item.Read)
+			badge := rect{marker.contentLeft, cardR.Top + p(8), marker.contentLeft + p(14) + measureTextWidth(dc, font, label), cardR.Top + p(28)}
+			drawRadiusBox(dc, badge, p(10), bg, bg)
+			draw(dc, label, badge, fg, 0x0825)
+			draw(dc, formatRelativeTime(n.Received, time.Now()), rect{badge.Right + p(8), badge.Top, cardR.Right - p(10), badge.Bottom}, clrMuted, 0x8826)
+			if marker.visible {
+				dot := rect{marker.left, marker.top, marker.left + marker.diameter, marker.top + marker.diameter}
+				drawFilledEllipse(dc, dot, clrListUnread)
+			}
+			textL := marker.contentLeft
+			call(gdi, "SelectObject", dc, bodyFont)
+			draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
+			call(gdi, "SelectObject", dc, font)
+			preview := strings.Join(strings.Fields(n.Body), " ")
+			if preview == "" {
+				preview = "（无正文内容）"
+			}
+			draw(dc, preview, rect{textL, cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
+		})
 	}
 
 	if call(gdi, "GetObjectType", dis.HDC) == 10 { // OBJ_MEMDC: already inside WM_PAINT off-screen buffer
@@ -692,8 +694,7 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 		label = "复制内容"
 	}
 
-	var parentBg, fillTop, fillBot, borderClr, textClr uintptr
-	horizontal := false
+	var parentBg, fillTop, borderClr, textClr uintptr
 	font := t.fontOrStock(t.fontBody)
 	radius := p(uiRadiusCtrl)
 
@@ -706,60 +707,61 @@ func (t *tray) drawCenterButton(dis *drawItemStruct) {
 			(dis.CtlID == centerTabUnreadID && t.center.filter == "unread") ||
 			(dis.CtlID == centerTabAlertID && t.center.filter == "alert")
 		if active {
-			fillTop, fillBot, borderClr, textClr = clrTabActTop, clrTabActBot, clrTabActBdr, clrTabActFg
+			fillTop, borderClr, textClr = clrTabActTop, clrTabActBdr, clrTabActFg
 			font = t.fontOrStock(t.fontBold)
 		} else if pressed {
-			fillTop, fillBot, borderClr, textClr = clrDivider, clrDivider, clrDivider, clrText
+			fillTop, borderClr, textClr = clrDivider, clrDivider, clrText
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrInputBg, clrInputBg, clrInputBg, clrMuted
+			fillTop, borderClr, textClr = clrInputBg, clrInputBg, clrMuted
 		}
 	case centerOpenID:
 		parentBg = clrCardBot
 		font = t.fontOrStock(t.fontBold)
-		horizontal = true
 		if disabled {
-			fillTop, fillBot, borderClr, textClr = clrDisabledBg, clrDisabledBg, clrDivider, clrDisabledFg
+			fillTop, borderClr, textClr = clrDisabledBg, clrDivider, clrDisabledFg
 		} else if pressed {
-			fillTop, fillBot, borderClr, textClr = rgb(76, 180, 166), rgb(76, 180, 166), rgb(76, 180, 166), rgb(16, 36, 38)
+			fillTop, borderClr, textClr = clrAccentPrs, clrAccentPrs, clrText
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrDotUnread, clrDotUnread, clrDotUnread, rgb(16, 36, 38)
+			fillTop, borderClr, textClr = clrDotUnread, clrDotUnread, clrInputBg
 		}
 	case centerClearID:
 		parentBg = clrHeader
 		if pressed {
-			fillTop, fillBot, borderClr, textClr = clrDangerBg, clrDangerBg, clrDangerBar, clrDanger
+			fillTop, borderClr, textClr = clrDangerBg, clrDangerBar, clrDanger
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrHeader, clrHeaderBot, clrBtnBorder, clrMuted
+			fillTop, borderClr, textClr = clrHeader, clrBtnBorder, clrMuted
 		}
 	case centerMarkAllID, centerSettingsID:
 		parentBg = clrHeader
 		if pressed {
-			fillTop, fillBot, borderClr, textClr = clrSelBg, clrSelBg2, clrSelBorder, clrPillFg
+			fillTop, borderClr, textClr = clrSelBg, clrSelBorder, clrPillFg
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrBtnTop, clrBtnBot, clrBtnBorder, clrText
+			fillTop, borderClr, textClr = clrBtnTop, clrBtnBorder, clrText
 		}
 	default: // centerReadToggle, centerCopyID
 		parentBg = clrCardBot
 		if disabled {
-			fillTop, fillBot, borderClr, textClr = clrDisabledBg, clrDisabledBg, clrDivider, clrDisabledFg
+			fillTop, borderClr, textClr = clrDisabledBg, clrDivider, clrDisabledFg
 		} else if pressed {
-			fillTop, fillBot, borderClr, textClr = clrSelBg, clrSelBg2, clrSelBorder, clrPillFg
+			fillTop, borderClr, textClr = clrSelBg, clrSelBorder, clrPillFg
 		} else {
-			fillTop, fillBot, borderClr, textClr = clrBtnTop, clrBtnBot, clrBtnBorder, clrText
+			fillTop, borderClr, textClr = clrBtnTop, clrBtnBorder, clrText
 		}
 	}
 
 	drawBufferedItem(dis.HwndItem, dis.HDC, dis.RcItem, func(dc uintptr, w, h int32) {
 		r := rect{0, 0, w, h}
-		fillFast(dc, r, parentBg)
-		if fillTop == fillBot {
+		withD2DFrame(dc, r, func() {
+			fillFast(dc, r, parentBg)
 			drawRadiusBox(dc, r, radius, fillTop, borderClr)
-		} else {
-			drawGradientRoundedBox(dc, r, max(0, radius*2), fillTop, fillBot, borderClr, horizontal)
-		}
-		oldFont := call(gdi, "SelectObject", dc, font)
-		draw(dc, label, r, textClr, 0x0825)
-		call(gdi, "SelectObject", dc, oldFont)
+			oldFont := call(gdi, "SelectObject", dc, font)
+			if dis.CtlID == centerSettingsID {
+				d2dDrawIconGlyph(dc, "\uE713", r, float32(p(14)), textClr)
+			} else {
+				draw(dc, label, r, textClr, 0x0825)
+			}
+			call(gdi, "SelectObject", dc, oldFont)
+		})
 	})
 }
 
@@ -896,7 +898,7 @@ func (t *tray) paintCenterScrollIndicators(dc uintptr) {
 	for _, g := range []centerScrollGeometry{t.centerScrollGeometry(t.center.body, false), t.centerScrollGeometry(t.center.list, true)} {
 		if g.size > 0 {
 			top := g.track.Top - t.px(titleHeight)
-			drawRoundedBox(dc, rect{g.track.Left + t.px(2), top + g.offset, g.track.Right - t.px(3), top + g.offset + g.size}, t.px(2), rgb(66, 87, 103), rgb(66, 87, 103))
+			drawRoundedBox(dc, rect{g.track.Left + t.px(2), top + g.offset, g.track.Right - t.px(3), top + g.offset + g.size}, t.px(2), rgb(71, 85, 105), rgb(71, 85, 105))
 		}
 	}
 }

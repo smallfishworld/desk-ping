@@ -9,6 +9,7 @@ export interface NotifyItem {
   body?: string;
   url?: string;
   level?: Level;
+  status?: string;
   priority?: Priority;
 }
 

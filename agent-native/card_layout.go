@@ -5,7 +5,7 @@ import "strings"
 // Allocate additional bounded space for multi-line notification bodies.
 func noticeCardHeight(body string) int32 {
 	if body == "" {
-		return 126
+		return noticeCardHeightForLines(0)
 	}
 	lines := int32(0)
 	for _, line := range strings.Split(body, "\n") {
@@ -19,12 +19,12 @@ func noticeCardHeight(body string) int32 {
 
 func noticeCardHeightForLines(lines int32) int32 {
 	if lines <= 0 {
-		return 126
+		return 116
 	}
 	if lines == 1 {
-		return 144
+		return 130
 	}
-	return min(cardMaxHeightDIP, 154+min(4, max(0, lines-2))*18)
+	return min(cardMaxHeightDIP, 148+min(4, max(0, lines-2))*18)
 }
 
 // Includes the exact rendered height in case font metrics or wrapping differ.
@@ -49,8 +49,9 @@ func (g cardHeaderGeometry) closes(x, y int32) bool {
 }
 
 const (
-	cardFooterHeightDIP int32 = 46
-	cardMaxHeightDIP    int32 = 224
+	cardWidthDIP        int32 = 388
+	cardFooterHeightDIP int32 = 42
+	cardMaxHeightDIP    int32 = 208
 )
 
 type cardFooterGeometry struct {
@@ -64,7 +65,7 @@ func notificationFooterGeometry(width, height, dpi int32) cardFooterGeometry {
 	margin := min(p(14), max(0, (width-p(60))/2))
 	right := max(margin, width-margin)
 	available := right - margin
-	compact := available < p(124+8+100)
+	compact := available < p(116+8+100)
 	statusReserve := p(100)
 	if compact {
 		statusReserve = p(44)
@@ -73,9 +74,9 @@ func notificationFooterGeometry(width, height, dpi int32) cardFooterGeometry {
 	if available < p(64)+gap+statusReserve {
 		statusReserve, gap = 0, 0
 	}
-	buttonWidth := min(p(124), max(0, available-statusReserve-gap))
+	buttonWidth := min(p(116), max(0, available-statusReserve-gap))
 	left := right - buttonWidth
-	return cardFooterGeometry{top, top - p(3), left, height - p(9) - p(34), right, height - p(9), margin, max(margin, left-gap), height - p(3), compact}
+	return cardFooterGeometry{top, top - p(3), left, height - p(8) - p(30), right, height - p(8), margin, max(margin, left-gap), height - p(3), compact}
 }
 
 type cardActionContent struct {

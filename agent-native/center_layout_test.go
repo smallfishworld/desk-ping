@@ -106,8 +106,8 @@ func TestCenterRowHeightHighDPI(t *testing.T) {
 
 func TestCenterResponsiveSplit(t *testing.T) {
 	for _, c := range []struct{ width, left int32 }{
-		{600, 230}, {700, 294}, {720, 302}, {880, 369}, {1000, 420}, {1080, 453},
-		{1440, 520}, {1920, 520}, {2560, 520}, {3840, 520},
+		{600, 230}, {700, 259}, {720, 266}, {880, 325}, {1000, 370}, {1060, 392}, {1080, 399},
+		{1440, 460}, {1920, 460}, {2560, 460}, {3840, 460},
 	} {
 		got := centerSplit(c.width)
 		if got != c.left || c.width-got < 370 {
@@ -118,7 +118,7 @@ func TestCenterResponsiveSplit(t *testing.T) {
 	// upper list width, scaled to native pixels.
 	for _, dpi := range []int32{96, 144, 192, 288} {
 		logical := 3840 * 96 / dpi
-		if centerSplit(logical) != 520 {
+		if centerSplit(logical) != 460 {
 			t.Fatalf("4K DPI %d split changed", dpi)
 		}
 	}

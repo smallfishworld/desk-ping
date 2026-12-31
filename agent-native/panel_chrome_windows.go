@@ -6,8 +6,10 @@ import (
 )
 
 const titleHeight int32 = uiTitleBarH
-const panelBaseCenterW int32 = 880
-const panelBaseSettingsH int32 = 664
+const panelBaseCenterW int32 = 1060
+const panelBaseCenterH int32 = 660
+const panelBaseSettingsW int32 = 680
+const panelBaseSettingsH int32 = 624
 
 type panelControl struct {
 	hwnd       uintptr
@@ -214,7 +216,7 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				ch = uiPrimaryH
 			}
 		} else {
-			dx := w - 600
+			dx := w - panelBaseSettingsW
 			switch c.hwnd {
 			case t.options.host, t.options.port:
 				host, port := settingsGatewayInputs(w)
@@ -377,37 +379,45 @@ func (t *tray) paintChrome(dc, hwnd uintptr, w int32) {
 	if m == nil {
 		return
 	}
-	fillFast(dc, rect{0, 0, w, p(titleHeight)}, clrHeader)
-	fillFast(dc, rect{0, p(titleHeight) - 1, w, p(titleHeight)}, clrDivider)
-	call(user32, "DrawIconEx", dc, p(16), p(9), t.smallIcon, p(22), p(22), 0, 0, 3)
-	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-	if hwnd == t.center.hwnd {
-		brandW := measureTextWidth(dc, t.fontOrStock(t.fontBold), "DeskPing")
-		draw(dc, "DeskPing", rect{p(46), 0, p(46) + brandW + p(4), p(titleHeight)}, clrText, 0x0824)
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, "·  通知中心", rect{p(46) + brandW + p(8), 0, w - p(150), p(titleHeight)}, clrMuted, 0x8824)
-	} else {
-		draw(dc, m.title, rect{p(46), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
-	}
-	if m.hover > 0 {
-		r := rect{w - p(int32(m.hover)*44), 0, w - p(int32(m.hover-1)*44), p(titleHeight)}
-		color := clrBtnTop
-		if m.hover == 1 {
-			color = clrDangerBg
+	withD2DFrame(dc, rect{0, 0, w, p(titleHeight)}, func() {
+		fillFast(dc, rect{0, 0, w, p(titleHeight)}, clrHeader)
+		fillFast(dc, rect{0, p(titleHeight) - 1, w, p(titleHeight)}, clrDivider)
+		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+		if hwnd == t.center.hwnd {
+			brandW := measureTextWidth(dc, t.fontOrStock(t.fontBold), "DeskPing")
+			draw(dc, "DeskPing", rect{p(46), 0, p(46) + brandW + p(4), p(titleHeight)}, clrText, 0x0824)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, "·  通知中心", rect{p(46) + brandW + p(8), 0, w - p(150), p(titleHeight)}, clrMuted, 0x8824)
+		} else {
+			draw(dc, m.title, rect{p(46), 0, w - p(150), p(titleHeight)}, clrText, 0x8824)
 		}
-		fillFast(dc, r, color)
-	}
-	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-	draw(dc, "×", rect{w - p(44), 0, w, p(titleHeight)}, clrText, 0x0825)
-	if hwnd == t.center.hwnd {
-		glyph := "□"
-		if call(user32, "IsZoomed", hwnd) != 0 {
-			glyph = "❐"
+		if m.hover > 0 {
+			r := rect{w - p(int32(m.hover)*44), 0, w - p(int32(m.hover-1)*44), p(titleHeight)}
+			color := clrBtnTop
+			if m.hover == 1 {
+				color = clrDangerBg
+			}
+			fillFast(dc, r, color)
 		}
-		draw(dc, glyph, rect{w - p(88), 0, w - p(44), p(titleHeight)}, clrMuted, 0x0825)
-		draw(dc, "−", rect{w - p(132), 0, w - p(88), p(titleHeight)}, clrMuted, 0x0825)
-	} else {
-		draw(dc, "−", rect{w - p(88), 0, w - p(44), p(titleHeight)}, clrMuted, 0x0825)
+		iconSize := float32(p(10))
+		d2dDrawIconGlyph(dc, "\uE8BB", rect{w - p(44), 0, w, p(titleHeight)}, iconSize, clrText)
+		if hwnd == t.center.hwnd {
+			glyph := "\uE922"
+			if call(user32, "IsZoomed", hwnd) != 0 {
+				glyph = "\uE923"
+			}
+			d2dDrawIconGlyph(dc, glyph, rect{w - p(88), 0, w - p(44), p(titleHeight)}, iconSize, clrMuted)
+			d2dDrawIconGlyph(dc, "\uE921", rect{w - p(132), 0, w - p(88), p(titleHeight)}, iconSize, clrMuted)
+		} else {
+			d2dDrawIconGlyph(dc, "\uE921", rect{w - p(88), 0, w - p(44), p(titleHeight)}, iconSize, clrMuted)
+		}
+	})
+	icon := t.bigIcon
+	if icon == 0 {
+		icon = t.smallIcon
+	}
+	if icon != 0 {
+		call(user32, "DrawIconEx", dc, p(16), p(9), icon, p(22), p(22), 0, 0, 3)
 	}
 }
 

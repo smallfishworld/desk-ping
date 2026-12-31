@@ -518,3 +518,43 @@ func TestSignedGatewayUpgradeFailureRestoresConnectedStatus(t *testing.T) {
 	}
 	t.Fatal("gateway did not record replace_failed report")
 }
+
+func TestLegacyConfigAndSlotUpgradeCompatibility(t *testing.T) {
+	// 1. Legacy base64 JSON bundleDefaults migrates cleanly into a fresh v3 PE template.
+	legacyBundleJSON := `{"host":"192.168.10.30","port":3303,"durationSec":12,"sound":true}`
+	legacyBundle := base64.StdEncoding.EncodeToString([]byte(legacyBundleJSON))
+	generic := buildSyntheticPEFixture(t, "amd64", false, false)
+	patched, errStatus, err := transplantConfigSlot(generic, "", legacyBundle, "amd64")
+	if err != nil || errStatus != "" {
+		t.Fatalf("legacy bundle transplant failed: status=%q err=%v", errStatus, err)
+	}
+	marker := []byte(provision.DefaultSlot)
+	idx := bytes.Index(generic, marker)
+	decoded, present, err := provision.Decode(string(patched[idx : idx+len(marker)]))
+	if err != nil || !present {
+		t.Fatalf("decode migrated v3 slot failed: present=%v err=%v", present, err)
+	}
+	if decoded.Host != "192.168.10.30" || decoded.Port != 3303 || decoded.Duration != 12 || !decoded.Sound {
+		t.Fatalf("unexpected migrated config: %+v", decoded)
+	}
+
+	// 2. Legacy minimal settings JSON without newer fields loads with safe defaults.
+	dir := t.TempDir()
+	cfgPath := dir + "/settings-legacy.json"
+	if err := os.WriteFile(cfgPath, []byte(`{"host":"192.168.1.9","port":3303,"durationSec":10,"sound":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfigFile(cfgPath)
+	if err != nil {
+		t.Fatalf("loadConfigFile legacy settings failed: %v", err)
+	}
+	if cfg.Host != "192.168.1.9" || cfg.Port != 3303 || cfg.Duration != 10 || !cfg.Sound {
+		t.Fatalf("unexpected legacy settings values: %+v", cfg)
+	}
+	if !cfg.systemNotifyEnabled() {
+		t.Fatal("expected legacy settings to default systemNotifyEnabled=true")
+	}
+	if cfg.historyRetentionDays() != 365 {
+		t.Fatalf("expected legacy settings historyRetentionDays=365, got %d", cfg.historyRetentionDays())
+	}
+}

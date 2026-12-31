@@ -58,7 +58,7 @@ def main(inputs, out):
         for kind in ("Windows", "Client-Windows"):
             name = f"DeskPing-{version}-{kind}-{arch}"
             folder = f"DeskPing-{kind}-{arch}"
-            with zipfile.ZipFile(out / (name + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
+            with zipfile.ZipFile(out / (name + ".zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 if kind == "Windows":
                     for path, data in files.items():
                         z.writestr(f"{folder}/Gateway/{path}", data)

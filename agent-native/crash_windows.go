@@ -38,8 +38,12 @@ func writeCrashLog(where string, recovered any, stack []byte) {
 		time.Now().Format(time.RFC3339), agentVersion, where, recovered, string(stack))
 }
 
+func logPanic(where string, recovered any) {
+	writeCrashLog(where, recovered, debug.Stack())
+}
+
 func recoverAndLog(where string) {
 	if r := recover(); r != nil {
-		writeCrashLog(where, r, debug.Stack())
+		logPanic(where, r)
 	}
 }

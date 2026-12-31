@@ -74,7 +74,7 @@ func centerRowDPI(dpi int32) int32 {
 // Widen the list without taking the minimum usable width from the detail.
 // Extra space in maximized windows belongs to the full message.
 func centerSplit(w int32) int32 {
-	return min(520, max(230, w*42/100), max(230, w-370))
+	return min(460, max(230, w*37/100), max(230, w-370))
 }
 
 type centerFooterGeometry struct {

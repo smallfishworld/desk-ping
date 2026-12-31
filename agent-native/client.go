@@ -340,7 +340,20 @@ type upgradeOutcome struct {
 func (c *client) verifyCandidate(ctx context.Context, base config, routes *trustedRoutes, plan routeMigration) <-chan routeCandidate {
 	ready := make(chan routeCandidate)
 	go func() {
+		sent := false
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic("client.verifyCandidate", r)
+				if !sent {
+					select {
+					case ready <- routeCandidate{err: errors.New("candidate panic")}:
+					case <-ctx.Done():
+					}
+				}
+			}
+		}()
 		active, err := c.openSession(ctx, plan.config(base), routes, &plan)
+		sent = true
 		select {
 		case ready <- routeCandidate{active, err}:
 		case <-ctx.Done():
@@ -370,6 +383,15 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 	acks := make(chan string, 128)
 	readTimeout := time.Duration(s.heartbeatSec) * 2500 * time.Millisecond
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic("client.wsRead", r)
+				select {
+				case incoming <- frame{err: errors.New("ws reader panic")}:
+				case <-ctx.Done():
+				}
+			}
+		}()
 		for {
 			live, stop := context.WithTimeout(ctx, readTimeout)
 			kind, raw, err := conn.Read(live)
@@ -434,7 +456,10 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 			return nil, ctx.Err()
 		case id := <-acks:
 			if source != nil {
-				if err := writeFrame(ctx, conn, map[string]any{"type": "ack", "id": id}); err != nil {
+				writeCtx, done := context.WithTimeout(ctx, 5*time.Second)
+				err := writeFrame(writeCtx, conn, map[string]any{"type": "ack", "id": id})
+				done()
+				if err != nil {
 					source, sourceError = nil, err
 				}
 			}
@@ -489,7 +514,10 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 			}
 			switch msg.Type {
 			case "ping":
-				if err := writeFrame(ctx, conn, map[string]any{"type": "pong"}); err != nil {
+				writeCtx, done := context.WithTimeout(ctx, 5*time.Second)
+				err := writeFrame(writeCtx, conn, map[string]any{"type": "pong"})
+				done()
+				if err != nil {
 					source, sourceError = nil, err
 				}
 			case "notify":
@@ -572,14 +600,24 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				upgradeDone = ch
 				c.ui.status("正在静默下载客户端更新 " + up.Version)
 				go func(target clientUpgrade, arch string) {
-					defer recoverAndLog("client.upgrade")
+					sent := false
+					defer func() {
+						if r := recover(); r != nil {
+							logPanic("client.upgrade", r)
+							if !sent {
+								ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: "replace_failed"}
+							}
+						}
+					}()
 					raw, dlErrStatus := downloadUpgrade(upCtx, s.cfg, target.SHA256, target.Size)
 					if dlErrStatus != "" {
+						sent = true
 						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: dlErrStatus}
 						return
 					}
 					patched, slotErrStatus, err := transplantConfigSlot(raw, offlineSlot, bundleDefaults, arch)
 					if err != nil {
+						sent = true
 						ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: slotErrStatus}
 						return
 					}
@@ -593,6 +631,7 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 						}
 					}
 					status, _ := apply(patched)
+					sent = true
 					ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: status}
 				}(up, c.effectiveArch())
 			}

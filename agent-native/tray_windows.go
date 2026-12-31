@@ -374,6 +374,7 @@ func main() {
 		call(user32, "MessageBoxW", 0, ptr(utf16("DeskPing 无法初始化 Windows 托盘。")), ptr(utf16("DeskPing")), 0x10)
 		return
 	}
+	defer ui.cleanupGDI()
 	if *flagUpgraded {
 		removeStaleUpgradeFiles(exe, 5*time.Second)
 	} else {
@@ -393,8 +394,8 @@ func main() {
 		ui.mirrorFailure = err.Error()
 	}
 	mirrorLogFailure(ui.mirrorFailure)
-	startGDIPlus()
-	defer stopGDIPlus()
+	startDirect2D()
+	defer stopDirect2D()
 	ui.startHistorySaver()
 	ui.initMirrorState()
 	if prunedStartup {
@@ -812,6 +813,27 @@ func (t *tray) tipText(s string) {
 	copy(t.icon.Tip[:127], buf)
 }
 
+func (t *tray) cleanupGDI() {
+	for _, f := range []*uintptr{&t.fontBody, &t.fontBold, &t.fontTitle, &t.fontSmall} {
+		if *f != 0 {
+			deleteUIFont(*f)
+			*f = 0
+		}
+	}
+	for i := range t.cardFonts {
+		if t.cardFonts[i] != 0 {
+			deleteUIFont(t.cardFonts[i])
+			t.cardFonts[i] = 0
+		}
+	}
+	for _, b := range []*uintptr{&t.bgBrush, &t.cardBrush, &t.headerBrush, &t.inputBrush} {
+		if *b != 0 {
+			call(gdi, "DeleteObject", *b)
+			*b = 0
+		}
+	}
+}
+
 func (t *tray) setStatus(s string) {
 	t.status = s
 	if t.center.hwnd != 0 {
@@ -862,6 +884,9 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			}
 			return 0
 		case 0x007E, 0x001A: // WM_DISPLAYCHANGE / WM_SETTINGCHANGE
+			if msg == 0x007E {
+				releaseD2DTarget()
+			}
 			if len(t.cards) > 0 {
 				t.cardMonitor = call(user32, "MonitorFromWindow", t.cards[0].wnd, 2)
 				t.updateCardDPI()
@@ -1241,7 +1266,7 @@ func (t *tray) cardPx(n int32) int32 {
 }
 func (t *tray) size(n notice) (int32, int32) {
 	work := monitorWork(t.cardMonitor)
-	width := min(t.cardPx(420), max(1, work.Right-work.Left-t.cardPx(32)))
+	width := min(t.cardPx(cardWidthDIP), max(1, work.Right-work.Left-t.cardPx(32)))
 	height := t.cardPx(noticeCardHeight(n.Body))
 	if n.Body != "" && width > t.cardPx(28) {
 		dc := call(user32, "GetDC", t.root)
@@ -1252,9 +1277,10 @@ func (t *tray) size(n notice) (int32, int32) {
 			}
 			old := call(gdi, "SelectObject", dc, t.fontOrStock(font))
 			measure := func(body string) int32 {
-				r := rect{0, 0, width - t.cardPx(28), 0}
-				call(user32, "DrawTextW", dc, ptr(utf16(body)), ^uintptr(0), ptr(&r), 0x10|0x800|0x400)
-				return r.Bottom - r.Top
+				if _, h, ok := measureDirectWriteText(dc, body, width-t.cardPx(28), false); ok && h > 0 {
+					return h
+				}
+				return 0
 			}
 			bodyHeight, lineHeight := measure(n.Body), measure("文字")
 			if bodyHeight > 0 && lineHeight > 0 {
@@ -1328,9 +1354,7 @@ func fill(dc uintptr, area rect, color uintptr) {
 	fillFast(dc, area, color)
 }
 func draw(dc uintptr, content string, area rect, color, style uintptr) {
-	call(gdi, "SetBkMode", dc, 1) // TRANSPARENT
-	call(gdi, "SetTextColor", dc, color)
-	call(user32, "DrawTextW", dc, ptr(utf16(content)), ^uintptr(0), ptr(&area), style)
+	d2dDrawText(dc, content, area, color, style)
 }
 func (t *tray) paint(c *card) {
 	dpi, fonts := t.dpi, [4]uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall}
@@ -1347,59 +1371,56 @@ func (t *tray) paint(c *card) {
 		badgeText, tone, badgeBg, bar := noticeLevelMeta(c.n.Level)
 		footer := notificationFooterGeometry(w, h, t.dpi)
 		if !fresh && dirty.Top >= footer.top {
-			t.paintCardFooter(dc, c, w, h, bar)
+			withD2DFrame(dc, rect{0, footer.top, w, h}, func() {
+				t.paintCardFooter(dc, c, w, h, bar)
+			})
 			return
 		}
-		fillGradient(dc, rect{0, 0, w, h}, clrCard, clrCardBot, false)
-		// Only draw a 1px rectangular border on Windows 10 when DWM border color is unavailable.
-		if c.ownBorder {
-			oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 5)) // NULL_BRUSH
-			oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))  // DC_PEN
-			call(gdi, "SetDCPenColor", dc, clrBorder)
-			call(gdi, "Rectangle", dc, 0, 0, int(w), int(h))
-			call(gdi, "SelectObject", dc, oldPen)
-			call(gdi, "SelectObject", dc, oldBrush)
-		}
+		withD2DFrame(dc, rect{0, 0, w, h}, func() {
+			if c.ownBorder {
+				d2dFillRoundedBox(dc, rect{0, 0, w, h}, 0, clrCard, clrBorder)
+			} else {
+				fillFast(dc, rect{0, 0, w, h}, clrCard)
+			}
 
-		// Left rounded 4px level bar
-		drawRadiusBox(dc, rect{p(1), p(12), p(5), h - p(12)}, p(2), bar, bar)
-		call(gdi, "SetBkMode", dc, 1)
-		const single = 0x20 | 0x800 | 0x8000
+			// Left rounded 4px level bar
+			drawRadiusBox(dc, rect{p(1), p(12), p(5), h - p(12)}, p(2), bar, bar)
+			const single = 0x20 | 0x800 | 0x8000
 
-		// Level badge + optional app pill
-		bx, by := p(14), p(12)
-		bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeText) + p(14)
-		bh := p(19)
-		drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), badgeBg, badgeBg)
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
+			// Level badge + optional app pill
+			bx, by := p(14), p(12)
+			bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeText) + p(14)
+			bh := p(19)
+			drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), badgeBg, badgeBg)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
 
-		titleL := bx + bw + p(8)
-		if app := strings.TrimSpace(c.n.App); app != "" {
-			appW := max(0, min(measureTextWidth(dc, t.fontOrStock(t.fontSmall), app)+p(12), w-p(104)-titleL))
-			appBox := rect{titleL, by, titleL + appW, by + bh}
-			draw(dc, app, rect{appBox.Left + p(4), appBox.Top, appBox.Right - p(4), appBox.Bottom}, clrNeutralFg, 0x8825)
-		}
+			titleL := bx + bw + p(8)
+			if app := strings.TrimSpace(c.n.App); app != "" {
+				appW := max(0, min(measureTextWidth(dc, t.fontOrStock(t.fontSmall), app)+p(12), w-p(104)-titleL))
+				appBox := rect{titleL, by, titleL + appW, by + bh}
+				draw(dc, app, rect{appBox.Left + p(4), appBox.Top, appBox.Right - p(4), appBox.Bottom}, clrNeutralFg, 0x8825)
+			}
 
-		// Time + close X on top right
-		header := notificationHeaderGeometry(w, t.dpi)
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-		draw(dc, "×", rect{w - p(34), p(10), w - p(10), p(32)}, clrTextSub, single|1)
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		if c.n.sticky() {
-			drawMenuGlyph(dc, 6, header.pinLeft, p(14), header.pinSize, bar)
-		} else if !c.n.Received.IsZero() {
-			draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(12), header.timeRight, p(31)}, clrMuted, single|2)
-		}
+			// Time + close X on top right
+			header := notificationHeaderGeometry(w, t.dpi)
+			d2dDrawIconGlyph(dc, "\uE8BB", rect{w - p(34), p(10), w - p(10), p(32)}, float32(p(10)), clrTextSub)
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
+			if c.n.sticky() {
+				drawMenuGlyph(dc, 6, header.pinLeft, p(14), header.pinSize, bar)
+			} else if !c.n.Received.IsZero() {
+				draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(12), header.timeRight, p(31)}, clrMuted, single|2)
+			}
 
-		// Title & body
-		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-		draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
-		if c.n.Body != "" && footer.bodyBottom > p(58) {
-			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-			draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), footer.bodyBottom}, clrTextSub, 0x10|0x800|0x40000)
-		}
-		t.paintCardFooter(dc, c, w, h, bar)
+			// Title & body
+			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
+			draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
+			if c.n.Body != "" && footer.bodyBottom > p(58) {
+				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
+				draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), footer.bodyBottom}, clrTextSub, 0x10|0x800|0x40000)
+			}
+			t.paintCardFooter(dc, c, w, h, bar)
+		})
 	})
 }
 func (t *tray) paintCardFooter(dc uintptr, c *card, w, h int32, bar uintptr) {

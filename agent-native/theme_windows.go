@@ -11,7 +11,6 @@ import (
 var (
 	comctl  = windows.NewLazySystemDLL("comctl32.dll")
 	dwmapi  = windows.NewLazySystemDLL("dwmapi.dll")
-	msimg32 = windows.NewLazySystemDLL("msimg32.dll")
 	uxtheme = windows.NewLazySystemDLL("uxtheme.dll")
 )
 
@@ -20,75 +19,66 @@ type initCommonControlsEx struct {
 	ICC  uint32
 }
 
-type triVertex struct {
-	X, Y                    int32
-	Red, Green, Blue, Alpha uint16
-}
-
-type gradientRect struct {
-	UpperLeft, LowerRight uint32
-}
-
 var (
-	// 深蓝灰界面与低饱和青绿强调色
-	clrBg               = rgb(15, 24, 32)
-	clrBgBot            = rgb(15, 24, 32)
-	clrCard             = rgb(23, 33, 44)
-	clrCardBot          = rgb(23, 33, 44)
-	clrCardAlt          = rgb(23, 33, 44)
-	clrCardAltBot       = rgb(23, 33, 44)
-	clrBorder           = rgb(42, 56, 70)
-	clrHeader           = rgb(20, 29, 39)
-	clrHeaderBot        = rgb(20, 29, 39)
-	clrHeaderGlow       = rgb(42, 56, 70)
-	clrHeaderFg         = rgb(231, 238, 245)
-	clrHeaderMu         = rgb(155, 174, 191)
-	clrText             = rgb(231, 238, 245)
-	clrTextSub          = rgb(197, 210, 223)
-	clrMuted            = rgb(155, 174, 191)
-	clrAccent           = rgb(40, 110, 102)
-	clrAccentTop        = rgb(34, 94, 87)
-	clrAccentEnd        = rgb(34, 94, 87)
-	clrAccentPrs        = rgb(30, 75, 72)
-	clrDotUnread        = rgb(106, 214, 196)
-	clrListUnread       = rgb(255, 98, 109)
-	clrCardActionBg     = rgb(40, 70, 69)
-	clrCardActionBorder = rgb(60, 97, 94)
-	clrCardActionText   = rgb(135, 223, 206)
-	clrPillBg           = rgb(35, 59, 67)
-	clrPillFg           = rgb(106, 214, 196)
-	clrSuccess          = rgb(104, 213, 173)
-	clrSuccessBg        = rgb(32, 58, 52)
-	clrSuccessBar       = rgb(104, 213, 173)
-	clrWarning          = rgb(231, 180, 123)
-	clrWarnBg           = rgb(58, 48, 38)
-	clrWarnBar          = rgb(231, 180, 123)
-	clrDanger           = rgb(239, 143, 145)
-	clrDangerBg         = rgb(59, 41, 46)
-	clrDangerBar        = rgb(239, 143, 145)
-	clrInfoFg           = rgb(166, 215, 224)
-	clrInfoBg           = rgb(34, 49, 64)
-	clrInfoBar          = rgb(106, 214, 196)
-	clrTrackBg          = rgb(16, 25, 34)
-	clrInputBg          = rgb(16, 25, 34)
-	clrInputBdr         = rgb(42, 56, 70)
-	clrSelBg            = rgb(36, 55, 68)
-	clrSelBg2           = rgb(36, 55, 68)
-	clrSelBorder        = rgb(106, 214, 196)
-	clrDivider          = rgb(42, 56, 70)
-	clrRowBg            = rgb(20, 30, 40)
-	clrRowBorder        = rgb(42, 56, 70)
-	clrBtnTop           = rgb(27, 40, 53)
-	clrBtnBot           = rgb(27, 40, 53)
-	clrBtnBorder        = rgb(52, 68, 83)
-	clrTabActTop        = rgb(36, 59, 67)
-	clrTabActBot        = rgb(36, 59, 67)
-	clrTabActBdr        = rgb(36, 59, 67)
-	clrTabActFg         = rgb(106, 214, 196)
-	clrDisabledBg       = rgb(31, 42, 52)
-	clrDisabledFg       = rgb(106, 122, 136)
-	clrNeutralBg        = rgb(34, 49, 64)
-	clrNeutralFg        = rgb(166, 183, 199)
+	// 提纯深炭蓝灰层级与高对比青绿强调色
+	clrBg               = rgb(17, 22, 29)
+	clrBgBot            = rgb(17, 22, 29)
+	clrCard             = rgb(28, 35, 46)
+	clrCardBot          = rgb(28, 35, 46)
+	clrCardAlt          = rgb(28, 35, 46)
+	clrCardAltBot       = rgb(28, 35, 46)
+	clrBorder           = rgb(47, 59, 77)
+	clrHeader           = rgb(22, 28, 37)
+	clrHeaderBot        = rgb(22, 28, 37)
+	clrHeaderGlow       = rgb(47, 59, 77)
+	clrHeaderFg         = rgb(241, 245, 249)
+	clrHeaderMu         = rgb(148, 163, 184)
+	clrText             = rgb(241, 245, 249)
+	clrTextSub          = rgb(203, 213, 225)
+	clrMuted            = rgb(148, 163, 184)
+	clrAccent           = rgb(20, 184, 166)
+	clrAccentTop        = rgb(20, 184, 166)
+	clrAccentEnd        = rgb(20, 184, 166)
+	clrAccentPrs        = rgb(15, 118, 110)
+	clrDotUnread        = rgb(45, 212, 191)
+	clrListUnread       = rgb(251, 113, 133)
+	clrCardActionBg     = rgb(24, 58, 62)
+	clrCardActionBorder = rgb(45, 128, 126)
+	clrCardActionText   = rgb(94, 234, 212)
+	clrPillBg           = rgb(22, 54, 62)
+	clrPillFg           = rgb(94, 234, 212)
+	clrSuccess          = rgb(52, 211, 153)
+	clrSuccessBg        = rgb(20, 56, 46)
+	clrSuccessBar       = rgb(52, 211, 153)
+	clrWarning          = rgb(251, 191, 36)
+	clrWarnBg           = rgb(61, 46, 22)
+	clrWarnBar          = rgb(251, 191, 36)
+	clrDanger           = rgb(248, 113, 113)
+	clrDangerBg         = rgb(66, 30, 36)
+	clrDangerBar        = rgb(248, 113, 113)
+	clrInfoFg           = rgb(96, 165, 250)
+	clrInfoBg           = rgb(26, 45, 71)
+	clrInfoBar          = rgb(59, 130, 246)
+	clrTrackBg          = rgb(18, 24, 32)
+	clrInputBg          = rgb(18, 24, 32)
+	clrInputBdr         = rgb(47, 59, 77)
+	clrSelBg            = rgb(33, 49, 66)
+	clrSelBg2           = rgb(33, 49, 66)
+	clrSelBorder        = rgb(45, 212, 191)
+	clrDivider          = rgb(47, 59, 77)
+	clrRowBg            = rgb(24, 31, 41)
+	clrRowBorder        = rgb(47, 59, 77)
+	clrBtnTop           = rgb(36, 45, 59)
+	clrBtnBot           = rgb(36, 45, 59)
+	clrBtnBorder        = rgb(63, 78, 100)
+	clrTabActTop        = rgb(24, 58, 66)
+	clrTabActBot        = rgb(24, 58, 66)
+	clrTabActBdr        = rgb(24, 58, 66)
+	clrTabActFg         = rgb(94, 234, 212)
+	clrDisabledBg       = rgb(30, 38, 49)
+	clrDisabledFg       = rgb(100, 116, 139)
+	clrNeutralBg        = rgb(36, 45, 59)
+	clrNeutralFg        = rgb(186, 198, 214)
 )
 
 func initVisualStyles() {
@@ -238,79 +228,23 @@ func makeUIFontSet(dpi int32) [4]uintptr {
 }
 
 func fillFast(dc uintptr, area rect, color uintptr) {
+	if d2dFrameDC == dc {
+		d2dFillRect(dc, area, color)
+		return
+	}
 	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
 	call(gdi, "SetDCBrushColor", dc, color)
 	call(user32, "FillRect", dc, ptr(&area), call(gdi, "GetStockObject", 18))
 	call(gdi, "SelectObject", dc, oldBrush)
 }
 
-func drawOutlinedBox(dc uintptr, r rect, fillColor, borderColor uintptr) {
-	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
-	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
-	call(gdi, "SetDCBrushColor", dc, fillColor)
-	call(gdi, "SetDCPenColor", dc, borderColor)
-	call(gdi, "Rectangle", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
-	call(gdi, "SelectObject", dc, oldPen)
-	call(gdi, "SelectObject", dc, oldBrush)
-}
-
 // drawRadiusBox treats radius as a true corner radius (not arc diameter).
 func drawRadiusBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
-	drawRoundedBox(dc, r, max(0, radius*2), fillColor, borderColor)
+	d2dFillRoundedBox(dc, r, radius, fillColor, borderColor)
 }
 
-func drawRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) {
-	if drawSmoothBox(dc, r, radius, fillColor, borderColor) {
-		return
-	}
-	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
-	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
-	call(gdi, "SetDCBrushColor", dc, fillColor)
-	call(gdi, "SetDCPenColor", dc, borderColor)
-	call(gdi, "RoundRect", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), int(radius), int(radius))
-	call(gdi, "SelectObject", dc, oldPen)
-	call(gdi, "SelectObject", dc, oldBrush)
-}
-
-func fillGradient(dc uintptr, r rect, c1, c2 uintptr, horizontal bool) {
-	if r.Right <= r.Left || r.Bottom <= r.Top {
-		return
-	}
-	v := [2]triVertex{
-		{
-			X: r.Left, Y: r.Top,
-			Red:   uint16((c1 & 0xff) << 8),
-			Green: uint16(((c1 >> 8) & 0xff) << 8),
-			Blue:  uint16(((c1 >> 16) & 0xff) << 8),
-		},
-		{
-			X: r.Right, Y: r.Bottom,
-			Red:   uint16((c2 & 0xff) << 8),
-			Green: uint16(((c2 >> 8) & 0xff) << 8),
-			Blue:  uint16(((c2 >> 16) & 0xff) << 8),
-		},
-	}
-	gr := gradientRect{UpperLeft: 0, LowerRight: 1}
-	mode := uintptr(1) // GRADIENT_FILL_RECT_V
-	if horizontal {
-		mode = 0 // GRADIENT_FILL_RECT_H
-	}
-	if call(msimg32, "GradientFill", dc, ptr(&v[0]), 2, ptr(&gr), 1, mode) == 0 {
-		fillFast(dc, r, c1)
-	}
-}
-
-func drawGradientRoundedBox(dc uintptr, r rect, radius int32, c1, c2, borderColor uintptr, horizontal bool) {
-	drawRoundedBox(dc, r, radius, c1, borderColor)
-}
-
-func drawFeatheredDivider(dc uintptr, x1, y, x2 int32, edgeClr, midClr uintptr) {
-	if x2 <= x1 {
-		return
-	}
-	mid := (x1 + x2) / 2
-	fillGradient(dc, rect{x1, y, mid, y + 1}, edgeClr, midClr, true)
-	fillGradient(dc, rect{mid, y, x2, y + 1}, midClr, edgeClr, true)
+func drawRoundedBox(dc uintptr, r rect, diameter int32, fillColor, borderColor uintptr) {
+	d2dFillRoundedBox(dc, r, max(0, diameter/2), fillColor, borderColor)
 }
 
 func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
@@ -318,13 +252,7 @@ func drawCircle(dc uintptr, cx, cy, r int32, fillColor uintptr) {
 }
 
 func drawFilledEllipse(dc uintptr, r rect, fillColor uintptr) {
-	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
-	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 19))   // DC_PEN
-	call(gdi, "SetDCBrushColor", dc, fillColor)
-	call(gdi, "SetDCPenColor", dc, fillColor)
-	call(gdi, "Ellipse", dc, int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
-	call(gdi, "SelectObject", dc, oldPen)
-	call(gdi, "SelectObject", dc, oldBrush)
+	d2dFillEllipse(dc, r, fillColor)
 }
 
 type paintBuffer struct {
@@ -472,97 +400,7 @@ func drawBufferedItem(hwnd, targetDC uintptr, r rect, drawFn func(dc uintptr, w,
 	call(gdi, "BitBlt", targetDC, r.Left, r.Top, w, h, memDC, 0, 0, 0x00CC0020)
 }
 
-var gdiplus = windows.NewLazySystemDLL("gdiplus.dll")
-var gdipToken uintptr
-
-type gdipStartup struct {
-	Version                        uint32
-	Callback                       uintptr
-	SuppressThread, SuppressCodecs int32
-}
-
-func startGDIPlus() {
-	if cachedProc(gdiplus, "GdiplusStartup").Find() != nil {
-		return
-	}
-	input := gdipStartup{Version: 1}
-	if call(gdiplus, "GdiplusStartup", ptr(&gdipToken), ptr(&input), 0) != 0 {
-		gdipToken = 0
-	}
-}
-func stopGDIPlus() {
-	for hwnd := range paintBuffers {
-		releasePaintBuffer(hwnd)
-	}
-	if gdipToken != 0 {
-		call(gdiplus, "GdiplusShutdown", gdipToken)
-		gdipToken = 0
-	}
-}
-func argb(c uintptr) uint32      { return uint32(0xff000000 | (c&255)<<16 | (c & 0xff00) | (c>>16)&255) }
 func floatArg(v float32) uintptr { return uintptr(math.Float32bits(v)) }
-func drawSmoothBox(dc uintptr, r rect, radius int32, fillColor, borderColor uintptr) bool {
-	if gdipToken == 0 || r.Right <= r.Left || r.Bottom <= r.Top {
-		return false
-	}
-	w, h := r.Right-r.Left-1, r.Bottom-r.Top-1
-	if w <= 0 || h <= 0 {
-		return false
-	}
-	d := min(radius, w, h)
-	if d < 2 {
-		return false
-	}
-	var origin point
-	call(gdi, "GetViewportOrgEx", dc, ptr(&origin))
-	if origin.X != 0 || origin.Y != 0 {
-		call(gdi, "SetViewportOrgEx", dc, 0, 0, 0)
-		defer call(gdi, "SetViewportOrgEx", dc, origin.X, origin.Y, 0)
-		r.Left += origin.X
-		r.Right += origin.X
-		r.Top += origin.Y
-		r.Bottom += origin.Y
-	}
-	var graphics, path, brush, pen uintptr
-	if call(gdiplus, "GdipCreateFromHDC", dc, ptr(&graphics)) != 0 || graphics == 0 {
-		return false
-	}
-	defer call(gdiplus, "GdipDeleteGraphics", graphics)
-	if call(gdiplus, "GdipSetSmoothingMode", graphics, 4) != 0 {
-		return false
-	}
-	if call(gdiplus, "GdipCreatePath", 0, ptr(&path)) != 0 {
-		return false
-	}
-	defer call(gdiplus, "GdipDeletePath", path)
-	arcs := []struct {
-		x, y  int32
-		angle float32
-	}{{r.Left, r.Top, 180}, {r.Left + w - d, r.Top, 270}, {r.Left + w - d, r.Top + h - d, 0}, {r.Left, r.Top + h - d, 90}}
-	for _, a := range arcs {
-		if call(gdiplus, "GdipAddPathArcI", path, a.x, a.y, d, d, floatArg(a.angle), floatArg(90)) != 0 {
-			return false
-		}
-	}
-	if call(gdiplus, "GdipClosePathFigure", path) != 0 {
-		return false
-	}
-	if call(gdiplus, "GdipCreateSolidFill", argb(fillColor), ptr(&brush)) != 0 {
-		return false
-	}
-	defer call(gdiplus, "GdipDeleteBrush", brush)
-	if call(gdiplus, "GdipFillPath", graphics, brush, path) != 0 {
-		return false
-	}
-	if fillColor == borderColor {
-		return true
-	}
-	if call(gdiplus, "GdipCreatePen1", argb(borderColor), floatArg(1), 2, ptr(&pen)) != 0 {
-		return false
-	}
-	defer call(gdiplus, "GdipDeletePen", pen)
-	return call(gdiplus, "GdipDrawPath", graphics, pen, path) == 0
-}
 
 func copyUTF16(dst []uint16, s string) {
 	if len(dst) == 0 {
@@ -591,10 +429,12 @@ func measureTextWidth(dc, font uintptr, text string) int32 {
 		font = call(gdi, "GetStockObject", 17)
 	}
 	old := call(gdi, "SelectObject", dc, font)
-	var r rect
-	call(user32, "DrawTextW", dc, ptr(utf16(text)), ^uintptr(0), ptr(&r), 0x0C20) // DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX
-	call(gdi, "SelectObject", dc, old)
-	return r.Right - r.Left
+	defer call(gdi, "SelectObject", dc, old)
+	w, _, ok := measureDirectWriteText(dc, text, 10000, true)
+	if !ok {
+		return 0
+	}
+	return w
 }
 
 func copyTextToClipboard(hwnd uintptr, text string) bool {

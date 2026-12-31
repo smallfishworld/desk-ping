@@ -56,7 +56,7 @@ try {
     $env:GOOS = 'windows'
     $env:GOARCH = if ($Architecture -eq 'x86') { '386' } else { 'amd64' }
     $env:CGO_ENABLED = '0'
-    & go build -mod=readonly -trimpath -ldflags "-H=windowsgui -X main.agentVersion=$agentVer" -o $temp .
+    & go build -mod=readonly -trimpath -ldflags "-H=windowsgui -s -w -X main.agentVersion=$agentVer" -o $temp .
     if ($LASTEXITCODE -ne 0) { throw "Go build failed ($LASTEXITCODE)." }
     Move-Item -LiteralPath $temp -Destination $output -Force:$Force
     Get-FileHash -Algorithm SHA256 -LiteralPath $output
