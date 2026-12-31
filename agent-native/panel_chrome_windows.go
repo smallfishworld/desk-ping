@@ -174,15 +174,14 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				i := t.history.index(t.center.selected)
 				ch = centerBodyLimit(h, i >= 0 && reportURL(t.history[i].Notice.URL) != "")
 			case t.center.open:
-				available := max(160, w-split-38)
-				cw = min(110, available/3)
-				x = w - cw - 22
+				footer := centerFooterButtons(w)
+				x, cw = footer.openLeft, footer.openWidth
 				y = h - 80
 			case t.center.readToggle, t.center.copyBtn:
-				cw = min(90, max(52, (w-split-54)/3))
-				x = split + 18
+				footer := centerFooterButtons(w)
+				x, cw = footer.readLeft, footer.secondaryWidth
 				if c.hwnd == t.center.copyBtn {
-					x += cw + 8
+					x = footer.copyLeft
 				}
 				y = h - 80
 			}
