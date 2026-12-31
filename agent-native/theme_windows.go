@@ -271,16 +271,16 @@ func newPaintBuffer(dc uintptr, w, h int32) paintBuffer {
 		if b.original != 0 && b.original != ^uintptr(0) {
 			return b
 		}
-		call(gdi, "DeleteObject", b.bmp)
+		paintBufferCall(gdi, "DeleteObject", b.bmp)
 	}
-	call(gdi, "DeleteDC", b.dc)
+	paintBufferCall(gdi, "DeleteDC", b.dc)
 	return paintBuffer{}
 }
 
 func (b paintBuffer) release() {
 	call(gdi, "SelectObject", b.dc, b.original)
-	call(gdi, "DeleteDC", b.dc)
-	call(gdi, "DeleteObject", b.bmp)
+	paintBufferCall(gdi, "DeleteDC", b.dc)
+	paintBufferCall(gdi, "DeleteObject", b.bmp)
 }
 
 func releasePaintBuffer(hwnd uintptr) {

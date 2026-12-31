@@ -195,9 +195,55 @@ func TestRenderSoftwareNestedDisplayReset(t *testing.T) {
 	}
 }
 
+// Validate the actual Win32 release results. GDI handles may be cached or reused.
+func trackBufferHandles(t *testing.T, fail string) (live map[uintptr]string, counts *[3]int) {
+	t.Helper()
+	live = make(map[uintptr]string)
+	counts = new([3]int) // allocations, successful releases, injected failures
+	paintBufferCall = func(dll *windows.LazyDLL, proc string, args ...any) uintptr {
+		if proc == fail {
+			counts[2]++
+			return 0
+		}
+		ret := call(dll, proc, args...)
+		switch proc {
+		case "CreateCompatibleDC", "CreateCompatibleBitmap":
+			if ret != 0 {
+				if _, exists := live[ret]; exists {
+					t.Errorf("allocated handle already live: %#x", ret)
+				}
+				live[ret] = proc
+				counts[0]++
+			}
+		case "DeleteDC", "DeleteObject":
+			handle := args[0].(uintptr)
+			want := "CreateCompatibleBitmap"
+			if proc == "DeleteDC" {
+				want = "CreateCompatibleDC"
+			}
+			if live[handle] != want || ret == 0 {
+				t.Errorf("%s(%#x) returned %d, tracked kind=%q", proc, handle, ret, live[handle])
+			} else {
+				delete(live, handle)
+				counts[1]++
+			}
+		}
+		return ret
+	}
+	t.Cleanup(func() { paintBufferCall = call })
+	return
+}
+
+func gdiObjectCount() uintptr {
+	call(gdi, "GdiFlush")
+	return call(user32, "GetGuiResources", call(kernel, "GetCurrentProcess"), 0)
+}
+
 func TestRenderBufferCleanup(t *testing.T) {
 	dc := renderTestDC(t)
 	d2dDllMissing = true
+	live, counts := trackBufferHandles(t, "")
+	before := gdiObjectCount()
 	const key = 0x4321
 	for n := 0; n < 50; n++ {
 		drawBufferedItem(key, dc, rect{20, 15, 90 + int32(n%2), 55}, func(buf uintptr, w, h int32) {
@@ -211,8 +257,12 @@ func TestRenderBufferCleanup(t *testing.T) {
 	}
 	releasePaintBuffer(key)
 	releasePaintBuffer(key)
-	if call(gdi, "GetObjectType", b.dc) != 0 || call(gdi, "GetObjectType", b.bmp) != 0 {
-		t.Fatal("buffer handles still valid")
+	if len(live) != 0 || counts[0] != 100 || counts[1] != counts[0] || paintBuffers[key].dc != 0 {
+		t.Fatalf("buffer releases: allocations=%d releases=%d live=%v", counts[0], counts[1], live)
+	}
+	after := gdiObjectCount()
+	if before != 0 && after > before+8 {
+		t.Fatalf("GDI object count grew from %d to %d", before, after)
 	}
 	ui := &tray{fontBody: makeFont(96, 10, 400), bgBrush: call(gdi, "CreateSolidBrush", clrCard), cardFonts: makeUIFontSet(96)}
 	ui.cleanupGDI()
@@ -317,23 +367,7 @@ func TestRenderBufferFailureDrawsDirect(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			dc := renderTestDC(t)
 			d2dDllMissing = true
-			defer func() { paintBufferCall = call }()
-			var allocatedDC, allocatedBitmap uintptr
-			var faults int
-			paintBufferCall = func(dll *windows.LazyDLL, proc string, args ...any) uintptr {
-				if proc == operation {
-					faults++
-					return 0
-				}
-				ret := call(dll, proc, args...)
-				if proc == "CreateCompatibleDC" {
-					allocatedDC = ret
-				}
-				if proc == "CreateCompatibleBitmap" {
-					allocatedBitmap = ret
-				}
-				return ret
-			}
+			live, counts := trackBufferHandles(t, operation)
 			const key = 0x5678
 			r := rect{20, 15, 100, 70}
 			gdiFill(dc, rect{0, 0, 160, 96}, clrBg)
@@ -342,14 +376,11 @@ func TestRenderBufferFailureDrawsDirect(t *testing.T) {
 					fillFast(buf, rect{0, 0, w, h}, clrCard)
 				})
 			})
-			if faults != 1 || paintBuffers[key].dc != 0 {
+			if counts[2] != 1 || paintBuffers[key].dc != 0 {
 				t.Fatal("buffer failure did not discard cache")
 			}
-			if allocatedDC != 0 && call(gdi, "GetObjectType", allocatedDC) != 0 {
-				t.Fatal("DC leaked")
-			}
-			if allocatedBitmap != 0 && call(gdi, "GetObjectType", allocatedBitmap) != 0 {
-				t.Fatal("bitmap leaked")
+			if len(live) != 0 || counts[0] != counts[1] {
+				t.Fatalf("buffer releases: allocations=%d releases=%d live=%v", counts[0], counts[1], live)
 			}
 			expectPixel(t, dc, 25, 20, clrCard)
 			expectPixel(t, dc, 19, 20, clrBg)
