@@ -1384,14 +1384,14 @@ func (t *tray) paint(c *card) {
 			}
 
 			// Left rounded 4px level bar
-			drawRadiusBox(dc, rect{p(1), p(12), p(5), h - p(12)}, p(2), bar, bar)
+			drawRadiusBox(dc, rect{p(1), p(10), p(5), h - p(10)}, p(2), bar, bar)
 			const single = 0x20 | 0x800 | 0x8000
 
 			// Level badge + optional app pill
-			bx, by := p(14), p(12)
+			bx, by := p(14), p(10)
 			bw := measureTextWidth(dc, t.fontOrStock(t.fontSmall), badgeText) + p(14)
-			bh := p(19)
-			drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(10), badgeBg, badgeBg)
+			bh := p(18)
+			drawRadiusBox(dc, rect{bx, by, bx + bw, by + bh}, p(9), badgeBg, badgeBg)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 			draw(dc, badgeText, rect{bx, by, bx + bw, by + bh}, tone, 0x20|0x04|0x01)
 
@@ -1404,20 +1404,20 @@ func (t *tray) paint(c *card) {
 
 			// Time + close X on top right
 			header := notificationHeaderGeometry(w, t.dpi)
-			d2dDrawIconGlyph(dc, "\uE8BB", rect{w - p(34), p(10), w - p(10), p(32)}, float32(p(10)), clrTextSub)
+			d2dDrawIconGlyph(dc, "\uE8BB", rect{w - p(34), p(8), w - p(10), p(30)}, float32(p(10)), clrTextSub)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 			if c.n.sticky() {
-				drawMenuGlyph(dc, 6, header.pinLeft, p(14), header.pinSize, bar)
+				drawMenuGlyph(dc, 6, header.pinLeft, p(12), header.pinSize, bar)
 			} else if !c.n.Received.IsZero() {
-				draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(12), header.timeRight, p(31)}, clrMuted, single|2)
+				draw(dc, formatRelativeTime(c.n.Received, time.Now()), rect{header.timeLeft, p(10), header.timeRight, p(28)}, clrMuted, single|2)
 			}
 
 			// Title & body
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-			draw(dc, c.n.Title, rect{p(14), p(35), w - p(14), p(56)}, clrText, single)
-			if c.n.Body != "" && footer.bodyBottom > p(58) {
+			draw(dc, c.n.Title, rect{p(14), p(31), w - p(14), p(50)}, clrText, single)
+			if c.n.Body != "" && footer.bodyBottom > p(cardBodyTopDIP) {
 				call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBody))
-				draw(dc, c.n.Body, rect{p(14), p(58), w - p(14), footer.bodyBottom}, clrTextSub, 0x10|0x800|0x40000)
+				draw(dc, c.n.Body, rect{p(14), p(cardBodyTopDIP), w - p(14), footer.bodyBottom}, clrTextSub, 0x10|0x800|0x40000)
 			}
 			t.paintCardFooter(dc, c, w, h, bar)
 		})

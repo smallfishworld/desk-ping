@@ -15,6 +15,9 @@ class MockElement {
   value = '';
   private ownText = '';
   children: MockElement[] = [];
+  get childNodes(): MockElement[] { return this.children; }
+  get firstChild(): MockElement | undefined { return this.children[0]; }
+  removeChild(el: MockElement): void { this.children = this.children.filter(c => c !== el); }
   dataset: Record<string, string> = {};
   scrollTop = 0;
   scrollLeft = 0;
@@ -23,6 +26,7 @@ class MockElement {
   replaceChildren(...children: MockElement[]): void { this.ownText = ''; this.children = children; }
   appendChild(el: MockElement): void { this.children.push(el); }
   className = '';
+  style: Record<string, string> = {};
   attributes: Record<string, string> = {};
   events: Record<string, EventHandler> = {};
   addEventListener(name: string, cb: EventHandler): void { this.events[name] = cb; }
@@ -39,7 +43,15 @@ class MockElement {
   }
 }
 
-function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingStorage?: boolean; setTick?: (tick: () => void) => void } = {}) {
+function browser(opts: {
+  scriptedFetch?: typeof fetch;
+  stored?: string;
+  denyingStorage?: boolean;
+  setTick?: (tick: () => void) => void;
+  onNav?: (navs: MockElement[]) => void;
+  docListeners?: Record<string, () => void>;
+  onEventSource?: (es: { onmessage?: (ev: { data: string }) => void; close: () => void }) => void;
+} = {}) {
   const elements = new Map<string, MockElement>();
   for (const match of ADMIN_HTML.matchAll(/<[^>]+id="([^"]+)"[^>]*>/g)) {
     const el = new MockElement();
@@ -47,6 +59,13 @@ function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingS
     el.disabled = /\s+disabled\b/.test(match[0]);
     elements.set(match[1], el);
   }
+  const navs: MockElement[] = [];
+  for (const match of ADMIN_HTML.matchAll(/data-nav="([^"]+)"/g)) {
+    const el = new MockElement();
+    el.dataset.nav = match[1];
+    navs.push(el);
+  }
+  opts.onNav?.(navs);
   function element(id: string): MockElement {
     const el = elements.get(id);
     assert.ok(el, 'template missing #' + id);
@@ -57,15 +76,25 @@ function browser(opts: { scriptedFetch?: typeof fetch; stored?: string; denyingS
     setItem: () => { if (opts.denyingStorage) throw new Error('Storage disabled'); },
     removeItem: () => { if (opts.denyingStorage) throw new Error('Storage disabled'); },
   };
+  const docObj = {
+    getElementById: element,
+    createElement: () => new MockElement(),
+    querySelectorAll: (selector: string) => selector === '[data-nav]' ? navs : [],
+    hidden: false,
+    ...(opts.docListeners ? { addEventListener: (name: string, cb: () => void) => { opts.docListeners![name] = cb; } } : {}),
+  };
+  const EventSourceMock = opts.onEventSource
+    ? function MockES() {
+        const es = { onmessage: undefined as ((ev: { data: string }) => void) | undefined, onopen: undefined, onerror: undefined, close: () => {} };
+        opts.onEventSource!(es);
+        return es;
+      }
+    : undefined;
   runInNewContext(ADMIN_JS, {
-    document: {
-      getElementById: element,
-      createElement: () => new MockElement(),
-      querySelectorAll: () => [],
-      hidden: false,
-    },
+    document: docObj,
     window: { sessionStorage: storage, location: { hostname: '127.0.0.1' } },
     fetch: opts.scriptedFetch,
+    EventSource: EventSourceMock,
     setTimeout: (callback: () => void, period: number) => setTimeout(callback, Math.min(30, period)),
     clearTimeout, AbortController, TypeError, URLSearchParams,
     setInterval: (callback: () => void, period: number) => {
@@ -112,7 +141,9 @@ test('admin uses modern sidebar console and keeps all management sections, API g
   assert.match(ADMIN_HTML, /id="apiProbeForm"/);
   assert.match(ADMIN_HTML, /id="testInbox"/);
   assert.doesNotMatch(ADMIN_HTML, /id="logout"[^>]+hidden/);
-  assert.match(ADMIN_HTML, /id="agentsCard"[\s\S]*id="testForm"/);
+  assert.match(ADMIN_HTML, /id="agentsCard"[\s\S]*id="testPanel"[\s\S]*id="testForm"/);
+  assert.match(ADMIN_HTML, /<textarea id="tBody"/);
+  assert.match(ADMIN_HTML, /id="upgradeFreshness"/);
   assert.match(ADMIN_HTML, /id="historyRefresh"/);
   assert.match(ADMIN_HTML, /id="historyFreshness"/);
   assert.doesNotMatch(ADMIN_HTML, /migrationDetails|migrateForm|policyForm|HTTPS|证书指纹/);
@@ -481,4 +512,66 @@ test('virtual inbox clear failure retains visible items and gives an actionable 
   fail=false;await el('testInboxClear').invoke('click');
   assert.match(el('testInboxMsg').textContent,/已清空/);
   assert.doesNotMatch(el('testInbox').textContent,/Keep on failure/);
+});
+
+test('upgrade view auto-refreshes reports without rebuilding unchanged packages, reacts to visibility/SSE, and resets on logout', async () => {
+  const pkg = { version: '1.0.5', arch: 'amd64', size: 1024 * 1024, sha256: 'a'.repeat(64), filename: 'DeskPingNative.exe', uploadedAt: 100 };
+  let reports = [{ sequence: 1, username: 'alice', machine: 'PC-1', arch: 'amd64', version: '1.0.5', status: 'staged', at: 100 }];
+  let upgradeHits = 0;
+  let tick: () => void = () => { throw new Error('tick not set'); };
+  let navs: MockElement[] = [];
+  const docListeners: Record<string, () => void> = {};
+  const esRef: { current?: { onmessage?: (ev: { data: string }) => void; close: () => void } } = {};
+  const fetcher = (async (u: string) => {
+    const route = new URL(u, 'http://127.0.0.1').pathname.split('/').pop();
+    if (route === 'session') return Response.json({ mustChange: false });
+    if (route === 'upgrades') {
+      upgradeHits++;
+      return Response.json({ enabled: true, eligible: { total: 1, amd64: 1, '386': 0 }, packages: [pkg], plans: [], reports });
+    }
+    if (route === 'overview') return Response.json({ agents: [], queue: [], audit: [] });
+    if (route === 'history') return Response.json({ history: [] });
+    if (route === 'settings') return Response.json({ apps: [] });
+    if (route === 'test-inbox') return Response.json({ testUser: 'test_user', items: [] });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  const el = browser({
+    stored: 'fixture-upgrade-token',
+    scriptedFetch: fetcher,
+    setTick: cb => { tick = cb; },
+    onNav: list => { navs = list; },
+    docListeners,
+    onEventSource: inst => { esRef.current = inst; },
+  });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  await flush();
+  const upgradeNav = navs.find(n => n.dataset.nav === 'upgrade')!;
+  await upgradeNav.invoke('click');
+  await flush();
+  assert.equal(upgradeHits, 1);
+  const pkgTable = el('upgradePackages').children[0];
+  assert.match(el('upgradeFreshness').textContent, /更新于/);
+  assert.match(el('upgradeReports').textContent, /已交接/);
+
+  // 5s periodic tick refreshes reports without rebuilding unchanged packages table.
+  reports = [{ sequence: 1, username: 'alice', machine: 'PC-1', arch: 'amd64', version: '1.0.5', status: 'applied', at: 200 }];
+  tick();
+  await flush();
+  assert.equal(upgradeHits, 2);
+  assert.equal(el('upgradePackages').children[0], pkgTable, 'unchanged packages table is preserved');
+  assert.match(el('upgradeReports').textContent, /目标版本已重新连接/);
+
+  // Tab visibilitychange triggers refresh on upgrade view.
+  docListeners.visibilitychange?.();
+  await flush();
+  assert.equal(upgradeHits, 3);
+
+  // SSE upgrade log event triggers debounced refresh.
+  esRef.current?.onmessage?.({ data: JSON.stringify({ ts: 300, level: 'info', text: '客户端升级反馈 alice@PC-1 #1 status=applied' }) });
+  await new Promise<void>(resolve => setTimeout(resolve, 60));
+  await flush();
+  assert.ok(upgradeHits >= 4, 'SSE log event triggered upgrade refresh');
+
+  await el('logout').invoke('click');
+  assert.equal(el('upgradeFreshness').textContent, '尚未更新');
 });

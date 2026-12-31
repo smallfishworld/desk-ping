@@ -19,19 +19,20 @@ func noticeCardHeight(body string) int32 {
 
 func noticeCardHeightForLines(lines int32) int32 {
 	if lines <= 0 {
-		return 116
+		return 92
 	}
 	if lines == 1 {
-		return 130
+		return 110
 	}
-	return min(cardMaxHeightDIP, 148+min(4, max(0, lines-2))*18)
+	return min(cardMaxHeightDIP, 128+min(3, max(0, lines-2))*18)
 }
 
-// Includes the exact rendered height in case font metrics or wrapping differ.
+// Includes the exact rendered height so emoji slightly taller than sample text
+// do not round a 2-line body up into an extra phantom line.
 func measuredNoticeCardHeight(bodyHeight, lineHeight, dpi int32) int32 {
 	p := func(n int32) int32 { return n * dpi / 96 }
-	lines := max(1, (bodyHeight+max(1, lineHeight)-1)/max(1, lineHeight))
-	return min(p(cardMaxHeightDIP), max(p(noticeCardHeightForLines(lines)), p(58+cardFooterHeightDIP+3)+bodyHeight))
+	needed := p(cardBodyTopDIP+cardFooterHeightDIP+cardBodyGapDIP) + max(0, bodyHeight)
+	return min(p(cardMaxHeightDIP), max(p(noticeCardHeightForLines(1)), needed))
 }
 
 type cardHeaderGeometry struct {
@@ -41,7 +42,7 @@ type cardHeaderGeometry struct {
 func notificationHeaderGeometry(width, dpi int32) cardHeaderGeometry {
 	p := func(n int32) int32 { return n * dpi / 96 }
 	closeLeft := width - p(40)
-	return cardHeaderGeometry{closeLeft, p(32), closeLeft - p(20), p(12), width - p(96), closeLeft - p(4)}
+	return cardHeaderGeometry{closeLeft, p(30), closeLeft - p(20), p(12), width - p(96), closeLeft - p(4)}
 }
 
 func (g cardHeaderGeometry) closes(x, y int32) bool {
@@ -50,8 +51,11 @@ func (g cardHeaderGeometry) closes(x, y int32) bool {
 
 const (
 	cardWidthDIP        int32 = 388
-	cardFooterHeightDIP int32 = 42
-	cardMaxHeightDIP    int32 = 208
+	cardBodyTopDIP      int32 = 52
+	cardBodyGapDIP      int32 = 4
+	cardFooterHeightDIP int32 = 36
+	cardButtonHeightDIP int32 = 26
+	cardMaxHeightDIP    int32 = 176
 )
 
 type cardFooterGeometry struct {
@@ -76,7 +80,8 @@ func notificationFooterGeometry(width, height, dpi int32) cardFooterGeometry {
 	}
 	buttonWidth := min(p(116), max(0, available-statusReserve-gap))
 	left := right - buttonWidth
-	return cardFooterGeometry{top, top - p(3), left, height - p(8) - p(30), right, height - p(8), margin, max(margin, left-gap), height - p(3), compact}
+	buttonBottom := height - p(6)
+	return cardFooterGeometry{top, top - p(cardBodyGapDIP), left, buttonBottom - p(cardButtonHeightDIP), right, buttonBottom, margin, max(margin, left-gap), height - p(3), compact}
 }
 
 type cardActionContent struct {
@@ -89,8 +94,8 @@ func notificationActionContent(footer cardFooterGeometry, dpi, labelWidth int32,
 	p := func(n int32) int32 { return n * dpi / 96 }
 	width := footer.buttonRight - footer.buttonLeft
 	arrow, gap := int32(0), int32(0)
-	if hasURL && width >= labelWidth+p(12)+p(7)+p(8) {
-		arrow, gap = p(12), p(7)
+	if hasURL && width >= labelWidth+p(11)+p(7)+p(8) {
+		arrow, gap = p(11), p(7)
 	}
 	labelWidth = min(width, labelWidth)
 	group := labelWidth + gap + arrow

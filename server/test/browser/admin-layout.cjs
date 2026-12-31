@@ -115,7 +115,7 @@ async function verifyScrollable(page,id) {
       await page.setViewportSize({width:w,height:h});
       await see(page,'overview');
       await page.evaluate(()=>scrollTo(0,0));
-      const o=await metrics(page,['agents','queue']);
+      const o=await metrics(page,['agents','queue','testPanel']);
       await capture(page,w,h,'overview');
       await see(page,'history');
       await page.locator('#history tbody tr').first().waitFor();
@@ -133,8 +133,8 @@ async function verifyScrollable(page,id) {
         if(w===1920 && h===800) shortDesktop={agents:o.agents.height,queue:o.queue.height,history:d.history.height};
         if(w===1920 && h===1080) {
           assert.ok(shortDesktop,'same-width short viewport measured');
-          assert.ok(o.agents.height>shortDesktop.agents+200,'online list grows with height');
-          assert.ok(o.queue.height>shortDesktop.queue+200,'queue grows with height');
+          assert.ok(o.agents.height>shortDesktop.agents+130,'online list grows with height');
+          assert.ok(o.queue.height>shortDesktop.queue+130,'queue grows with height');
           assert.ok(d.history.height>shortDesktop.history+200,'history grows with height');
         }
         await verifyScrollable(page,'audit');
@@ -147,10 +147,11 @@ async function verifyScrollable(page,id) {
           assert.ok(d.doc.height<=h+2,'history fits viewport');
           assert.ok(l.doc.height<=h+2,'logs fit viewport');
           assert.ok(o.testForm.bottom<h,'test form reachable without page scroll');
+          assert.ok(o.testPanel.height>=(h>=1080?250:195),'test panel has comfortable height');
           assert.ok(Math.abs(o.agents.height-o.queue.height)<2,'balanced list heights');
           assert.ok(d.history.height>h*0.55,'history uses available height');
-          if(h>=1080) assert.ok(o.agents.height>h*0.45,'overview uses available height');
-          else assert.ok(o.agents.height>=310,'compact desktop preserves at least the old list height');
+          if(h>=1080) assert.ok(o.agents.height>h*0.38,'overview uses available height');
+          else assert.ok(o.agents.height>=230,'compact desktop preserves comfortable list height');
           const beforeCollapse=l.logView.height;
           await page.locator('#auditTitle').click();
           assert.ok((await metrics(page,['logView'])).logView.height>beforeCollapse,'closing audit gives log more room');

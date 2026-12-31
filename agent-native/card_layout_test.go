@@ -10,7 +10,7 @@ func TestNoticeCardHeight(t *testing.T) {
 		body string
 		want int32
 	}{
-		{"", 116}, {"短正文", 130}, {"一\n二", 148}, {"一\n二\n三", 166}, {strings.Repeat("长正文\n", 2000), 208}, {strings.Repeat("长", 2000), 208},
+		{"", 92}, {"短正文", 110}, {"一\n二", 128}, {"一\n二\n三", 146}, {strings.Repeat("长正文\n", 2000), 176}, {strings.Repeat("长", 2000), 176},
 	} {
 		if got := noticeCardHeight(tc.body); got != tc.want {
 			t.Errorf("height=%d want %d", got, tc.want)
@@ -37,10 +37,10 @@ func TestNotificationFooterGeometry(t *testing.T) {
 			for _, body := range []string{"", "短正文", "一\n二\n三", strings.Repeat("长", 2000)} {
 				h := p(noticeCardHeight(body))
 				g := notificationFooterGeometry(p(w), h, dpi)
-				if g.buttonBottom-g.buttonTop != p(30) || g.buttonTop < g.top || g.bodyBottom >= g.top || g.bodyBottom < p(58) || g.statusRight > g.buttonLeft || g.trackTop <= g.buttonBottom || g.buttonRight > p(w) || g.buttonLeft >= g.buttonRight {
+				if g.buttonBottom-g.buttonTop != p(cardButtonHeightDIP) || g.buttonTop < g.top || g.bodyBottom >= g.top || g.bodyBottom < p(cardBodyTopDIP) || g.statusRight > g.buttonLeft || g.trackTop <= g.buttonBottom || g.buttonRight > p(w) || g.buttonLeft >= g.buttonRight {
 					t.Fatalf("width=%d dpi=%d geom=%+v", w, dpi, g)
 				}
-				if w == 388 && (g.buttonRight-g.buttonLeft != p(116) || g.buttonRight != p(w)-p(14) || h-g.buttonBottom != p(8) || g.compactStatus) {
+				if w == 388 && (g.buttonRight-g.buttonLeft != p(116) || g.buttonRight != p(w)-p(14) || h-g.buttonBottom != p(6) || g.compactStatus) {
 					t.Fatalf("normal geometry %+v", g)
 				}
 				if w == 200 && !g.compactStatus {
@@ -67,9 +67,13 @@ func TestMeasuredNoticeCardHeight(t *testing.T) {
 			line := p(16)
 			height := measuredNoticeCardHeight(lines*line, line, dpi)
 			g := notificationFooterGeometry(p(388), height, dpi)
-			if height < p(noticeCardHeightForLines(lines)) || height > p(cardMaxHeightDIP) || g.bodyBottom-p(58) < min(lines*line, p(cardMaxHeightDIP)-p(cardFooterHeightDIP)-p(3)-p(58)) {
+			if height < p(noticeCardHeightForLines(1)) || height > p(cardMaxHeightDIP) || g.bodyBottom-p(cardBodyTopDIP) < min(lines*line, p(cardMaxHeightDIP)-p(cardFooterHeightDIP)-p(cardBodyGapDIP)-p(cardBodyTopDIP)) {
 				t.Fatalf("dpi=%d lines=%d footer=%+v", dpi, lines, g)
 			}
+		}
+		// Emoji slightly taller than "文字" must not inflate a 2-line body to 3-line height (146 DIP).
+		if got := measuredNoticeCardHeight(p(38), p(17), dpi); got != p(130) {
+			t.Fatalf("dpi=%d emoji 2-line height=%d want %d", dpi, got, p(130))
 		}
 	}
 }

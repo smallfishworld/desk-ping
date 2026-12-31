@@ -289,6 +289,19 @@ tbody tr:last-child td{border-block-end:0}
 .fold{margin-block-start:10px;border-block-start:1px solid var(--line);padding-block-start:10px}
 .fold summary{font-size:.9rem;font-weight:650}
 
+/* Test notification panel */
+#testPanel{display:flex;flex-direction:column;min-block-size:0}
+#testPanel .test-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px;margin-block-end:10px;flex:none}
+#testPanel .test-head h2{margin:0}
+#testPanel .test-head .muted{margin:0;font-size:.82rem}
+.test-form{display:grid;grid-template-columns:minmax(130px,1fr) minmax(150px,1.2fr) minmax(170px,1.3fr) minmax(105px,.75fr);grid-template-rows:auto minmax(0,1fr);gap:10px 12px;flex:1 1 auto;min-block-size:0;align-items:stretch}
+.test-form label{min-inline-size:0}
+.test-form .test-body{grid-column:1 / 4;display:flex;flex-direction:column;min-block-size:0}
+.test-form .test-body textarea{flex:1 1 auto;min-block-size:56px;inline-size:100%;padding:7px 11px;border:1px solid var(--control);border-radius:var(--radius-sm);background:var(--field);color:var(--text);resize:vertical;line-height:1.45;transition:border-color .15s ease,box-shadow .15s ease}
+.test-form .test-body textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,155,255,.18);outline:none}
+.test-form .test-submit{grid-column:4;align-self:end;inline-size:100%;min-block-size:42px}
+#testMsg{flex:none}
+
 /* Desktop monitoring views use the available workspace, leaving controls in flow.
    Compact viewports keep the document scrollable and proportional list limits. */
 @supports selector(:has(*)){
@@ -303,7 +316,11 @@ tbody tr:last-child td{border-block-end:0}
   .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]){
     flex:1 1 auto;min-block-size:0
   }
-  .view[data-view="overview"]{grid-template-rows:auto auto minmax(180px,1fr) auto}
+  .view[data-view="overview"]{
+    grid-template-rows:auto auto minmax(180px,1fr) minmax(clamp(206px,25vh,270px),auto);
+    grid-template-rows:auto auto minmax(180px,1fr) minmax(clamp(206px,25dvh,270px),auto)
+  }
+  .view[data-view="overview"] .test-form .test-body textarea{resize:none;min-block-size:48px}
   .view[data-view="overview"]>.grid-2{align-items:stretch;min-block-size:0}
   .view[data-view="overview"]>.grid-2>.panel,
   .view[data-view="history"]>.panel,.view[data-view="logs"]>.panel{
@@ -326,6 +343,8 @@ tbody tr:last-child td{border-block-end:0}
   .view:is([data-view="overview"],[data-view="history"],[data-view="logs"]) .panel{padding:12px 14px}
   .view[data-view="overview"] .metric-card{padding:10px 14px}
   .view:is([data-view="overview"],[data-view="history"]) .card-head{margin-block-end:6px}
+  #testPanel .test-head{margin-block-end:6px}
+  .view[data-view="overview"] .test-form{gap:8px 10px}
   #audit.table-scroll{max-block-size:max(140px,30vh);max-block-size:max(140px,30dvh)}
 }
 }
@@ -339,11 +358,14 @@ tbody tr:last-child td{border-block-end:0}
   .nav-item{inline-size:auto;flex:none;padding:7px 12px}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2,.grid-split{grid-template-columns:minmax(0,1fr)}
+  .test-form{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}
+  .test-form .test-body,.test-form .test-submit{grid-column:1 / -1}
   .table-scroll,.log,.inbox-list{overscroll-behavior:auto}
 }
 @media(max-width:520px){
   .metrics{grid-template-columns:minmax(0,1fr)}
   .routing-trust{grid-template-columns:minmax(0,1fr)}
+  .test-form{grid-template-columns:minmax(0,1fr)}
   .row button{inline-size:100%}
   .protocol{display:none}
 }
@@ -451,16 +473,18 @@ tbody tr:last-child td{border-block-end:0}
           </section>
         </div>
 
-        <section class="panel">
-          <h2>发送测试通知</h2>
-          <p class="muted">可向在线/离线 Windows 用户发送测试通知，或直接发给虚拟测试用户（默认 <code>test_user</code>）并在「应用与 API 接入」中查收。</p>
-          <form id="testForm" class="row">
+        <section class="panel" id="testPanel">
+          <div class="test-head">
+            <h2>发送测试通知</h2>
+            <p class="muted">可向在线/离线 Windows 用户发送测试通知，或直接发给虚拟测试用户（默认 <code>test_user</code>）并在「应用与 API 接入」中查收。</p>
+          </div>
+          <form id="testForm" class="test-form">
             <label for="tUser">收件账号<input id="tUser" placeholder="test_user 或 Windows 用户名" required></label>
             <label for="tTitle">标题<input id="tTitle" value="DeskPing 测试通知" required maxlength="200"></label>
-            <label class="grow" for="tBody">正文<input id="tBody" value="看到通知说明推送链路正常" maxlength="2000"></label>
-            <label class="grow" for="tUrl">报告链接（可选）<input id="tUrl" type="url" placeholder="http(s)://…"></label>
+            <label for="tUrl">报告链接（可选）<input id="tUrl" type="url" placeholder="http(s)://…"></label>
             <label for="tLevel">级别<select id="tLevel"><option value="info">信息</option><option value="success" selected>成功</option><option value="warning">提醒</option><option value="error">错误</option></select></label>
-            <button type="submit">发送测试</button>
+            <label class="test-body" for="tBody">正文<textarea id="tBody" rows="2" maxlength="2000">看到通知说明推送链路正常</textarea></label>
+            <button class="test-submit" type="submit">发送测试</button>
           </form>
           <p id="testMsg" class="msg" role="status"></p>
         </section>
@@ -719,6 +743,7 @@ tbody tr:last-child td{border-block-end:0}
           <div class="section-bar">
             <h2 id="upgradeReportsTitle">升级计划与执行反馈</h2>
             <div class="section-actions">
+              <small id="upgradeFreshness" class="freshness">尚未更新</small>
               <button id="upgradeRefresh" class="secondary" type="button">刷新状态</button>
             </div>
           </div>
