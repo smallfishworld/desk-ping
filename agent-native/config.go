@@ -29,14 +29,15 @@ const (
 )
 
 type config struct {
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Duration     int    `json:"durationSec"`
-	Sound        bool   `json:"sound"`
-	SystemNotify *bool  `json:"systemNotify,omitempty"`
-	HistoryDays  *int   `json:"historyDays,omitempty"`
-	PolicyRev    int64  `json:"policyRev,omitempty"`
-	TrustCode    string `json:"-"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Duration      int    `json:"durationSec"`
+	Sound         bool   `json:"sound"`
+	SystemNotify  *bool  `json:"systemNotify,omitempty"`
+	HistoryDays   *int   `json:"historyDays,omitempty"`
+	PolicyRev     int64  `json:"policyRev,omitempty"`
+	PolicyDefault bool   `json:"policyDefault,omitempty"`
+	TrustCode     string `json:"-"`
 }
 
 func (c config) systemNotifyEnabled() bool {
@@ -131,7 +132,7 @@ func loadConfigFile(path string) (config, error) {
 			return base, errors.New("检测到旧版 TLS 或远程设置；没有自动改用明文。请按部署说明更新 config.json，或用新版同批工具重新生成 EXE")
 		case "allowhttplan":
 			return base, errors.New("检测到旧版 allowHttpLan；请从 config.json 删除该字段。客户端只连接本机或可信的 IPv4 私网")
-		case "host", "port", "durationsec", "sound", "systemnotify", "historydays", "policyrev":
+		case "host", "port", "durationsec", "sound", "systemnotify", "historydays", "policyrev", "policydefault":
 			if bytes.Equal(value, []byte("null")) || seen[key] {
 				return base, errors.New("配置字段不能重复或为 null")
 			}
@@ -148,9 +149,6 @@ func loadConfigFile(path string) (config, error) {
 		return base, errors.New("本地配置的字段类型不正确")
 	}
 	local.Host = strings.TrimSpace(local.Host)
-	if seen["host"] && local.Host == "" {
-		return base, errors.New("设置或覆盖网关时 host 不能为空")
-	}
 	if local.HistoryDays != nil && (*local.HistoryDays < minHistoryDays || *local.HistoryDays > maxHistoryDays) {
 		return base, errors.New("通知记录保留天数必须是 1–3650 的整数")
 	}
@@ -187,4 +185,28 @@ func readLimited(path string) ([]byte, error) {
 		return nil, errors.New("配置文件太大")
 	}
 	return raw, err
+}
+
+// Commit effective policy before changing the revision or pruning local history.
+func commitClientPolicy(current config, personal bool, p clientPolicy, persist func(config) error) (config, bool, error) {
+	if !p.valid() || personal && (!p.Force || p.Rev <= current.PolicyRev) {
+		return current, false, nil
+	}
+	next := current
+	next.Duration, next.Sound = p.DurationSec, p.Sound
+	next.SystemNotify, next.HistoryDays = &p.SystemNotify, &p.HistoryDays
+	next.PolicyRev = p.Rev
+	next.PolicyDefault = !personal
+	if samePolicySnapshot(current, next) {
+		return current, false, nil
+	}
+	if err := persist(next); err != nil {
+		return current, false, err
+	}
+	return next, true, nil
+}
+func samePolicySnapshot(a, b config) bool {
+	return a.PolicyRev == b.PolicyRev && a.PolicyDefault == b.PolicyDefault &&
+		a.Duration == b.Duration && a.Sound == b.Sound && a.systemNotifyEnabled() == b.systemNotifyEnabled() &&
+		a.historyRetentionDays() == b.historyRetentionDays()
 }

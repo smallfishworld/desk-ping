@@ -68,6 +68,7 @@ export const UPGRADE_ARCHES = ['amd64', '386'] as const;
 export type UpgradeArch = typeof UPGRADE_ARCHES[number];
 
 export const UPGRADE_STATUSES = [
+  'staged',
   'applied',
   'already_current',
   'download_failed',

@@ -114,7 +114,9 @@ func savePreferences(path string, cfg config) error {
 		"systemNotify": cfg.systemNotifyEnabled(),
 		"historyDays":  days,
 	}
-	if cfg.Host != "" {
+	if cfg.PolicyDefault {
+		prefs["policyDefault"] = true
+	} else {
 		prefs["host"], prefs["port"] = cfg.Host, cfg.Port
 	}
 	if cfg.PolicyRev > 0 {
@@ -125,4 +127,17 @@ func savePreferences(path string, cfg config) error {
 		return err
 	}
 	return atomicWrite(path, data)
+}
+
+// A later read or clear wins over a failed older mirror batch.
+func mergeFailedMirrorOps(later, failed map[string]*notice) map[string]*notice {
+	if later == nil {
+		later = make(map[string]*notice)
+	}
+	for tag, n := range failed {
+		if _, exists := later[tag]; !exists {
+			later[tag] = n
+		}
+	}
+	return later
 }

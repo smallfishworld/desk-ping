@@ -577,6 +577,7 @@ tbody tr:last-child td{border-block-end:0}
                   <button id="testInboxClear" class="danger" type="button">清空</button>
                 </div>
               </div>
+              <p id="testInboxMsg" class="msg" role="status" aria-live="polite"></p>
               <div id="testInbox" class="inbox-list" tabindex="0" role="region" aria-labelledby="testInboxTitle"></div>
             </section>
           </div>

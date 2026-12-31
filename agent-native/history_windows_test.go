@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
-	"os"
-	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWindowsEncryptedInboxRestart(t *testing.T) {
@@ -151,6 +152,17 @@ func TestNativePanelsAndPreferences(t *testing.T) {
 	if ui.pref.Duration != 20 {
 		t.Fatalf("duplicate forced rev should not re-override: %+v", ui.pref)
 	}
+	oldPath := ui.prefsPath
+	ui.prefsPath = t.TempDir()
+	ui.applyClientPolicy(clientPolicy{Rev: 13, DurationSec: 15, HistoryDays: 60, Force: true})
+	if ui.cfg.PolicyRev != 12 || ui.pendingPolicy == nil {
+		t.Fatal("failed write advanced policy or did not schedule retry")
+	}
+	ui.prefsPath = oldPath
+	ui.applyClientPolicy(*ui.pendingPolicy)
+	if ui.cfg.PolicyRev != 13 || ui.pref.Duration != 15 || ui.pendingPolicy != nil {
+		t.Fatal("retry failed to apply persisted policy")
+	}
 }
 
 func TestWindowsInboxTrimUnderDPAPILimit(t *testing.T) {
@@ -159,7 +171,7 @@ func TestWindowsInboxTrimUnderDPAPILimit(t *testing.T) {
 	var h inbox
 	// 256 * 64 KiB = ~16 MiB (> 12 MiB maxHistoryRawBytes), should trim oldest tail cleanly
 	for i := 0; i < 256; i++ {
-		h.add(notice{ID: string(rune('a' + (i % 26))) + strings.Repeat("0", 4) + string(rune('0'+(i/26))), Body: payload})
+		h.add(notice{ID: string(rune('a'+(i%26))) + strings.Repeat("0", 4) + string(rune('0'+(i/26))), Body: payload})
 	}
 	if err := h.save(path); err != nil {
 		t.Fatalf("oversized inbox save failed: %v", err)
@@ -170,5 +182,42 @@ func TestWindowsInboxTrimUnderDPAPILimit(t *testing.T) {
 	}
 	if len(restored) == 0 || len(restored) >= 256 {
 		t.Fatalf("expected trimmed non-empty inbox (<256), got %d", len(restored))
+	}
+}
+
+func TestHistorySaveRetryAfterTemporaryFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.dat")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ui := &tray{ctx: ctx, historyPath: path, events: make(chan uiEvent, 8), history: inbox{{Notice: notice{ID: "A"}}}}
+	ui.startHistorySaver()
+	defer ui.flushHistory()
+	ui.scheduleHistorySave()
+	select {
+	case event := <-ui.events:
+		if event.historyErr == nil || !*event.historyErr {
+			t.Fatal(event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no write failure")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// No notification or UI action is needed to recover.
+	select {
+	case event := <-ui.events:
+		if event.historyErr == nil || *event.historyErr {
+			t.Fatal(event)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("automatic write recovery timed out")
+	}
+	h, err := loadHistory(path)
+	if err != nil || len(h) != 1 || h[0].Notice.ID != "A" {
+		t.Fatal(h, err)
 	}
 }

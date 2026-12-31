@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
 
 func TestReadBeforeMirrorWorkerConsumesSnapshot(t *testing.T) {
 	tr := &tray{mirrorReady: true, mirrorDesired: map[string]string{}, saveSig: make(chan struct{}, 1), pref: settings{SystemNotify: true}}
@@ -64,5 +68,68 @@ func TestMirrorSettingPermission(t *testing.T) {
 				t.Fatalf("allowed=%v want %v", got, tc.allowed)
 			}
 		})
+	}
+}
+
+func TestHistoryRetryRestoresMatchingMirrorKeepAndLatestProjection(t *testing.T) {
+	const a = "AAAAAAAAAAAAAAAA"
+	const b = "BBBBBBBBBBBBBBBB"
+	failed := inbox{{Notice: notice{ID: "a"}, ShellTag: a}}
+	oldKeep := map[string]struct{}{a: {}}
+	ops := map[string]*notice{a: {ID: "a"}}
+	tr := &tray{}
+	tr.requeueHistorySave(&failed, oldKeep, ops, true)
+	if tr.pendingSave != &failed || len(tr.pendingMirrorKeep) != 1 || !tr.mirrorReconcilePending {
+		t.Fatal("failed snapshot/keep not paired")
+	}
+	if _, ok := tr.pendingMirrorKeep[a]; !ok {
+		t.Fatal("keep omitted during retry")
+	}
+	var durable mirrorReconcileState
+	durable.saved(failed, oldKeep, errors.New("disk failure"))
+	if err := durable.run(func(inbox) error { t.Fatal("reconcile against failed snapshot"); return nil }); err == nil {
+		t.Fatal("failed write did not block reconciliation")
+	}
+	durable.saved(*tr.pendingSave, tr.pendingMirrorKeep, nil)
+	if err := durable.run(func(h inbox) error {
+		if mirrorStaleTag(h, mirrorGroup, a) {
+			t.Fatal("retry would remove A")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A newer read and newly arrived B must take precedence over the failed snapshot.
+	newer := inbox{{Notice: notice{ID: "b"}, ShellTag: b}, {Notice: notice{ID: "a"}, ShellTag: a, Read: true}}
+	tr.pendingSave = &newer
+	tr.pendingMirrorKeep = map[string]struct{}{b: {}}
+	tr.pendingMirror = map[string]*notice{a: nil, b: {ID: "b"}}
+	tr.requeueHistorySave(&failed, oldKeep, ops, false)
+	if tr.pendingSave != &newer || tr.pendingMirror[a] != nil {
+		t.Fatal("older retry replaced newer state")
+	}
+	durable.saved(*tr.pendingSave, tr.pendingMirrorKeep, nil)
+	if err := durable.run(func(h inbox) error {
+		if !mirrorStaleTag(h, mirrorGroup, a) || mirrorStaleTag(h, mirrorGroup, b) {
+			t.Fatal("newest state not used")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tr.historyPath = filepath.Join(t.TempDir(), "history")
+	if err := tr.clearHistoryFile(); err != nil {
+		t.Fatal(err)
+	}
+	tr.requeueHistorySave(&failed, oldKeep, ops, true)
+	if tr.pendingSave != nil || tr.pendingMirrorKeep != nil || tr.pendingMirror != nil {
+		t.Fatal("retry resurrected cleared history")
+	}
+	tr.mirrorClearPending = false
+	tr.pendingMirrorKeep = oldKeep
+	tr.historyLoadBlocked = true
+	tr.scheduleHistorySave()
+	if tr.pendingSave != nil || tr.pendingMirrorKeep != nil {
+		t.Fatal("blocked history published stale keep")
 	}
 }

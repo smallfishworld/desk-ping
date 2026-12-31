@@ -108,6 +108,27 @@ export class UpgradeStorage {
     }
   }
 
+  cleanupUnreferenced(referenced: ReadonlySet<string>, now = Date.now()): number {
+    if (!fs.existsSync(this.dir)) return 0;
+    let removed = 0;
+    for (const name of fs.readdirSync(this.dir)) {
+      const sha = name.match(/^([a-f0-9]{64})\.exe$/)?.[1];
+      const temp = /^\.[a-f0-9]{64}\.[a-f0-9-]{36}\.tmp$/.test(name);
+      if ((!sha && !temp) || (sha && referenced.has(sha))) continue;
+      const file = path.join(this.dir, name);
+      try {
+        const stat = fs.lstatSync(file);
+        // Grace period protects a newly staged file during an interrupted upload.
+        if (!stat.isFile() || now - stat.mtimeMs < 3600_000) continue;
+        fs.rmSync(file);
+        removed++;
+      } catch {
+        // An open file on Windows can be retried on the next maintenance pass.
+      }
+    }
+    return removed;
+  }
+
   remove(sha256: string): void {
     if (!isSha256Hex(sha256)) return;
     fs.rmSync(path.join(this.dir, `${sha256}.exe`), { force: true });

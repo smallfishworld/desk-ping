@@ -1,0 +1,5 @@
+- [x] Preserve canonical executable path during replacement/rollback, use independent self-copy helper.
+- [x] Reverify staged signed package and preserve embedded settings.
+- [x] Prevent overlapping helper handoffs in one agent process and clean temporary artifacts after initialization.
+- [x] Add deterministic file-state and staged cryptographic regression tests.
+- [ ] Execute Windows x86/x64 real process handoff and interruption acceptance (isolated fixture, not production).

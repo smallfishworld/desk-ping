@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -103,47 +104,137 @@ func mirrorFeedback(showAttempted bool, operationErr error) (string, bool) {
 	return "", showAttempted
 }
 
-// Only the saver owns these tombstones. Retry deletions without ever replaying Show.
+// Keep only the successfully saved tags still eligible for system mirroring.
+func mirrorRetainedDesired(h inbox, desired map[string]struct{}) inbox {
+	var retained inbox
+	for _, item := range h {
+		if _, ok := desired[item.ShellTag]; ok && !item.Read && validMirrorTag(item.ShellTag) {
+			retained = append(retained, item)
+		}
+	}
+	return retained
+}
+
+// A newer failed write invalidates the previous durable projection for cleanup.
+// Never treat a reconciliation against an older snapshot as completed.
+type mirrorReconcileState struct {
+	retained inbox
+	ready    bool
+}
+
+func (s *mirrorReconcileState) saved(retained inbox, desired map[string]struct{}, err error) {
+	if err != nil {
+		s.retained, s.ready = nil, false
+		return
+	}
+	s.retained, s.ready = mirrorRetainedDesired(retained, desired), true
+}
+
+func (s *mirrorReconcileState) run(reconcile func(inbox) error) error {
+	if !s.ready {
+		return errors.New("尚无最新的已保存通知记录")
+	}
+	return reconcile(s.retained)
+}
+
+// Reconciliation must never delete another application's group or a still-unread entry.
+func mirrorStaleTag(h inbox, group, tag string) bool {
+	if group != mirrorGroup || !validMirrorTag(tag) {
+		return false
+	}
+	i := h.mirrorIndex(tag)
+	return i < 0 || h[i].Read
+}
+
+// Only the saver owns these tombstones. Retry deletions without replaying Show.
+const (
+	maxMirrorCleanupTags = 512
+	mirrorCleanupBatch   = 32
+)
+
+var errMirrorReconcileMore = errors.New("仍有 Windows 通知待清理")
+
 type mirrorCleanup struct {
-	tags  map[string]struct{}
-	next  time.Time
-	delay time.Duration
-	err   error
+	tags      map[string]struct{}
+	reconcile bool
+	next      time.Time
+	delay     time.Duration
+	err       error
+}
+
+func (c *mirrorCleanup) postpone(now time.Time, err error) {
+	c.err = err
+	if c.next.IsZero() {
+		c.delay = time.Second
+		c.next = now.Add(c.delay)
+	}
+}
+
+func (c *mirrorCleanup) requireReconcile(now time.Time, err error) {
+	c.tags = nil
+	c.reconcile = true
+	c.postpone(now, err)
 }
 
 func (c *mirrorCleanup) remove(now time.Time, tag string, remove func(string) error) {
+	if c.reconcile {
+		return
+	}
 	if _, pending := c.tags[tag]; pending {
 		return
 	}
-	if err := remove(tag); err != nil {
-		if c.tags == nil {
-			c.tags = make(map[string]struct{})
+	if len(c.tags) == 0 {
+		err := remove(tag)
+		if err == nil {
+			return
 		}
-		c.tags[tag] = struct{}{}
-		c.err = err
-		if c.next.IsZero() {
-			c.delay = time.Second
-			c.next = now.Add(c.delay)
-		}
+		c.postpone(now, err)
 	}
+	if len(c.tags) >= maxMirrorCleanupTags {
+		c.requireReconcile(now, c.err)
+		return
+	}
+	if c.tags == nil {
+		c.tags = make(map[string]struct{})
+	}
+	c.tags[tag] = struct{}{}
 }
-func (c *mirrorCleanup) run(now time.Time, remove func(string) error) bool {
-	if len(c.tags) == 0 || now.Before(c.next) {
+
+func (c *mirrorCleanup) run(now time.Time, remove func(string) error, reconcile func() error) bool {
+	if (!c.reconcile && len(c.tags) == 0) || now.Before(c.next) {
 		return false
 	}
 	recovering := c.err != nil
-	for tag := range c.tags {
-		if err := remove(tag); err != nil {
-			c.err = err
-		} else {
-			delete(c.tags, tag)
+	var retryErr error
+	if c.reconcile {
+		retryErr = reconcile()
+		if retryErr == nil {
+			c.reconcile = false
+		}
+	} else {
+		n := 0
+		for tag := range c.tags {
+			if n >= mirrorCleanupBatch {
+				break
+			}
+			n++
+			if err := remove(tag); err != nil {
+				retryErr = err
+			} else {
+				delete(c.tags, tag)
+			}
 		}
 	}
-	if len(c.tags) == 0 {
+	if !c.reconcile && len(c.tags) == 0 {
 		*c = mirrorCleanup{}
 		return recovering
 	}
-	c.delay = min(time.Minute, max(time.Second, 2*c.delay))
+	if retryErr != nil && !errors.Is(retryErr, errMirrorReconcileMore) {
+		c.err = retryErr
+		c.delay = min(time.Minute, max(time.Second, 2*c.delay))
+	} else {
+		c.delay = time.Second
+	}
 	c.next = now.Add(c.delay)
 	return false
 }

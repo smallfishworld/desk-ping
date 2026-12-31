@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
+import { pipeline } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   isLoopback, isPrivateLanAddress, isRoutingIPv4, routingAddressAllowed, routingInterfaces, routingSocketIPv4,
@@ -41,6 +42,13 @@ const PRIORITIES: Priority[] = ['normal', 'high', 'critical'];
 const MAX_TITLE = 200;
 const MAX_BODY = 2000;
 const MAX_FRAME_BYTES = 64 * 1024;
+const MAX_WS_BUFFER_BYTES = 1024 * 1024;
+const MAX_ACKED_INITIALS_PER_PEER = 512;
+const MAX_SSE_BUFFER_BYTES = 1024 * 1024;
+const MAX_SSE_STREAMS = 64;
+const MAX_UPGRADE_DOWNLOADS = 16;
+const UPGRADE_IDLE_TIMEOUT_MS = 60_000;
+const MAX_UPGRADE_DOWNLOAD_MS = 15 * 60_000;
 
 interface AgentConn {
   ws: WebSocket;
@@ -52,7 +60,8 @@ interface AgentConn {
   ip: string;
   connectedAt: number;
   lastSeen: number;
-  retry: Map<string, { due: number; delay: number }>;
+  retry: Map<string, { due: number; delay: number; initial?: StoredMessage; acknowledged?: boolean }>;
+  acknowledgedInitials: number;
   routingSent: Set<number> | null;
   upgradeSent: Map<number, { version: string; arch: UpgradeArch }> | null;
 }
@@ -76,6 +85,8 @@ export class Gateway {
   private virtualInbox: Array<StoredMessage & { receivedAt: number }> = [];
   private activeLogins = 0;
   private activeUpgradeUploads = 0;
+  private readonly downloads = new Set<http.ServerResponse>();
+  private shutdownPromise?: Promise<void>;
   private stopping = false;
   private readonly routing: RoutingIdentity | null = null;
   private routingPort = 0;
@@ -121,14 +132,15 @@ export class Gateway {
     this.adminAuth = new AdminAuth(cfg.dataDir);
     this.management = new Management(this.store, cfg);
     const separateAdmin = cfg.adminPort !== undefined;
-    this.server = http.createServer((req, res) => this.handleHttp(req, res, separateAdmin ? 'api' : 'both'));
+    this.server = http.createServer((req, res) => this.httpBoundary(req, res, separateAdmin ? 'api' : 'both'));
     this.server.requestTimeout = 30_000;
     this.server.headersTimeout = 15_000;
     if (separateAdmin) {
-      this.adminServer = http.createServer((req, res) => this.handleHttp(req, res, 'admin'));
+      this.adminServer = http.createServer((req, res) => this.httpBoundary(req, res, 'admin'));
       this.adminServer.headersTimeout = 15_000;
+      this.adminServer.requestTimeout = 30_000;
     }
-    this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: MAX_FRAME_BYTES });
+    this.wsServer = new WebSocketServer({ noServer: true, path: '/ws', maxPayload: MAX_FRAME_BYTES, autoPong: false });
     this.server.on('upgrade', (req, socket, head) => {
       if (this.stopping || req.headers.origin !== undefined || !isDirectPrivateRequest(req)) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -175,43 +187,87 @@ export class Gateway {
         this.logger.warn(this.discoveryError);
       }
     }
-    this.heartbeatTimer = setInterval(() => this.heartbeatTick(), this.cfg.heartbeatSec * 1000);
-    this.retryTimer = setInterval(() => this.retryPending(), 5000);
-    this.purgeTimer = setInterval(() => this.retentionTick(), 3600_000);
-    this.retentionTick();
+    this.heartbeatTimer = setInterval(() => this.runSafe('heartbeat', () => this.heartbeatTick()), this.cfg.heartbeatSec * 1000);
+    this.retryTimer = setInterval(() => this.runSafe('retry', () => this.retryPending()), 5000);
+    this.purgeTimer = setInterval(() => this.runSafe('retention', () => this.retentionTick()), 3600_000);
+    this.runSafe('retention', () => this.retentionTick());
     if (this.adminAuth.generatedInitialPassword) {
       this.logger.warn(`首次启动：管理员初始密码已生成并保存到 ${this.adminAuth.initialPasswordPath}，登录管理界面后须立即修改`);
     }
     return port;
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return this.shutdownPromise ??= this.shutdown();
+  }
+
+  private async shutdown(): Promise<void> {
     this.stopping = true;
     this.routingAbort.abort();
     this.stopDiscovery?.();
-    for (const res of this.streams) res.end();
+    for (const res of this.streams) {
+      if (res.writableNeedDrain) res.destroy();
+      else res.end();
+    }
+    for (const res of this.downloads) res.destroy();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.retryTimer) clearInterval(this.retryTimer);
     if (this.purgeTimer) clearInterval(this.purgeTimer);
     for (const set of this.agents.values()) for (const a of set) a.ws.terminate();
     for (const client of this.wsServer.clients) client.terminate();
     await new Promise<void>((resolve) => this.wsServer.close(() => resolve()));
-    await new Promise<void>((resolve) => this.server.close(() => resolve()));
-    if (this.adminServer) {
-      await new Promise<void>((resolve) => this.adminServer!.close(() => resolve()));
-    }
+    const closeHttp = (server: http.Server) => new Promise<void>(resolve => {
+      // Let healthy SSE/HTTP clients observe a normal EOF; bound shutdown for stalled sockets.
+      const deadline = setTimeout(() => server.closeAllConnections(), 2000);
+      server.close(() => { clearTimeout(deadline); resolve(); });
+    });
+    await Promise.all([closeHttp(this.server), ...(this.adminServer ? [closeHttp(this.adminServer)] : [])]);
     this.store.close();
   }
 
   private retentionTick(): void {
-    const purged = this.store.purgeExpired(Date.now());
+    const purged = this.runSafe('purge expired', () => this.store.purgeExpired(Date.now())) ?? 0;
     for (const [ip, a] of this.attempts) if (a.until <= Date.now()) this.attempts.delete(ip);
-    this.store.cleanupAudit(this.management.policy.auditRetentionDays);
-    const histRemoved = this.store.cleanupHistory(this.cfg.historyRetentionDays);
-    const logRemoved = this.logger.cleanup(this.cfg.logRetentionDays);
-    if (purged || histRemoved || logRemoved) {
-      this.logger.info(`自动清理：过期队列 ${purged} 条，推送记录 ${histRemoved} 条，日志文件 ${logRemoved} 个`);
+    this.runSafe('cleanup audit', () => this.store.cleanupAudit(this.management.policy.auditRetentionDays));
+    const histRemoved = this.runSafe('cleanup history', () => this.store.cleanupHistory(this.cfg.historyRetentionDays)) ?? 0;
+    const logRemoved = this.runSafe('cleanup logs', () => this.logger.cleanup(this.cfg.logRetentionDays)) ?? 0;
+    const upgradesRemoved = this.runSafe('cleanup upgrade files', () =>
+      this.upgradeStorage.cleanupUnreferenced(new Set(this.store.listUpgradePackages().map(p => p.sha256)))) ?? 0;
+    if (purged || histRemoved || logRemoved || upgradesRemoved) {
+      this.logger.info(`自动清理：过期队列 ${purged} 条，推送记录 ${histRemoved} 条，日志文件 ${logRemoved} 个，孤立升级文件 ${upgradesRemoved} 个`);
     }
+  }
+
+  private runSafe<T>(operation: string, fn: () => T): T | undefined {
+    try { return fn(); } catch (err) {
+      this.logger.error(`${operation} 失败：${(err as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private audit(event: string, detail: string): void {
+    this.runSafe('audit ' + event, () => this.store.audit(event, detail));
+  }
+
+  private httpError(res: http.ServerResponse, err: unknown): void {
+    this.logger.error('HTTP 请求失败：' + (err as Error).message);
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) res.destroy();
+    else json(res, 503, { error: '网关暂时无法处理请求，请检查存储和网络后重试' });
+  }
+
+  private httpBoundary(req: http.IncomingMessage, res: http.ServerResponse, mode: 'api' | 'admin' | 'both'): void {
+    try { this.handleHttp(req, res, mode); }
+    catch (err) { this.httpError(res, err); }
+  }
+
+  private readBody(req: http.IncomingMessage, res: http.ServerResponse,
+      callback: (err: Error | null, body: string) => unknown): void {
+    readBody(req, (err, body) => {
+      if (res.destroyed || res.writableEnded || this.stopping) return;
+      try { void Promise.resolve(callback(err, body)).catch(e => this.httpError(res, e)); }
+      catch (e) { this.httpError(res, e); }
+    });
   }
 
   onlineCount(): number {
@@ -287,7 +343,7 @@ export class Gateway {
       error: '仅本机监听时不支持签名路由。',
     });
     res.setHeader('cache-control', 'no-store');
-    readBody(req, (err, body) => {
+    this.readBody(req, res, (err, body) => {
       if (err || body.length > 1024) return json(res, 400, { error: '请求过大或无效' });
       if (!this.checkAdmin(req, res)) return;
       let input: unknown;
@@ -316,7 +372,7 @@ export class Gateway {
         if (this.stopping || res.destroyed) return;
         if (!this.checkAdmin(req, res)) return;
         if (!verified) {
-          this.store.audit('routing_preflight_failed', host + ':' + port);
+          this.audit('routing_preflight_failed', host + ':' + port);
           return json(res, 409, { error: '目标无法连接、未启用签名路由，或签名身份不同' });
         }
         if (!publish) return json(res, 200, { ok: true, host, port });
@@ -329,7 +385,7 @@ export class Gateway {
           for (const agent of set) if (this.sendRoutingPlan(agent, plan)) eligible++;
         }
         const audience = targetUid || targetMachine ? JSON.stringify({ targetUid, targetMachine }) : 'all';
-        this.store.audit('routing_migration', '#' + plan.sequence + ' ' + host + ':' + port + ' target=' + audience + ' eligible=' + eligible);
+        this.audit('routing_migration', '#' + plan.sequence + ' ' + host + ':' + port + ' target=' + audience + ' eligible=' + eligible);
         json(res, 200, { sequence: plan.sequence, eligible, latest: publicRoutingPlan(plan) });
       })().catch(() => {
         if (!this.stopping && !res.destroyed && !res.headersSent) json(res, 500, { error: '签名迁移暂无法保存或验证' });
@@ -341,7 +397,7 @@ export class Gateway {
   private sendRoutingPlan(agent: AgentConn, plan: RoutingMigration): boolean {
     const sent = agent.routingSent;
     if (!sent || agent.ws.readyState !== WebSocket.OPEN || !matchesRoutingPlan(plan, agent.username, agent.machine)) return false;
-    send(agent.ws, plan);
+    if (!send(agent.ws, plan)) return false;
     sent.add(plan.sequence);
     if (sent.size > 32) sent.delete(sent.values().next().value!);
     return true;
@@ -352,7 +408,7 @@ export class Gateway {
     if (!sent || agent.ws.readyState !== WebSocket.OPEN || !matchesUpgradePlan(plan, agent.username, agent.machine, agent.arch)) {
       return false;
     }
-    send(agent.ws, plan);
+    if (!send(agent.ws, plan)) return false;
     sent.set(plan.sequence, { version: plan.version, arch: plan.arch });
     if (sent.size > 32) sent.delete(sent.keys().next().value!);
     return true;
@@ -396,6 +452,11 @@ export class Gateway {
     if (stat.size !== pkg.size) {
       return json(res, 409, { error: 'upgrade package corrupted on disk' });
     }
+    if (this.downloads.size >= MAX_UPGRADE_DOWNLOADS) {
+      res.setHeader('retry-after', '5');
+      return json(res, 429, { error: 'upgrade downloads busy; retry later' });
+    }
+    this.downloads.add(res);
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'content-length': String(stat.size),
@@ -404,13 +465,16 @@ export class Gateway {
       'x-content-type-options': 'nosniff',
     });
     const stream = fs.createReadStream(filePath);
-    stream.on('error', () => {
-      if (!res.destroyed) res.destroy();
+    const abort = () => { stream.destroy(); res.destroy(); };
+    const deadline = setTimeout(abort, MAX_UPGRADE_DOWNLOAD_MS);
+    res.setTimeout(UPGRADE_IDLE_TIMEOUT_MS, abort);
+    res.once('close', () => { if (!res.writableFinished) stream.destroy(); });
+    pipeline(stream, res, () => {
+      clearTimeout(deadline);
+      res.setTimeout(0);
+      res.off('timeout', abort);
+      this.downloads.delete(res);
     });
-    res.on('close', () => {
-      if (!res.writableEnded) stream.destroy();
-    });
-    stream.pipe(res);
   }
 
   private handleUpgradeUpload(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
@@ -447,6 +511,9 @@ export class Gateway {
         if (this.stopping || res.destroyed || !this.checkAdmin(req, res)) return;
         const inspected = inspectUpgradeBinary(body);
         if (!inspected.ok) return json(res, 400, { error: inspected.error });
+        const existed = this.upgradeStorage.filePath(inspected.sha256) !== null ||
+          this.store.findUpgradePackageBySha256(inspected.sha256) !== null;
+        let metadataCommitted = false;
         try {
           this.upgradeStorage.save(inspected.sha256, body);
           const pkg = {
@@ -458,16 +525,22 @@ export class Gateway {
             uploadedAt: Date.now(),
           };
           const { previousSha256ToDelete } = this.store.upsertUpgradePackage(pkg);
+          metadataCommitted = true;
           if (previousSha256ToDelete) {
-            this.upgradeStorage.remove(previousSha256ToDelete);
+            this.runSafe('remove old upgrade', () => this.upgradeStorage.remove(previousSha256ToDelete));
           }
-          this.store.audit('upgrade_upload', `${pkg.version} ${pkg.arch} sha256=${pkg.sha256.slice(0, 12)} size=${pkg.size}`);
+          this.audit('upgrade_upload', `${pkg.version} ${pkg.arch} sha256=${pkg.sha256.slice(0, 12)} size=${pkg.size}`);
           this.logger.info(`已上传客户端升级包 version=${pkg.version} arch=${pkg.arch} size=${pkg.size}`);
           json(res, 200, { package: pkg });
         } catch {
+          if (!metadataCommitted && !existed) {
+            this.runSafe('remove uncommitted upgrade', () => this.upgradeStorage.remove(inspected.sha256));
+          }
           this.logger.error('保存客户端升级包失败；请检查数据目录权限');
-          json(res, 500, { error: '保存升级包失败，请检查网关数据目录权限' });
+          json(res, 503, { error: '保存升级包失败，请检查网关数据目录权限' });
         }
+      } catch (err) {
+        this.httpError(res, err);
       } finally {
         this.activeUpgradeUploads--;
       }
@@ -476,7 +549,7 @@ export class Gateway {
 
   private handleUpgradeDelete(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.setHeader('cache-control', 'no-store');
-    readBody(req, (err, body) => {
+    this.readBody(req, res, (err, body) => {
       if (err || body.length > 1024) return json(res, 400, { error: '请求过大或无效' });
       if (!this.checkAdmin(req, res)) return;
       let input: unknown;
@@ -487,8 +560,8 @@ export class Gateway {
       try {
         const result = this.store.deleteUpgradePackage(version, input.arch);
         if (!result.removed) return json(res, 404, { error: '未找到该升级包' });
-        if (!result.stillReferencedSha256) this.upgradeStorage.remove(result.removed.sha256);
-        this.store.audit('upgrade_delete', `${version} ${input.arch}`);
+        if (!result.stillReferencedSha256) this.runSafe('remove upgrade', () => this.upgradeStorage.remove(result.removed!.sha256));
+        this.audit('upgrade_delete', `${version} ${input.arch}`);
         this.logger.info(`已删除客户端升级包 version=${version} arch=${input.arch}`);
         json(res, 200, { ok: true });
       } catch {
@@ -503,7 +576,7 @@ export class Gateway {
       return json(res, 403, { error: '仅本机监听未启用签名身份时，不允许下发自动升级。' });
     }
     res.setHeader('cache-control', 'no-store');
-    readBody(req, (err, body) => {
+    this.readBody(req, res, (err, body) => {
       if (err || body.length > 2048) return json(res, 400, { error: '请求过大或无效' });
       if (!this.checkAdmin(req, res)) return;
       let input: unknown;
@@ -574,7 +647,7 @@ export class Gateway {
         }
       }
       const audience = targetUid || targetMachine ? JSON.stringify({ targetUid, targetMachine }) : 'all';
-      this.store.audit(
+      this.audit(
         'client_upgrade',
         `version=${version} arches=${packages.map(p => p.arch).join(',')} target=${audience} eligible=${eligible}`,
       );
@@ -635,9 +708,9 @@ export class Gateway {
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/discovery') {
       if (!this.checkAdmin(req, res)) return;
       res.setHeader('cache-control', 'no-store');
-      return readBody(req, (err, body) => {
+      return this.readBody(req, res, (err, body) => {
         if (err) return json(res, 400, {error: err.message});
-        if (this.checkAdmin(req, res)) void this.configureDiscovery(req, res, body);
+        if (this.checkAdmin(req, res)) return this.configureDiscovery(req, res, body);
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/routing') {
@@ -670,7 +743,7 @@ export class Gateway {
       if (!this.checkAdmin(req, res)) return;
       res.setHeader('cache-control', 'no-store');
       const cleared = this.store.cancelUpgradePlans();
-      this.store.audit('upgrade_cancel', `cleared=${cleared}`);
+      this.audit('upgrade_cancel', `cleared=${cleared}`);
       return json(res, 200, { cleared });
     }
     if (req.method === 'GET' && url.pathname === '/admin/app.js') {
@@ -687,7 +760,7 @@ export class Gateway {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/login') {
-      return readBody(req, async (err, body) => {
+      return this.readBody(req, res, async (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let password = '';
         try {
@@ -716,9 +789,10 @@ export class Gateway {
         } finally {
           this.activeLogins--;
         }
+        if (this.stopping || res.destroyed) return;
         if (!result) {
           this.logger.warn(`管理员登录失败 ip=${req.socket.remoteAddress ?? ''}`);
-          this.store.audit('admin_login_failed', req.socket.remoteAddress ?? '');
+          this.audit('admin_login_failed', req.socket.remoteAddress ?? '');
           return setTimeout(() => json(res, 401, { error: '密码不正确' }), 500);
         }
         this.logger.info('管理员登录成功');
@@ -740,7 +814,7 @@ export class Gateway {
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/change-password') {
       if (!this.checkAdmin(req, res, true)) return;
-      return readBody(req, async (err, body) => {
+      return this.readBody(req, res, async (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let newPassword = '';
         try {
@@ -759,32 +833,42 @@ export class Gateway {
         } catch {
           return json(res, 503, { error: '暂时无法修改密码' });
         }
+        if (this.stopping || res.destroyed) return;
         for (const stream of this.streams) stream.end();
         this.logger.info('管理员密码已修改，初始密码文件已删除');
-        this.store.audit('admin_password_changed', '');
+        this.audit('admin_password_changed', '');
         json(res, 200, { ok: true });
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/logs/stream') {
       const token = url.searchParams.get('token') ?? '';
       if (this.adminAuth.mustChange || !this.adminAuth.checkToken(token)) return json(res, 401, { error: 'unauthorized' });
+      if (this.streams.size >= MAX_SSE_STREAMS)
+        return json(res, 429, { error: '实时日志连接过多，请稍后重试' });
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
       });
       this.streams.add(res);
+      const write = (chunk: string): void => {
+        if (res.writableEnded || res.destroyed) return;
+        if (res.writableLength + Buffer.byteLength(chunk) > MAX_SSE_BUFFER_BYTES) {
+          res.destroy();
+          return;
+        }
+        res.write(chunk);
+      };
       const sendEntry = (e: LogEntry): void => {
         if (res.writableEnded || res.destroyed) return;
         if (!this.adminAuth.checkToken(token)) { res.end(); return; }
-        res.write(`data: ${JSON.stringify(e)}\n\n`);
+        write(`data: ${JSON.stringify(e)}\n\n`);
       };
-      for (const e of this.logger.recent(200)) sendEntry(e);
       const onEntry = (e: LogEntry): void => sendEntry(e);
       this.logger.on('entry', onEntry);
       const keepAlive = setInterval(() => {
         if (res.writableEnded || res.destroyed) return;
-        if (this.adminAuth.checkToken(token)) res.write(': ping\n\n');
+        if (this.adminAuth.checkToken(token)) write(': ping\n\n');
         else res.end();
       }, 25000);
       res.on('close', () => {
@@ -792,6 +876,7 @@ export class Gateway {
         this.logger.off('entry', onEntry);
         clearInterval(keepAlive);
       });
+      for (const e of this.logger.recent(200)) sendEntry(e);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/v1/admin/history') {
@@ -816,7 +901,7 @@ export class Gateway {
         apps: this.management.list() });
       if (req.method === 'GET') return json(res, 200, apps ? { apps: this.management.list() } : settings());
       if (req.method !== 'POST') return json(res, 405, { error: 'method' });
-      return readBody(req, (err, body) => {
+      return this.readBody(req, res, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         if (!this.checkAdmin(req, res)) return;
         let data: unknown;
@@ -872,14 +957,15 @@ export class Gateway {
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/api-test') {
       if (!this.checkAdmin(req, res)) return;
       res.setHeader('cache-control', 'no-store');
-      return readBody(req, (err, body) => {
+      return this.readBody(req, res, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
-        let payload: { apiKey?: string; receiverUid?: string; title?: string; body?: string; level?: Level };
+        let payload: unknown;
         try {
           payload = body.trim() ? JSON.parse(body) : {};
         } catch {
           return json(res, 400, { error: 'bad json' });
         }
+        if (!isRecord(payload)) return json(res, 400, { error: 'body must be a JSON object' });
         const receiverUid = (typeof payload.receiverUid === 'string' && payload.receiverUid.trim())
           ? payload.receiverUid.trim()
           : this.management.policy.testUser;
@@ -888,7 +974,7 @@ export class Gateway {
           ? payload.title.trim()
           : 'DeskPing API 可达性测试';
         const msgBody = typeof payload.body === 'string' ? payload.body : '此消息由管理后台 API 可达性测试发出';
-        const level: Level = payload.level && LEVELS.includes(payload.level) ? payload.level : 'info';
+        const level: Level = typeof payload.level === 'string' && LEVELS.includes(payload.level as Level) ? payload.level as Level : 'info';
         const probeHost = this.cfg.host === '0.0.0.0' ? '127.0.0.1' : this.cfg.host;
         const apiBase = `http://${probeHost}:${this.routingPort}`;
         void (async () => {
@@ -920,12 +1006,12 @@ export class Gateway {
           if (!res.destroyed && !res.headersSent) {
             json(res, 200, { apiBase, apiPort: this.routingPort, receiverUid, health, notify });
           }
-        })();
+        })().catch(err => this.httpError(res, err));
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/v1/admin/test-notify') {
       if (!this.checkAdmin(req, res)) return;
-      return readBody(req, (err, body) => {
+      return this.readBody(req, res, (err, body) => {
         if (err) return json(res, 400, { error: err.message });
         let item: NotifyItem;
         try {
@@ -952,9 +1038,9 @@ export class Gateway {
         if (frameTooLarge(msg)) return json(res, 400, { error: 'notification exceeds 64 KiB' });
         if (!this.store.accept(msg, this.cfg.maxQueuePerUser, false))
           return json(res, 409, { error: 'queue full for receiver' });
-        const virtualHit = this.receiveVirtualTest(msg);
         this.deliver(msg);
-        this.store.audit('test_notify', `${receiver}: ${item.title}`);
+        const virtualHit = this.receiveVirtualTest(msg);
+        this.audit('test_notify', `${receiver}: ${item.title}`);
         this.logger.info(`管理界面测试通知 receiver=${receiver} title=${item.title}`);
         json(res, 200, { online: virtualHit || (this.agents.get(receiver)?.size ?? 0) > 0, virtual: virtualHit });
       });
@@ -971,20 +1057,22 @@ export class Gateway {
   private handleNotify(req: http.IncomingMessage, res: http.ServerResponse): void {
     const app = this.appForKey(req);
     if (!app) {
-      this.store.audit('notify_auth_failed', req.socket.remoteAddress ?? '');
+      this.audit('notify_auth_failed', req.socket.remoteAddress ?? '');
       return json(res, 401, { error: 'invalid api key' });
     }
-    readBody(req, (err, body) => {
+    this.readBody(req, res, (err, body) => {
       if (err) return json(res, 400, { error: err.message });
       let items: NotifyItem[];
       try {
-        const parsed = JSON.parse(body) as { items?: NotifyItem[] };
-        if (!Array.isArray(parsed.items)) throw new Error('items must be an array');
+        const parsed: unknown = JSON.parse(body);
+        if (!isRecord(parsed) || !Array.isArray(parsed.items)) throw new Error('items must be an array');
         items = parsed.items;
       } catch (e) {
         return json(res, 400, { error: `bad request: ${(e as Error).message}` });
       }
       const rejected: { index: number; reason: string }[] = [];
+      let storageFailures = 0;
+      let accepted = 0;
       const now = Date.now();
       items.forEach((item, index) => {
         const reason = validateItem(item);
@@ -1011,8 +1099,16 @@ export class Gateway {
         }
         const isVirtual = this.isTestUser(receiver);
         const suppress = !isVirtual && this.cfg.suppressSuccess && msg.level === 'success' && msg.priority === 'normal';
-        if (!this.store.accept(msg, this.cfg.maxQueuePerUser, suppress)) {
-          rejected.push({ index, reason: 'queue full for receiver' });
+        try {
+          if (!this.store.accept(msg, this.cfg.maxQueuePerUser, suppress)) {
+            rejected.push({ index, reason: 'queue full for receiver' });
+            return;
+          }
+          accepted++;
+        } catch (err) {
+          this.logger.error('notification storage unavailable: ' + (err as Error).message);
+          storageFailures++;
+          rejected.push({ index, reason: 'storage unavailable; retry this item' });
           return;
         }
         if (suppress) {
@@ -1020,8 +1116,8 @@ export class Gateway {
           return;
         }
         if (isVirtual) {
-          this.receiveVirtualTest(msg);
           this.deliver(msg);
+          this.receiveVirtualTest(msg);
           this.logger.info(`虚拟测试用户已接收推送 app=${app} receiver=${receiver} title=${item.title}`);
           return;
         }
@@ -1029,7 +1125,8 @@ export class Gateway {
         this.logger.info(`推送入队 app=${app} receiver=${receiver} title=${item.title}`);
       });
       // Hub v0.2.8 读取 message；保留 reason 兼容已有调用方。
-      json(res, 200, { rejected: rejected.map((entry) => ({ ...entry, message: entry.reason })) });
+      json(res, storageFailures > 0 && accepted === 0 ? 503 : 200,
+        { rejected: rejected.map((entry) => ({ ...entry, message: entry.reason })) });
     });
   }
 
@@ -1065,133 +1162,147 @@ export class Gateway {
     }, 10_000);
 
     ws.on('error', () => ws.terminate());
+    ws.on('ping', data => {
+      // ws automatic protocol PONG would bypass the application-frame buffer cap.
+      writeBounded(ws, data.length, callback => ws.pong(data, false, callback));
+    });
     ws.on('message', (data, isBinary) => {
-      if (isBinary) return;
-      let msg: AgentMessage;
       try {
-        msg = JSON.parse(data.toString()) as AgentMessage;
-      } catch {
-        return;
-      }
-      if (!msg || typeof msg !== 'object' || msg.v !== PROTOCOL_VERSION || typeof msg.type !== 'string') {
-        ws.close(4002, 'invalid protocol message');
-        return;
-      }
-      if (!conn) {
-        if ((msg as {type:string}).type === 'probe') {
-          ws.send(JSON.stringify({ type: 'deskping_ready', v: PROTOCOL_VERSION }));
+        if (isBinary) return;
+        let msg: AgentMessage;
+        try {
+          msg = JSON.parse(data.toString()) as AgentMessage;
+        } catch {
           return;
         }
-        if (msg.type === 'routing_verify') {
-          const host = routingSocketIPv4(req.socket.localAddress);
-          if (!this.routing || !routingAddressAllowed(this.cfg, host) || routingVerified ||
-              !isRoutingNonce(msg.nonce)) {
-            ws.close(4002, 'routing verification not available');
+        if (!msg || typeof msg !== 'object' || msg.v !== PROTOCOL_VERSION || typeof msg.type !== 'string') {
+          ws.close(4002, 'invalid protocol message');
+          return;
+        }
+        if (!conn) {
+          if ((msg as {type:string}).type === 'probe') {
+            sendFrame(ws, JSON.stringify({ type: 'deskping_ready', v: PROTOCOL_VERSION }));
             return;
           }
-          if (msg.migration !== undefined) {
-            if (!this.routing.verifyMigration(msg.migration, host, this.routingPort)) {
-              ws.close(4002, 'invalid routing migration history');
+          if (msg.type === 'routing_verify') {
+            const host = routingSocketIPv4(req.socket.localAddress);
+            if (!this.routing || !routingAddressAllowed(this.cfg, host) || routingVerified ||
+                !isRoutingNonce(msg.nonce)) {
+              ws.close(4002, 'routing verification not available');
               return;
             }
-            try {
-              this.store.raiseRoutingFloor(msg.migration.sequence);
-            } catch {
-              this.logger.error('无法保存签名迁移序号；请检查网关数据目录');
-              ws.close(1011, 'routing storage unavailable');
-              return;
+            if (msg.migration !== undefined) {
+              if (!this.routing.verifyMigration(msg.migration, host, this.routingPort)) {
+                ws.close(4002, 'invalid routing migration history');
+                return;
+              }
+              try {
+                this.store.raiseRoutingFloor(msg.migration.sequence);
+              } catch {
+                this.logger.error('无法保存签名迁移序号；请检查网关数据目录');
+                ws.close(1011, 'routing storage unavailable');
+                return;
+              }
             }
+            routingVerified = send(ws, this.routing.proof('identity', msg.nonce, host, this.routingPort));
+            return;
           }
-          send(ws, this.routing.proof('identity', msg.nonce, host, this.routingPort));
-          routingVerified = true;
-          return;
-        }
-        if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
-            [msg.machine, msg.platform, msg.agentVersion, msg.arch].some((v) => v !== undefined && typeof v !== 'string')) {
-          ws.close(4002, 'first message must be register');
-          return;
-        }
-        clearTimeout(registerTimeout);
-        const username = msg.username.trim().toLowerCase();
-        const arch = isUpgradeArch(msg.arch) ? msg.arch : '';
-        conn = {
-          ws,
-          username,
-          machine: msg.machine ?? '',
-          platform: msg.platform ?? '',
-          arch,
-          agentVersion: msg.agentVersion ?? '',
-          ip: req.socket.remoteAddress ?? '',
-          connectedAt: Date.now(),
-          lastSeen: Date.now(),
-          retry: new Map(),
-          routingSent: routingVerified ? new Set<number>() : null,
-          upgradeSent: routingVerified ? new Map() : null,
-        };
-        if (!this.agents.has(username)) this.agents.set(username, new Set());
-        this.agents.get(username)!.add(conn);
-        this.logger.info(`agent 注册 ${username}@${conn.machine} ip=${conn.ip}`);
-        this.store.audit(
-          'register',
-          `${username}@${conn.machine} platform=${msg.platform ?? ''}${arch ? '/' + arch : ''} agent=${msg.agentVersion ?? ''} ip=${req.socket.remoteAddress ?? ''}`,
-        );
-        send(ws, {
-          type: 'registered',
-          v: PROTOCOL_VERSION,
-          serverTime: Date.now(),
-          heartbeatSec: this.cfg.heartbeatSec,
-          clientPolicy: this.currentClientPolicy(),
-        });
-        if (routingVerified) {
-          const uid = normalizeRoutingLabel(username);
-          const machine = normalizeRoutingLabel(conn.machine);
-          let sentMigration = false;
-          if (uid && machine !== null) {
-            const plan = this.store.nextRoutingPlan(uid, machine);
-            if (plan) sentMigration = this.sendRoutingPlan(conn, plan);
-            if (!sentMigration && isUpgradeArch(conn.arch)) {
-              const upgradePlan = this.store.nextUpgradePlan(uid, machine, conn.arch);
-              if (upgradePlan && normalizeUpgradeVersion(conn.agentVersion) !== upgradePlan.version) {
-                this.sendUpgradePlan(conn, upgradePlan);
+          if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
+              [msg.machine, msg.platform, msg.agentVersion, msg.arch].some((v) => v !== undefined && typeof v !== 'string')) {
+            ws.close(4002, 'first message must be register');
+            return;
+          }
+          clearTimeout(registerTimeout);
+          const username = msg.username.trim().toLowerCase();
+          const arch = isUpgradeArch(msg.arch) ? msg.arch : '';
+          conn = {
+            ws,
+            username,
+            machine: msg.machine ?? '',
+            platform: msg.platform ?? '',
+            arch,
+            agentVersion: msg.agentVersion ?? '',
+            ip: req.socket.remoteAddress ?? '',
+            connectedAt: Date.now(),
+            lastSeen: Date.now(),
+            retry: new Map(),
+            acknowledgedInitials: 0,
+            routingSent: routingVerified ? new Set<number>() : null,
+            upgradeSent: routingVerified ? new Map() : null,
+          };
+          if (!this.agents.has(username)) this.agents.set(username, new Set());
+          this.agents.get(username)!.add(conn);
+          if (routingVerified && isUpgradeArch(conn.arch)) {
+            const uid = normalizeRoutingLabel(username);
+            const machine = normalizeRoutingLabel(conn.machine);
+            const version = normalizeUpgradeVersion(conn.agentVersion);
+            if (uid && machine !== null && version)
+              this.store.confirmUpgradeRegistration(uid, machine, conn.arch, version);
+          }
+          this.logger.info(`agent 注册 ${username}@${conn.machine} ip=${conn.ip}`);
+          this.audit(
+            'register',
+            `${username}@${conn.machine} platform=${msg.platform ?? ''}${arch ? '/' + arch : ''} agent=${msg.agentVersion ?? ''} ip=${req.socket.remoteAddress ?? ''}`,
+          );
+          if (!send(ws, {
+            type: 'registered',
+            v: PROTOCOL_VERSION,
+            serverTime: Date.now(),
+            heartbeatSec: this.cfg.heartbeatSec,
+            clientPolicy: this.currentClientPolicy(),
+          })) return;
+          if (routingVerified) {
+            const uid = normalizeRoutingLabel(username);
+            const machine = normalizeRoutingLabel(conn.machine);
+            let sentMigration = false;
+            if (uid && machine !== null) {
+              const plan = this.store.nextRoutingPlan(uid, machine);
+              if (plan) sentMigration = this.sendRoutingPlan(conn, plan);
+              if (!sentMigration && isUpgradeArch(conn.arch)) {
+                const upgradePlan = this.store.nextUpgradePlan(uid, machine, conn.arch);
+                if (upgradePlan && normalizeUpgradeVersion(conn.agentVersion) !== upgradePlan.version) {
+                  this.sendUpgradePlan(conn, upgradePlan);
+                }
               }
             }
           }
+          // offline flush, in order
+          for (const m of this.store.listForUser(username)) {
+            this.sendNotice(conn, m);
+          }
+          return;
         }
-        // offline flush, in order
-        for (const m of this.store.listForUser(username)) {
-          this.sendNotice(conn, m);
+        conn.lastSeen = Date.now();
+        if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
+          this.acknowledge(conn.username, msg.id, conn);
         }
-        return;
-      }
-      conn.lastSeen = Date.now();
-      if (msg.type === 'ack' && typeof msg.id === 'string' && msg.id) {
-        if (this.store.acknowledge(conn.username, msg.id)) {
-          for (const peer of this.agents.get(conn.username) ?? []) peer.retry.delete(msg.id);
-        }
-      }
-      if (msg.type === 'routing_result' && conn.routingSent?.has(msg.sequence) && ROUTING_STATUSES.includes(msg.status)) {
-        const uid = normalizeRoutingLabel(conn.username);
-        const machine = normalizeRoutingLabel(conn.machine);
-        if (uid && machine !== null && conn.routingSent.delete(msg.sequence)) {
-          try { this.store.recordRoutingReport(msg.sequence, uid, machine, msg.status); }
-          catch { this.logger.error('无法保存签名迁移回报；请检查网关数据目录'); }
-        }
-      }
-      if (msg.type === 'upgrade_result' && conn.upgradeSent?.has(msg.sequence) && UPGRADE_STATUSES.includes(msg.status)) {
-        const uid = normalizeRoutingLabel(conn.username);
-        const machine = normalizeRoutingLabel(conn.machine);
-        const meta = conn.upgradeSent.get(msg.sequence);
-        if (uid && machine !== null && meta && conn.upgradeSent.delete(msg.sequence)) {
-          const ver = normalizeUpgradeVersion(msg.version) ?? meta.version;
-          try {
-            this.store.recordUpgradeReport(msg.sequence, uid, machine, meta.arch, ver, msg.status);
-            this.logger.info(`客户端升级反馈 ${uid}@${machine} #${msg.sequence} v=${ver} (${meta.arch}) status=${msg.status}`);
-          } catch {
-            this.logger.error('无法保存客户端升级回报；请检查网关数据目录');
+        if (msg.type === 'routing_result' && conn.routingSent?.has(msg.sequence) && ROUTING_STATUSES.includes(msg.status)) {
+          const uid = normalizeRoutingLabel(conn.username);
+          const machine = normalizeRoutingLabel(conn.machine);
+          if (uid && machine !== null) {
+            this.store.recordRoutingReport(msg.sequence, uid, machine, msg.status);
+            conn.routingSent.delete(msg.sequence);
           }
         }
+        if (msg.type === 'upgrade_result' && conn.upgradeSent?.has(msg.sequence) && UPGRADE_STATUSES.includes(msg.status)) {
+          const uid = normalizeRoutingLabel(conn.username);
+          const machine = normalizeRoutingLabel(conn.machine);
+          const meta = conn.upgradeSent.get(msg.sequence);
+          if (uid && machine !== null && meta) {
+            // A report from an old process is only a handoff, not proof the replacement ran.
+            const status = msg.status === 'applied' || (msg.status === 'already_current' &&
+              normalizeUpgradeVersion(conn.agentVersion) !== meta.version) ? 'staged' : msg.status;
+            this.store.recordUpgradeReport(msg.sequence, uid, machine, meta.arch, meta.version, status);
+            conn.upgradeSent.delete(msg.sequence);
+            this.logger.info(`客户端升级反馈 ${uid}@${machine} #${msg.sequence} v=${meta.version} (${meta.arch}) status=${status}`);
+          }
+        }
+        // pong: lastSeen already updated
+      } catch (err) {
+        this.logger.error('WebSocket 消息处理失败：' + (err as Error).message);
+        // The durable queue survives; reconnect replays uncommitted acknowledgements.
+        ws.terminate();
       }
-      // pong: lastSeen already updated
     });
 
     ws.on('close', () => {
@@ -1212,8 +1323,29 @@ export class Gateway {
     if (!this.isTestUser(msg.receiver)) return false;
     this.virtualInbox.unshift({ ...msg, receivedAt: Date.now() });
     if (this.virtualInbox.length > 50) this.virtualInbox.length = 50;
-    this.store.acknowledge(msg.receiver, msg.id);
+    this.runSafe('virtual inbox acknowledgement', () => this.acknowledge(msg.receiver, msg.id));
     return true;
+  }
+
+  private acknowledge(uid: string, id: string, source?: AgentConn): void {
+    if (!this.store.acknowledge(uid, id)) {
+      if (source) this.dropRetry(source, id);
+      return;
+    }
+    for (const peer of this.agents.get(uid) ?? []) {
+      const pending = peer.retry.get(id);
+      if (peer !== source && pending?.initial) {
+        if (!pending.acknowledged) peer.acknowledgedInitials++;
+        pending.acknowledged = true;
+        pending.due = Date.now();
+        if (peer.acknowledgedInitials > MAX_ACKED_INITIALS_PER_PEER) peer.ws.terminate();
+      } else this.dropRetry(peer, id);
+    }
+  }
+
+  private dropRetry(peer: AgentConn, id: string): void {
+    if (peer.retry.get(id)?.acknowledged) peer.acknowledgedInitials--;
+    peer.retry.delete(id);
   }
 
   private currentClientPolicy() {
@@ -1258,23 +1390,39 @@ export class Gateway {
       this.store.rejectOversize(m.id);
       return;
     }
-    const delay = Math.min(300_000, (agent.retry.get(m.id)?.delay ?? 15_000) * 2);
-    agent.retry.set(m.id, { due: now + delay, delay });
-    if (agent.ws.bufferedAmount < 1024 * 1024) agent.ws.send(frame);
+    const old = agent.retry.get(m.id);
+    if (agent.ws.bufferedAmount + Buffer.byteLength(frame) + 10 > MAX_WS_BUFFER_BYTES) {
+      agent.retry.set(m.id, { due: now + 5000, delay: old?.delay ?? 15_000,
+        initial: !old || old.initial ? m : undefined, acknowledged: old?.acknowledged });
+      return;
+    }
+    if (!sendFrame(agent.ws, frame)) return;
+    if (old?.acknowledged) this.dropRetry(agent, m.id);
+    else {
+      const delay = Math.min(300_000, (old?.delay ?? 15_000) * 2);
+      agent.retry.set(m.id, { due: now + delay, delay });
+    }
   }
 
   private retryPending(now = Date.now()): void {
     for (const [uid, peers] of this.agents) {
-      let pending: Map<string, StoredMessage> | undefined;
-      for (const peer of peers) {
-        for (const [id, state] of peer.retry) {
-          if (state.due > now) continue;
-          pending ??= new Map(this.store.listForUser(uid).map(m => [m.id, m]));
-          const m = pending.get(id);
-          if (!m || m.expiresAt <= now) peer.retry.delete(id);
-          else this.sendNotice(peer, m, now);
+      this.runSafe('retry pending', () => {
+        let pending: Map<string, StoredMessage> | undefined;
+        for (const peer of peers) {
+          for (const [id, state] of peer.retry) {
+            if (state.initial && state.initial.expiresAt <= now) { this.dropRetry(peer, id); continue; }
+            if (state.due > now) continue;
+            let m: StoredMessage | undefined;
+            if (state.acknowledged) m = state.initial;
+            else {
+              pending ??= new Map(this.store.listForUser(uid).map(m => [m.id, m]));
+              m = pending.get(id);
+            }
+            if (!m || m.expiresAt <= now) this.dropRetry(peer, id);
+            else this.sendNotice(peer, m, now);
+          }
         }
-      }
+      });
     }
   }
 
@@ -1285,7 +1433,7 @@ export class Gateway {
       for (const a of [...set]) {
         if (now - a.lastSeen > timeoutMs) {
           a.ws.terminate();
-        } else {
+        } else if (a.ws.bufferedAmount < MAX_WS_BUFFER_BYTES - 128) {
           send(a.ws, { type: 'ping', v: PROTOCOL_VERSION });
         }
       }
@@ -1315,8 +1463,28 @@ function validateItem(item: NotifyItem): string | null {
   return null;
 }
 
-function send(ws: WebSocket, msg: GatewayMessage): void {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+function send(ws: WebSocket, msg: GatewayMessage): boolean {
+  return sendFrame(ws, JSON.stringify(msg));
+}
+
+function sendFrame(ws: WebSocket, frame: string): boolean {
+  return writeBounded(ws, Buffer.byteLength(frame), callback => ws.send(frame, callback));
+}
+
+function writeBounded(ws: WebSocket, bytes: number, write: (callback: (err?: Error) => void) => void): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  // Control frames cannot be silently dropped; reconnect obtains authoritative state.
+  if (ws.bufferedAmount + bytes + 10 > MAX_WS_BUFFER_BYTES) {
+    ws.terminate();
+    return false;
+  }
+  try {
+    write(err => { if (err) ws.terminate(); });
+    return true;
+  } catch {
+    ws.terminate();
+    return false;
+  }
 }
 
 function hasForwardingHeaders(req: http.IncomingMessage): boolean {
@@ -1348,6 +1516,7 @@ function hasLoopbackHost(req: http.IncomingMessage): boolean {
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {
+  if (res.destroyed || res.writableEnded) return;
   const data = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(data);
@@ -1366,6 +1535,7 @@ function readBody(req: http.IncomingMessage, cb: (err: Error | null, body: strin
     if (finished) return;
     size += c.length;
     if (size > 1_000_000) {
+      chunks.length = 0;
       finish(new Error('body too large'));
       return;
     }

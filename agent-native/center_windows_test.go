@@ -19,7 +19,7 @@ func TestNativeCenterScrollAndLayout(t *testing.T) {
 	defer call(user32, "UnregisterClassW", ptr(utf16("DeskPingPanel")), inst)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ui := &tray{ctx: ctx, dpi: 96, cfg: config{Host: "127.0.0.1", Port: 3303}}
+	ui := &tray{ctx: ctx, dpi: 96, cfg: config{Host: "127.0.0.1", Port: 3303}, shown: map[string]bool{}, saveSig: make(chan struct{}, 1)}
 	active = ui
 	defer func() { active = nil }()
 	ui.history.add(notice{ID: "long", Title: "代码评审", Body: strings.Repeat("正文回归样例\n", 100), URL: "http://example.test/report"})
@@ -52,5 +52,58 @@ func TestNativeCenterScrollAndLayout(t *testing.T) {
 	call(user32, "SendMessageW", ui.center.body, 0x00b0, ptr(&start), ptr(&end))
 	if end <= start {
 		t.Fatal("native text selection missing")
+	}
+
+	// Keep a nontrivial selection and scroll position while a new notice arrives.
+	send(ui.center.body, 0x00b1, 5, 15)
+	send(ui.center.body, 0x00b6, 0, 15)             // EM_LINESCROLL
+	firstLine := send(ui.center.body, 0x00ce, 0, 0) // EM_GETFIRSTVISIBLELINE
+	call(user32, "SendMessageW", ui.center.body, 0x00b0, ptr(&start), ptr(&end))
+	if firstLine == 0 || start == end {
+		t.Fatalf("test precondition: first=%d selection=%d,%d", firstLine, start, end)
+	}
+	ui.recordDisplayed(notice{ID: "new", Title: "New", Body: "incoming"})
+	var nextStart, nextEnd uint32
+	call(user32, "SendMessageW", ui.center.body, 0x00b0, ptr(&nextStart), ptr(&nextEnd))
+	if ui.center.selected != "long" || nextStart != start || nextEnd != end || send(ui.center.body, 0x00ce, 0, 0) != firstLine {
+		t.Fatal("incoming notice reset active detail selection or scroll")
+	}
+
+	// Exercise user search through the real Edit EN_CHANGE notification.
+	put(ui.center.search, "短通知")
+	if ui.center.selected != "short" || len(ui.center.visible) != 1 || call(user32, "IsWindowEnabled", ui.center.open) == 0 {
+		t.Fatal("search did not replace hidden detail with matching notification")
+	}
+	put(ui.center.search, "does-not-match-any-notice")
+	if ui.center.selected != "" || len(ui.center.visible) != 0 {
+		t.Fatal("empty search retained an actionable hidden notification")
+	}
+	for _, btn := range []uintptr{ui.center.readToggle, ui.center.copyBtn, ui.center.open} {
+		if call(user32, "IsWindowEnabled", btn) != 0 {
+			t.Fatal("empty search left a single-notification action enabled")
+		}
+	}
+
+	// Apply the actual WM_COMMAND route for tabs and native list selection.
+	put(ui.center.search, "")
+	send(ui.center.hwnd, wmCommand, centerTabUnreadID, ui.center.tabUnread)
+	row := ui.visibleRowForID("long")
+	if row < 0 {
+		t.Fatal("expected unread row")
+	}
+	send(ui.center.list, 0x0186, row, 0)
+	send(ui.center.hwnd, wmCommand, centerListID|1<<16, ui.center.list)
+	i := ui.history.index("long")
+	if i < 0 || !ui.history[i].Read || ui.visibleRowForID("long") >= 0 || ui.center.selected != "long" ||
+		call(user32, "IsWindowEnabled", ui.center.copyBtn) == 0 {
+		t.Fatal("reading an unread row must retain its detail and actions")
+	}
+	send(ui.center.hwnd, wmCommand, centerTabAllID, ui.center.tabAll)
+	if ui.center.selected != "long" || ui.visibleRowForID("long") < 0 {
+		t.Fatal("matching selection was not retained on tab change")
+	}
+	send(ui.center.hwnd, wmCommand, centerTabAlertID, ui.center.tabAlert)
+	if ui.center.selected != "" || call(user32, "IsWindowEnabled", ui.center.open) != 0 {
+		t.Fatal("explicit tab change retained nonmatching detail")
 	}
 }

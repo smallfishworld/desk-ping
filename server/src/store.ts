@@ -351,6 +351,15 @@ export class Store {
     });
   }
 
+  confirmUpgradeRegistration(username: string, machine: string, arch: UpgradeArch, version: string): number {
+    // A matching version registration may confirm a prior handoff, even after its plan expires.
+    if (!this.db.prepare("SELECT 1 FROM upgrade_reports WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=? LIMIT 1")
+      .get(username, machine, arch, version)) return 0;
+    return Number(this.db.prepare(
+      "UPDATE upgrade_reports SET status='applied', at=? WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=?",
+    ).run(Date.now(), username, machine, arch, version).changes);
+  }
+
   recentUpgradeReports() {
     return this.db.prepare(
       'SELECT sequence, username, machine, arch, version, status, at FROM upgrade_reports ORDER BY at DESC, rowid DESC LIMIT 50',

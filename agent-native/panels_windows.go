@@ -21,11 +21,15 @@ type settingsWindow struct {
 
 type probeOutcome struct {
 	cfg  config
+	base config
 	save bool
 	err  error
 }
 
 func (t *tray) connect() {
+	// A retry belongs to the connection that supplied the policy.
+	t.pendingPolicy = nil
+	call(user32, "KillTimer", t.root, timerPolicyRetryID)
 	if t.disconnect != nil {
 		t.disconnect()
 	}
@@ -256,7 +260,8 @@ func (t *tray) checkOptions(save bool) {
 		put(s.result, err.Error())
 		return
 	}
-	out := &probeOutcome{cfg: next, save: save}
+	next.PolicyDefault = false
+	out := &probeOutcome{cfg: next, base: t.cfg, save: save}
 	s.pending = out
 	if save && next.Host == t.cfg.Host && next.Port == t.cfg.Port {
 		t.applyProbe(out)
@@ -282,32 +287,29 @@ func (t *tray) applyClientPolicy(p clientPolicy) {
 	if !p.valid() {
 		return
 	}
-	// Respect user's local customization unless admin explicitly pushed a newer forced revision.
-	if t.source == "个人设置" {
-		if !p.Force || p.Rev <= t.cfg.PolicyRev {
-			return
+	t.pendingPolicy = nil
+	call(user32, "KillTimer", t.root, timerPolicyRetryID)
+	next, applied, err := commitClientPolicy(t.cfg, t.source == "个人设置", p, func(next config) error {
+		return savePreferences(t.prefsPath, next)
+	})
+	if err != nil {
+		t.pendingPolicy = &p
+		call(user32, "SetTimer", t.root, timerPolicyRetryID, 5000, 0)
+		if t.options.hwnd != 0 {
+			put(t.options.result, "客户端策略保存失败，正在重试。")
 		}
+		return
 	}
-	sysNotify := p.SystemNotify
-	days := p.HistoryDays
-	t.cfg.Duration = p.DurationSec
-	t.cfg.Sound = p.Sound
-	t.cfg.SystemNotify = &sysNotify
-	t.cfg.HistoryDays = &days
-	if p.Rev > t.cfg.PolicyRev {
-		t.cfg.PolicyRev = p.Rev
+	if !applied {
+		return
 	}
-	t.pref = settings{
-		Duration:     p.DurationSec,
-		Sound:        p.Sound,
-		SystemNotify: p.SystemNotify,
-		HistoryDays:  p.HistoryDays,
+	t.cfg = next
+	if next.PolicyDefault {
+		t.source = "服务器默认设置"
+	} else {
+		t.source = "个人设置"
 	}
-	if p.Force && t.prefsPath != "" && t.cfg.valid() {
-		if savePreferences(t.prefsPath, t.cfg) == nil {
-			t.source = "个人设置"
-		}
-	}
+	t.pref = settings{Duration: next.Duration, Sound: next.Sound, SystemNotify: next.systemNotifyEnabled(), HistoryDays: next.historyRetentionDays()}
 	t.pruneHistory()
 	t.scheduleHistorySave()
 	t.renderCenterHeader()
@@ -342,6 +344,10 @@ func (t *tray) applyProbe(out *probeOutcome) {
 	}
 	if !out.save {
 		put(s.result, "连接验证通过。点击保存设置后生效。")
+		return
+	}
+	if !samePolicySnapshot(out.base, t.cfg) {
+		put(s.result, "验证期间服务器策略已更新，请确认设置后重新保存。")
 		return
 	}
 	changed := out.cfg.Host != t.cfg.Host || out.cfg.Port != t.cfg.Port

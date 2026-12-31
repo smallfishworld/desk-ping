@@ -128,12 +128,14 @@ type tray struct {
 	history                inbox
 	historyPath            string
 	historyError           bool
+	historyLoadBlocked     bool
 	prefsPath              string
 	cfg                    config
 	configErr              error
 	ctx                    context.Context
 	disconnect             context.CancelFunc
 	generation             int
+	pendingPolicy          *clientPolicy
 	source                 string
 	connectedAt            time.Time
 	center                 centerWindow
@@ -163,6 +165,7 @@ type tray struct {
 	mirrorFailure          string
 	mirrorDesired          map[string]string
 	pendingMirror          map[string]*notice
+	pendingMirrorKeep      map[string]struct{}
 	mirrorChanges          map[string]*notice
 	mirrorReconcilePending bool
 	mirrorCookie           uint32
@@ -180,8 +183,9 @@ type tray struct {
 }
 
 const (
-	timerCardID  = 1
-	timerPruneID = 2
+	timerCardID        = 1
+	timerPruneID       = 2
+	timerPolicyRetryID = 3
 )
 
 type procCacheKey struct {
@@ -299,6 +303,7 @@ func main() {
 	flagNoAutostart := flag.Bool("no-autostart", false, "don't modify user startup; for testing")
 	flagEmbedding := flag.Bool("Embedding", false, "Windows notification activation")
 	flagUpgraded := flag.Bool("upgraded", false, "wait for previous instance to exit after upgrade")
+	flagUpgradeHelper := flag.Bool("upgrade-helper", false, "complete a staged signed upgrade")
 	flag.Parse()
 
 	exe, err := os.Executable()
@@ -306,18 +311,20 @@ func main() {
 		return
 	}
 
+	if *flagUpgradeHelper {
+		runUpgradeHelper(exe, *flagNoAutostart)
+		return
+	}
+	if isUpgradeHelperPath(exe) {
+		call(user32, "MessageBoxW", 0, ptr(utf16("这是升级临时助手，请运行 DeskPing 正式客户端。")), ptr(utf16("DeskPing")), 0x40)
+		return
+	}
 	mutex := acquireSingleInstanceMutex(*flagUpgraded || *flagEmbedding)
 	if mutex == 0 {
 		return
 	}
 	defer call(kernel, "CloseHandle", mutex)
 	removeStaleNewFile(exe)
-	if *flagUpgraded {
-		go removeStaleUpgradeFiles(exe, 5*time.Second)
-	} else {
-		go removeStaleUpgradeFiles(exe, 0)
-	}
-
 	root, rootErr := os.UserCacheDir()
 	if rootErr != nil {
 		call(user32, "MessageBoxW", 0, ptr(utf16("无法访问当前用户的本地应用目录")), ptr(utf16("DeskPing")), 0x10)
@@ -333,19 +340,23 @@ func main() {
 	}
 	source := "EXE 初始配置"
 	if _, err := os.Stat(cfgPath); err == nil {
-		source = "个人设置"
+		if cfg.PolicyDefault {
+			source = "服务器默认设置"
+		} else {
+			source = "个人设置"
+		}
 	}
 	historyPath := filepath.Join(dir, "notifications.dat")
 	history, historyErr := loadHistory(historyPath)
 	prunedStartup := false
-	if historyErr == nil {
+	if historyErr == nil && configErr == nil {
 		prunedStartup = history.prune(cfg.historyRetentionDays(), time.Now())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ui := &tray{
 		cfg: cfg, configErr: configErr, prefsPath: cfgPath, source: source, ctx: ctx,
-		history: history, historyPath: historyPath, historyError: historyErr != nil,
+		history: history, historyPath: historyPath, historyError: historyErr != nil, historyLoadBlocked: historyErr != nil,
 		events: make(chan uiEvent, 512), shown: make(map[string]bool), status: "正在启动",
 		noAutostart: *flagNoAutostart, exe: exe, cancel: cancel,
 		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled(), HistoryDays: cfg.historyRetentionDays()}, dpi: 96,
@@ -355,6 +366,11 @@ func main() {
 		log.Print(err)
 		call(user32, "MessageBoxW", 0, ptr(utf16("DeskPing 无法初始化 Windows 托盘。")), ptr(utf16("DeskPing")), 0x10)
 		return
+	}
+	if *flagUpgraded {
+		removeStaleUpgradeFiles(exe, 5*time.Second)
+	} else {
+		removeStaleUpgradeFiles(exe, 0)
 	}
 	// The STA is initialized before handing the class factory to COM.
 	if err := mirrorInit("RoInitialize.STA", 0); err == nil {
@@ -485,12 +501,12 @@ func (t *tray) initMirrorState() {
 		}
 	}
 	t.saveMu.Lock()
-	t.mirrorReconcilePending = !t.historyError
+	t.mirrorReconcilePending = !t.historyLoadBlocked
 	t.saveMu.Unlock()
 	t.scheduleHistorySave()
 }
 func (t *tray) offerMirror(id string) {
-	if !t.mirrorReady || !t.pref.SystemNotify || t.historyError {
+	if !t.mirrorReady || !t.pref.SystemNotify || t.historyLoadBlocked {
 		return
 	}
 	i := t.history.index(id)
@@ -546,7 +562,10 @@ func (t *tray) startHistorySaver() {
 			defer call(combase, "RoUninitialize")
 		}
 		var cleanup mirrorCleanup
+		var mirrorState mirrorReconcileState
 		var retry <-chan time.Time
+		var historyRetry <-chan time.Time
+		var historyFailed bool
 		var feedback mirrorStatus
 		for {
 			select {
@@ -556,6 +575,8 @@ func (t *tray) startHistorySaver() {
 				}
 			case <-retry:
 				retry = nil
+			case <-historyRetry:
+				historyRetry = nil
 			}
 			t.saveFileMu.Lock()
 			t.saveMu.Lock()
@@ -563,6 +584,8 @@ func (t *tray) startHistorySaver() {
 			t.pendingSave = nil
 			operations := t.pendingMirror
 			t.pendingMirror = nil
+			keep := t.pendingMirrorKeep
+			t.pendingMirrorKeep = nil
 			clear := t.mirrorClearPending
 			t.mirrorClearPending = false
 			reconcile := t.mirrorReconcilePending
@@ -572,6 +595,13 @@ func (t *tray) startHistorySaver() {
 			var retained inbox
 			if snap != nil {
 				retained, err = snap.saveRetained(t.historyPath)
+				mirrorState.saved(retained, keep, err)
+			}
+			if err != nil {
+				t.requeueHistorySave(snap, keep, operations, reconcile)
+				if historyRetry == nil {
+					historyRetry = time.After(5 * time.Second)
+				}
 			}
 			t.saveFileMu.Unlock()
 			if canMirror {
@@ -579,15 +609,21 @@ func (t *tray) startHistorySaver() {
 				showAttempted := false
 				clearedPending := false
 				if clear {
+					if snap == nil || err != nil {
+						mirrorState.saved(nil, nil, nil)
+					}
 					mirrorErr = mirrorClear()
 					if mirrorErr == nil {
 						clearedPending = cleanup.err != nil
 						cleanup = mirrorCleanup{}
 						retry = nil
+					} else {
+						cleanup.requireReconcile(time.Now(), mirrorErr)
 					}
 				}
 				if err == nil && (reconcile || snap != nil && len(retained) < len(*snap)) {
-					if e := mirrorReconcile(retained); e != nil {
+					if e := mirrorState.run(mirrorReconcile); e != nil {
+						cleanup.requireReconcile(time.Now(), e)
 						mirrorErr = e
 					}
 				}
@@ -596,7 +632,9 @@ func (t *tray) startHistorySaver() {
 						cleanup.remove(time.Now(), tag, mirrorRemove)
 					}
 				}
-				retried := cleanup.run(time.Now(), mirrorRemove)
+				retried := cleanup.run(time.Now(), mirrorRemove, func() error {
+					return mirrorState.run(mirrorReconcile)
+				})
 				// Post oldest first so Windows FIFO reflects arrival order.
 				for i := len(retained) - 1; i >= 0; i-- {
 					tag := retained[i].ShellTag
@@ -637,12 +675,33 @@ func (t *tray) startHistorySaver() {
 					}
 				}
 			}
-			if err != nil {
+			if err != nil && !historyFailed {
+				historyFailed = true
 				failed := true
+				t.post(t.ctx, uiEvent{historyErr: &failed})
+			} else if historyFailed && err == nil && (snap != nil || clear) {
+				historyFailed = false
+				historyRetry = nil
+				failed := false
 				t.post(t.ctx, uiEvent{historyErr: &failed})
 			}
 		}
 	}()
+}
+
+// Retry a failed snapshot and its matching mirror keep-set as one transaction.
+func (t *tray) requeueHistorySave(snap *inbox, keep map[string]struct{}, operations map[string]*notice, reconcile bool) {
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
+	if t.mirrorClearPending {
+		return
+	}
+	if t.pendingSave == nil {
+		t.pendingSave = snap
+		t.pendingMirrorKeep = keep
+	}
+	t.pendingMirror = mergeFailedMirrorOps(t.pendingMirror, operations)
+	t.mirrorReconcilePending = t.mirrorReconcilePending || reconcile
 }
 
 func (t *tray) scheduleHistorySave() {
@@ -658,14 +717,19 @@ func (t *tray) scheduleHistorySave() {
 		t.mirrorChanges = nil
 	}
 	// Publish the snapshot in the same critical section as its new mirror operations.
-	if !t.historyError {
+	if !t.historyLoadBlocked {
 		snap := append(inbox(nil), t.history...)
 		t.pendingSave = &snap
+		t.pendingMirrorKeep = make(map[string]struct{}, len(t.mirrorDesired))
+		for tag := range t.mirrorDesired {
+			t.pendingMirrorKeep[tag] = struct{}{}
+		}
 	} else {
 		t.pendingSave = nil
+		t.pendingMirrorKeep = nil
 	}
 	t.saveMu.Unlock()
-	if t.historyError {
+	if t.historyLoadBlocked {
 		if t.saveSig != nil {
 			select {
 			case t.saveSig <- struct{}{}:
@@ -702,10 +766,12 @@ func (t *tray) clearHistoryFile() error {
 	}
 	t.saveMu.Lock()
 	t.pendingSave = nil
+	t.pendingMirrorKeep = nil
 	t.pendingMirror = nil
 	t.mirrorChanges = nil
 	t.mirrorClearPending = true
 	t.mirrorDesired = make(map[string]string)
+	t.historyLoadBlocked = false
 	t.saveMu.Unlock()
 	if t.saveSig != nil {
 		select {
@@ -717,6 +783,9 @@ func (t *tray) clearHistoryFile() error {
 }
 
 func (t *tray) pruneHistory() {
+	if t.configErr != nil || t.historyLoadBlocked {
+		return
+	}
 	if !t.history.prune(t.pref.HistoryDays, time.Now()) {
 		return
 	}
@@ -771,6 +840,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			switch w {
 			case timerCardID:
 				t.tick()
+			case timerPolicyRetryID:
+				if t.pendingPolicy != nil {
+					t.applyClientPolicy(*t.pendingPolicy)
+				}
 			case timerPruneID:
 				t.pruneHistory()
 			}
@@ -815,6 +888,7 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 				t.cardTimerOn = false
 			}
 			call(user32, "KillTimer", hwnd, timerPruneID)
+			call(user32, "KillTimer", hwnd, timerPolicyRetryID)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
 			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush, t.headerBrush, t.inputBrush} {
 				if obj != 0 {
@@ -899,7 +973,7 @@ func (t *tray) drain() {
 				continue
 			}
 			if e.historyErr != nil {
-				t.historyError = *e.historyErr
+				t.historyError = t.historyLoadBlocked || *e.historyErr
 				t.renderCenterHeader()
 				continue
 			}
