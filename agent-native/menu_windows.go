@@ -250,7 +250,8 @@ func (t *tray) menuProc(hwnd, msg, w, l uintptr) uintptr {
 		return 0
 	case 0x0006: // WM_ACTIVATE
 		if w&0xffff == 0 {
-			call(user32, "DestroyWindow", hwnd)
+			// Destruction can itself deactivate the menu; close after this callback returns.
+			call(user32, "PostMessageW", hwnd, wmClose, 0, 0)
 		}
 		return 0
 	case 0x0100: // WM_KEYDOWN

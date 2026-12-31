@@ -16,17 +16,22 @@ var (
 	d2d1Dll   = windows.NewLazySystemDLL("d2d1.dll")
 	dwriteDll = windows.NewLazySystemDLL("dwrite.dll")
 
-	d2dFactory    uintptr
-	d2dRT         uintptr
-	d2dBrush      uintptr
-	dwriteFactory uintptr
-	d2dDllMissing bool
-	d2dRetryAfter time.Time
-	d2dIconFont   = "Segoe MDL2 Assets"
+	d2dFactory      uintptr
+	d2dRT           uintptr
+	d2dBrush        uintptr
+	dwriteFactory   uintptr
+	d2dDllMissing   bool
+	d2dRecovery     renderRecovery
+	d2dResetPending bool
+	d2dFrameGDI     bool
+	d2dTextFailed   bool
+
+	// Fallible operations are injectable for Windows failure-path tests.
+	d2dCall     = comCall
+	d2dIconFont = "Segoe MDL2 Assets"
 
 	d2dFrameDC   uintptr
 	d2dFrameBind rect
-	d2dFrameOrig point
 	d2dFormats   = map[d2dFormatKey]d2dCachedFormat{}
 
 	iidD2D1Factory   = guid("06152247-6f50-465a-9245-118bfd3b6007")
@@ -115,9 +120,9 @@ type dwriteTextMetrics struct {
 }
 
 type logFontW struct {
-	Height, Width, Escapement, Orientation, Weight                                             int32
+	Height, Width, Escapement, Orientation, Weight                                              int32
 	Italic, Underline, StrikeOut, CharSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily uint8
-	FaceName                                                                                   [32]uint16
+	FaceName                                                                                    [32]uint16
 }
 
 func colorRefToD2D(color uintptr) d2d1ColorF {
@@ -151,10 +156,13 @@ func startDirect2D() bool {
 }
 
 func ensureDirect2D() bool {
+	if d2dFrameGDI {
+		return false
+	}
 	if d2dFactory != 0 && dwriteFactory != 0 && d2dRT != 0 && d2dBrush != 0 {
 		return true
 	}
-	if d2dDllMissing || time.Now().Before(d2dRetryAfter) {
+	if d2dDllMissing || time.Now().Before(d2dRecovery.retryAfter) {
 		return false
 	}
 	if cachedProc(d2d1Dll, "D2D1CreateFactory").Find() != nil || cachedProc(dwriteDll, "DWriteCreateFactory").Find() != nil {
@@ -162,8 +170,7 @@ func ensureDirect2D() bool {
 		return false
 	}
 	failTransient := func() bool {
-		releaseD2DTarget()
-		d2dRetryAfter = time.Now().Add(500 * time.Millisecond)
+		failD2DFrame()
 		return false
 	}
 	if d2dFactory == 0 {
@@ -183,30 +190,49 @@ func ensureDirect2D() bool {
 		}
 		d2dIconFont = detectIconFont()
 	}
-	if d2dRT == 0 {
-		props := d2d1RenderTargetProps{
-			PixelFormat: d2d1PixelFormat{Format: dxgiFormatB8G8R8A8UNORM, AlphaMode: d2d1AlphaModeIgnore},
-			DpiX:        96,
-			DpiY:        96,
-		}
-		hr := comCall(d2dFactory, 16, ptr(&props), ptr(&d2dRT)) // CreateDCRenderTarget
-		runtime.KeepAlive(&props)
-		if hrError(hr) != nil || d2dRT == 0 {
-			d2dRT = 0
-			return failTransient()
-		}
+	if d2dRT == 0 && !d2dRecovery.createTarget(createD2DTarget) {
+		return failTransient()
 	}
-	if d2dBrush == 0 {
-		col := d2d1ColorF{R: 1, G: 1, B: 1, A: 1}
-		hr := comCall(d2dRT, 8, ptr(&col), uintptr(0), ptr(&d2dBrush)) // CreateSolidColorBrush
-		runtime.KeepAlive(&col)
-		if hrError(hr) != nil || d2dBrush == 0 {
-			d2dBrush = 0
-			return failTransient()
-		}
-	}
-	d2dRetryAfter = time.Time{}
 	return true
+}
+
+func createD2DTarget(kind uint32) bool {
+	props := d2d1RenderTargetProps{
+		Type:        kind,
+		PixelFormat: d2d1PixelFormat{Format: dxgiFormatB8G8R8A8UNORM, AlphaMode: d2d1AlphaModeIgnore},
+		DpiX:        96,
+		DpiY:        96,
+	}
+	var target, brush uintptr
+	hr := d2dCall(d2dFactory, 16, ptr(&props), ptr(&target)) // CreateDCRenderTarget
+	if int32(hr) < 0 || target == 0 {
+		return false
+	}
+	col := d2d1ColorF{R: 1, G: 1, B: 1, A: 1}
+	hr = d2dCall(target, 8, ptr(&col), uintptr(0), ptr(&brush))
+	if int32(hr) < 0 || brush == 0 {
+		comRelease(target)
+		return false
+	}
+	d2dRT, d2dBrush = target, brush
+	return true
+}
+
+func failD2DFrame() {
+	releaseD2DTarget()
+	if d2dRecovery.failed(time.Now()) && active != nil && active.root != 0 {
+		call(user32, "SetTimer", active.root, timerRenderRetryID, int(renderCooldown/time.Millisecond), 0)
+	}
+}
+
+func resetD2DDisplay() {
+	if d2dFrameDC != 0 {
+		d2dResetPending = true
+		return
+	}
+	releaseD2DTarget()
+	d2dRecovery = renderRecovery{}
+	d2dResetPending = false
 }
 
 func clearFormatCache() {
@@ -230,11 +256,11 @@ func releaseD2DTarget() {
 
 func stopDirect2D() {
 	d2dFrameDC = 0
+	releaseD2DTarget()
 	for hwnd := range paintBuffers {
 		releasePaintBuffer(hwnd)
 	}
 	clearFormatCache()
-	releaseD2DTarget()
 	if dwriteFactory != 0 {
 		comRelease(dwriteFactory)
 		dwriteFactory = 0
@@ -243,9 +269,10 @@ func stopDirect2D() {
 		comRelease(d2dFactory)
 		d2dFactory = 0
 	}
-	d2dFrameOrig = point{}
-	d2dDllMissing = false
-	d2dRetryAfter = time.Time{}
+	d2dFrameBind = rect{}
+	d2dDllMissing, d2dFrameGDI, d2dResetPending, d2dTextFailed = false, false, false, false
+	d2dRecovery = renderRecovery{}
+	d2dIconFont = "Segoe MDL2 Assets"
 }
 
 func d2dSetBrushColor(color uintptr) uintptr {
@@ -259,10 +286,13 @@ func d2dSetBrushColor(color uintptr) uintptr {
 }
 
 func d2dSetViewportOffset(ox, oy int32) {
+	if d2dFrameGDI {
+		call(gdi, "SetViewportOrgEx", d2dFrameDC, ox, oy, 0)
+		return
+	}
 	if d2dFrameDC == 0 || d2dRT == 0 {
 		return
 	}
-	d2dFrameOrig = point{X: ox, Y: oy}
 	tf := d2d1Matrix3x2F{
 		M11: 1,
 		M22: 1,
@@ -273,46 +303,19 @@ func d2dSetViewportOffset(ox, oy int32) {
 	runtime.KeepAlive(&tf)
 }
 
+// Callbacks must only paint. A deferred drawing error can require one GDI replay.
 func withD2DFrame(dc uintptr, logicalBind rect, fn func()) {
-	if dc == 0 || fn == nil {
+	if dc == 0 || fn == nil || logicalBind.Right <= logicalBind.Left || logicalBind.Bottom <= logicalBind.Top {
 		return
 	}
 	if d2dFrameDC == dc {
 		fn()
 		return
 	}
-	prevDC, prevBind, prevOrig := d2dFrameDC, d2dFrameBind, d2dFrameOrig
-	if prevDC != 0 && prevDC != dc {
-		if d2dRT != 0 {
-			hr := comCall(d2dRT, 49, uintptr(0), uintptr(0)) // pause outer EndDraw
-			if uint32(hr) == d2dErrRecreateTarget {
-				releaseD2DTarget()
-			}
-		}
-		d2dFrameDC = 0
-		defer func() {
-			d2dFrameDC, d2dFrameBind, d2dFrameOrig = 0, rect{}, point{}
-			if d2dRT == 0 {
-				return
-			}
-			b := prevBind
-			if hrError(comCall(d2dRT, 57, prevDC, ptr(&b))) != nil { // resume outer BindDC
-				releaseD2DTarget()
-				return
-			}
-			runtime.KeepAlive(&b)
-			comCall(d2dRT, 32, d2d1AntialiasPerPrimitive)
-			comCall(d2dRT, 34, d2d1TextAntialiasModeGray)
-			comCall(d2dRT, 48) // resume outer BeginDraw
-			d2dFrameDC, d2dFrameBind = prevDC, prevBind
-			d2dSetViewportOffset(prevOrig.X, prevOrig.Y)
-		}()
-	}
-	if !ensureDirect2D() {
+	var orig point
+	if call(gdi, "GetViewportOrgEx", dc, ptr(&orig)) == 0 {
 		return
 	}
-	var orig point
-	call(gdi, "GetViewportOrgEx", dc, ptr(&orig))
 	bind := rect{
 		Left:   max(0, logicalBind.Left+orig.X),
 		Top:    max(0, logicalBind.Top+orig.Y),
@@ -322,50 +325,59 @@ func withD2DFrame(dc uintptr, logicalBind rect, fn func()) {
 	if bind.Right <= bind.Left || bind.Bottom <= bind.Top {
 		return
 	}
-	if orig.X != 0 || orig.Y != 0 {
-		call(gdi, "SetViewportOrgEx", dc, 0, 0, 0)
-		defer call(gdi, "SetViewportOrgEx", dc, orig.X, orig.Y, 0)
-	}
-	if hr := comCall(d2dRT, 57, dc, ptr(&bind)); hrError(hr) != nil { // BindDC
-		if uint32(hr) == d2dErrRecreateTarget {
-			releaseD2DTarget()
-			d2dRetryAfter = time.Now().Add(500 * time.Millisecond)
+
+	// Never rebind an outer target mid-draw. Nested DCs have independent GDI state.
+	outerDC, outerGDI := d2dFrameDC, d2dFrameGDI
+	defer func() {
+		d2dFrameDC, d2dFrameGDI = outerDC, outerGDI
+		if outerDC == 0 && d2dResetPending {
+			resetD2DDisplay()
 		}
+	}()
+	if outerDC == 0 && ensureDirect2D() && drawD2DFrame(dc, bind, orig, fn) {
 		return
 	}
-	runtime.KeepAlive(&bind)
-	comCall(d2dRT, 32, d2d1AntialiasPerPrimitive) // SetAntialiasMode
-	comCall(d2dRT, 34, d2d1TextAntialiasModeGray) // SetTextAntialiasMode
-	comCall(d2dRT, 48)                            // BeginDraw
-	d2dFrameDC, d2dFrameBind = dc, bind
-	d2dSetViewportOffset(orig.X, orig.Y)
-	defer func() {
-		if d2dRT != 0 {
-			hr := comCall(d2dRT, 49, uintptr(0), uintptr(0)) // EndDraw
-			if hrError(hr) != nil {
-				releaseD2DTarget()
-				d2dRetryAfter = time.Now().Add(500 * time.Millisecond)
-			}
-		}
-		d2dFrameDC, d2dFrameBind, d2dFrameOrig = 0, rect{}, point{}
-	}()
-	fn()
+	d2dFrameDC, d2dFrameGDI = dc, true
+	drawGDIFrame(dc, bind, orig, fn)
 }
 
-func d2dRun(dc uintptr, area rect, op func()) {
-	if d2dFrameDC == dc {
-		if d2dRT == 0 || d2dBrush == 0 {
-			return
+func drawD2DFrame(dc uintptr, bind rect, orig point, fn func()) (ok bool) {
+	if orig.X != 0 || orig.Y != 0 {
+		if call(gdi, "SetViewportOrgEx", dc, 0, 0, 0) == 0 {
+			return false
 		}
-		op()
-		return
+		defer call(gdi, "SetViewportOrgEx", dc, orig.X, orig.Y, 0)
 	}
-	withD2DFrame(dc, area, func() {
-		if d2dRT == 0 || d2dBrush == 0 {
-			return
+	if hr := d2dCall(d2dRT, 57, dc, ptr(&bind)); int32(hr) < 0 {
+		d2dRecovery.targetType = d2dSoftware
+		failD2DFrame()
+		return false
+	}
+	font := call(gdi, "GetCurrentObject", dc, 6)
+	comCall(d2dRT, 32, d2d1AntialiasPerPrimitive)
+	comCall(d2dRT, 34, d2d1TextAntialiasModeGray)
+	comCall(d2dRT, 48)
+	d2dFrameDC, d2dFrameBind = dc, bind
+	defer func() {
+		hr := d2dCall(d2dRT, 49, uintptr(0), uintptr(0)) // EndDraw exactly once, including panic
+		d2dFrameDC, d2dFrameBind = 0, rect{}
+		if int32(hr) < 0 || d2dTextFailed {
+			if int32(hr) < 0 {
+				d2dRecovery.targetType = d2dSoftware
+			}
+			d2dTextFailed = false
+			failD2DFrame()
+			if font != 0 {
+				call(gdi, "SelectObject", dc, font)
+			}
+			ok = false
+		} else if ok && !d2dRecovery.retryAfter.IsZero() {
+			d2dRecovery.presented(time.Now())
 		}
-		op()
-	})
+	}()
+	d2dSetViewportOffset(orig.X, orig.Y)
+	fn()
+	return true
 }
 
 func dcFontSpec(dc uintptr) (face string, size float32, weight uint32) {
@@ -382,6 +394,13 @@ func dcFontSpec(dc uintptr) (face string, size float32, weight uint32) {
 	}
 	if name := windows.UTF16ToString(lf.FaceName[:]); name != "" {
 		face = name
+	}
+	// The selected GDI font may be a substitute for a missing requested family.
+	var actualFace [32]uint16
+	if call(gdi, "GetTextFaceW", dc, len(actualFace), ptr(&actualFace[0])) != 0 {
+		if name := windows.UTF16ToString(actualFace[:]); name != "" {
+			face = name
+		}
 	}
 	if lf.Height < 0 {
 		size = float32(-lf.Height)
@@ -414,7 +433,7 @@ func cachedDirectWriteFormat(face string, size float32, weight uint32, style uin
 	family := utf16(face)
 	locale := utf16("zh-cn")
 	var format, trimSign uintptr
-	hr := comCall(
+	hr := d2dCall(
 		dwriteFactory, 15, // CreateTextFormat
 		ptr(family), uintptr(0), weight, uint32(0), uint32(5),
 		floatArg(size), ptr(locale), ptr(&format),
@@ -465,7 +484,11 @@ func d2dFillRect(dc uintptr, r rect, color uintptr) {
 	if r.Right <= r.Left || r.Bottom <= r.Top {
 		return
 	}
-	d2dRun(dc, r, func() {
+	withD2DFrame(dc, r, func() {
+		if d2dFrameGDI {
+			gdiFill(dc, r, color)
+			return
+		}
 		brush := d2dSetBrushColor(color)
 		if brush == 0 || d2dRT == 0 {
 			return
@@ -487,7 +510,11 @@ func d2dFillRoundedBox(dc uintptr, r rect, radius int32, fillColor, borderColor 
 		return
 	}
 	rad := min(float32(max(0, radius)), w/2, h/2)
-	d2dRun(dc, r, func() {
+	withD2DFrame(dc, r, func() {
+		if d2dFrameGDI {
+			gdiShape(dc, r, int32(rad)*2, fillColor, borderColor, false)
+			return
+		}
 		if borderColor != fillColor && w >= 2 && h >= 2 {
 			bBrush := d2dSetBrushColor(borderColor)
 			if bBrush == 0 || d2dRT == 0 {
@@ -548,7 +575,11 @@ func d2dFillEllipse(dc uintptr, r rect, fillColor uintptr) {
 	if r.Right <= r.Left || r.Bottom <= r.Top {
 		return
 	}
-	d2dRun(dc, r, func() {
+	withD2DFrame(dc, r, func() {
+		if d2dFrameGDI {
+			gdiShape(dc, r, 0, fillColor, fillColor, true)
+			return
+		}
 		brush := d2dSetBrushColor(fillColor)
 		if brush == 0 || d2dRT == 0 {
 			return
@@ -565,73 +596,45 @@ func d2dFillEllipse(dc uintptr, r rect, fillColor uintptr) {
 }
 
 func d2dDrawText(dc uintptr, content string, area rect, color, style uintptr) {
-	if dc == 0 || content == "" || area.Right <= area.Left || area.Bottom <= area.Top {
-		return
-	}
-	face, size, weight := dcFontSpec(dc)
-	cf, ok := cachedDirectWriteFormat(face, size, weight, style)
-	if !ok {
-		return
-	}
-	chars := u16.Encode([]rune(content))
-	if len(chars) == 0 {
-		return
-	}
-	d2dRun(dc, area, func() {
-		brush := d2dSetBrushColor(color)
-		if brush == 0 || d2dRT == 0 {
-			return
-		}
-		layout := d2d1RectF{
-			Left:   float32(area.Left),
-			Top:    float32(area.Top),
-			Right:  float32(area.Right),
-			Bottom: float32(area.Bottom),
-		}
-		comCall(
-			d2dRT, 27, // DrawText
-			ptr(&chars[0]), uint32(len(chars)), cf.format, ptr(&layout), brush,
-			d2d1DrawTextOptionsColorFont|d2d1DrawTextOptionsClip, uint32(0),
-		)
-		runtime.KeepAlive(chars)
-		runtime.KeepAlive(&layout)
-	})
+	drawFrameText(dc, content, area, color, style, 0)
 }
 
 func d2dDrawIconGlyph(dc uintptr, glyph string, area rect, sizePx float32, color uintptr) {
-	if dc == 0 || glyph == "" || area.Right <= area.Left || area.Bottom <= area.Top {
+	drawFrameText(dc, glyph, area, color, 0x25, sizePx)
+}
+
+func drawFrameText(dc uintptr, content string, area rect, color, style uintptr, iconSize float32) {
+	if content == "" {
 		return
 	}
-	if !ensureDirect2D() {
-		return
-	}
-	cf, ok := cachedDirectWriteFormat(d2dIconFont, sizePx, 400, 0x25) // DT_SINGLELINE | DT_VCENTER | DT_CENTER
-	if !ok {
-		return
-	}
-	chars := u16.Encode([]rune(glyph))
-	if len(chars) == 0 {
-		return
-	}
-	d2dRun(dc, area, func() {
-		brush := d2dSetBrushColor(color)
-		if brush == 0 || d2dRT == 0 {
+	withD2DFrame(dc, area, func() {
+		if d2dFrameGDI {
+			gdiText(dc, content, area, color, style, iconSize)
 			return
 		}
-		layout := d2d1RectF{
-			Left:   float32(area.Left),
-			Top:    float32(area.Top),
-			Right:  float32(area.Right),
-			Bottom: float32(area.Bottom),
+		face, size, weight := dcFontSpec(dc)
+		options := d2d1DrawTextOptionsColorFont | d2d1DrawTextOptionsClip
+		if iconSize > 0 {
+			face, size, weight = d2dIconFont, iconSize, 400
+			options = d2d1DrawTextOptionsClip
 		}
-		comCall(
-			d2dRT, 27, // DrawText
-			ptr(&chars[0]), uint32(len(chars)), cf.format, ptr(&layout), brush,
-			d2d1DrawTextOptionsClip, uint32(0),
-		)
+		cf, ok := cachedDirectWriteFormat(face, size, weight, style)
+		if !ok {
+			d2dTextFailed = true
+			return
+		}
+		chars := u16.Encode([]rune(content))
+		layout := d2d1RectF{float32(area.Left), float32(area.Top), float32(area.Right), float32(area.Bottom)}
+		comCall(d2dRT, 27, ptr(&chars[0]), uint32(len(chars)), cf.format, ptr(&layout), d2dSetBrushColor(color), options, uint32(0))
 		runtime.KeepAlive(chars)
-		runtime.KeepAlive(&layout)
 	})
+}
+
+func measureFrameText(dc uintptr, content string, maxWidth int32, singleLine bool) (w, h int32, ok bool) {
+	if w, h, ok = measureDirectWriteText(dc, content, maxWidth, singleLine); ok {
+		return
+	}
+	return measureGDIText(dc, content, maxWidth, singleLine)
 }
 
 func measureDirectWriteText(dc uintptr, content string, maxWidth int32, singleLine bool) (w, h int32, ok bool) {

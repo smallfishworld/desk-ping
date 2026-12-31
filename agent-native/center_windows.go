@@ -506,7 +506,7 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	fillFast(dc, rect{p(split - 6), p(81), p(split - 5), h - p(41)}, clrDivider)
 	drawRadiusBox(dc, rect{p(32), p(92), p(split - 20), p(124)}, p(uiRadiusCtrl), clrInputBg, clrDivider)
 	drawRadiusBox(dc, rect{p(32), p(134), p(split - 20), p(166)}, p(uiRadiusCtrl), clrInputBg, clrInputBdr)
-	fillFast(dc, rect{p(split - 5), h - p(96), w - p(uiMargin + 1), h - p(95)}, clrDivider)
+	fillFast(dc, rect{p(split - 5), h - p(96), w - p(uiMargin+1), h - p(95)}, clrDivider)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	statusColor := clrMuted
 	if strings.HasPrefix(t.status, "已连接 ") {
@@ -648,34 +648,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 			return
 		}
 	}
-	memDC := call(gdi, "CreateCompatibleDC", dis.HDC)
-	var bmp uintptr
-	if memDC != 0 {
-		bmp = call(gdi, "CreateCompatibleBitmap", dis.HDC, int(w), int(h))
-	}
-	if memDC != 0 && bmp != 0 {
-		oldBmp := call(gdi, "SelectObject", memDC, bmp)
-		oldFont := call(gdi, "GetCurrentObject", memDC, 6)
-		call(gdi, "SetBkMode", memDC, 1)
-		drawRow(memDC, w, h)
-		if oldFont != 0 {
-			call(gdi, "SelectObject", memDC, oldFont)
-		}
-		call(gdi, "BitBlt", dis.HDC, int(r.Left), int(r.Top), int(w), int(h), memDC, 0, 0, 0x00CC0020)
-		call(gdi, "SelectObject", memDC, oldBmp)
-		call(gdi, "DeleteObject", bmp)
-		call(gdi, "DeleteDC", memDC)
-		return
-	}
-	if memDC != 0 {
-		call(gdi, "DeleteDC", memDC)
-	}
-	// Fallback direct draw
-	oldFont := call(gdi, "GetCurrentObject", dis.HDC, 6)
-	fillFast(dis.HDC, r, clrCard)
-	if oldFont != 0 {
-		call(gdi, "SelectObject", dis.HDC, oldFont)
-	}
+	drawBufferedItem(0, dis.HDC, r, drawRow)
 }
 
 func (t *tray) drawCenterButton(dis *drawItemStruct) {
