@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -308,29 +309,43 @@ test('显式回环覆盖不会接受私网来源', async () => {
   const gw = new Gateway(baseCfg(dir));
   // Use a fixture request address while sending through the live loopback HTTP server.
   let remote = true;
-  const server = (gw as unknown as {server: import('node:http').Server}).server;
+  const sockets = new Set<import('node:net').Socket>();
+  const server = (gw as unknown as {server: http.Server}).server;
   server.prependListener('request',(req) => {
+    sockets.add(req.socket);
     if (remote) Object.defineProperty(req.socket, 'remoteAddress', { value: '192.168.5.5', configurable: true });
   });
   const port = await gw.start();
   const url = 'http://127.0.0.1:' + port;
-  try {
-    const view = await fetch(url + '/admin');
-    assert.equal(view.status,403);
-    assert.match(await view.text(), /当前不允许这个来源访问 HTTP 管理/);
-    const request = (route: string) => fetch(url + route,{
-      method:'POST',headers:{'content-type':'application/json','x-api-key':'k'},
-      body: JSON.stringify({items:[{receiverUid:'demo',title:'synthetic'}]}),
+  // Each request must have its own TCP connection; a mutated fixture socket must
+  // never enter a shared keep-alive pool, even before the close event arrives.
+  const request = (route: string, method = 'GET') => new Promise<{status: number; body: string}>((resolve, reject) => {
+    const payload = method === 'POST' ? JSON.stringify({items:[{receiverUid:'demo',title:'synthetic'}]}) : '';
+    const req = http.request(url + route, {
+      method, agent: false,
+      headers: method === 'POST' ? {
+        'content-type':'application/json','x-api-key':'k','content-length':Buffer.byteLength(payload),
+      } : undefined,
+    }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; });
+      res.once('error', reject);
+      res.once('end', () => resolve({status:res.statusCode!, body}));
     });
-    assert.equal((await request('/api/v1/admin/login')).status,403);
-    assert.equal((await request('/api/v1/notify')).status,403);
-    assert.equal((await fetch(url + '/healthz')).status,403);
+    req.once('error', reject);
+    req.end(payload);
+  });
+  try {
+    const view = await request('/admin');
+    assert.equal(view.status,403);
+    assert.match(view.body, /当前不允许这个来源访问 HTTP 管理/);
+    assert.equal((await request('/api/v1/admin/login','POST')).status,403);
+    assert.equal((await request('/api/v1/notify','POST')).status,403);
+    assert.equal((await request('/healthz')).status,403);
     remote = false;
-    // Do not reuse a socket whose address was overridden for the synthetic remote case.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    server.closeIdleConnections();
-    const local=await fetch(url + '/admin',{headers:{connection:'close'}});
-    assert.equal(local.status,200);
+    assert.equal((await request('/admin')).status,200);
+    assert.equal(sockets.size,5,'fixture requests use separate TCP connections');
   } finally {
     await gw.stop();
     fs.rmSync(dir,{recursive:true,force:true});
