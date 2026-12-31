@@ -1,4 +1,4 @@
-# DeskPing v1.0.5 正式版发行说明
+# DeskPing v1.0.6 正式版发行说明
 
 请选择与操作系统匹配的文件，完整解压到可写目录。只在可信局域网使用，HTTP 和 WS 不加密。
 
@@ -8,6 +8,22 @@
 | Client-Windows-x64 / Client-Windows-x86 | 仅含 Windows 客户端和配置工具，适合已有网关的电脑 |
 | gateway-linux-x64 | Linux 网关（兼容 `systemctl --user`），需 Node.js 22.13 或更新版本，支持 `node:sqlite` |
 | SHA256SUMS.txt | 以上五个文件的 SHA-256 校验值 |
+
+## v1.0.6 更新与修复
+
+- **Windows 静默升级替换与拉起加固**：为升级专用的文件替换（`replaceUpgradeFile` / `atomicWriteUpgrade`）、拉起升级助手与重启新版 `DeskPing.exe`（`startUpgradeProcess`）增加针对 `ERROR_SHARING_VIOLATION` / `ERROR_LOCK_VIOLATION` / `ERROR_ACCESS_DENIED` 的最长 4 秒退避重试（并前置清理残留旧 helper），避开 Windows Defender / 杀软瞬时扫描锁与旧进程退出句柄释放窗口；升级全流程失败原因统一落盘到 `%LOCALAPPDATA%\DeskPing\crash.log`，helper 异常退出时兜底重新拉起原程序。
+- **配置加载失败回退上线与设置页自愈**：本地 `settings-*.json` 异常或含不兼容字段时，客户端记录日志并自动回退使用 EXE 内嵌初始配置连接网关，不再因本地配置异常离线；移除设置页对配置异常状态的保存阻断，支持直接在设置页保存或接收服务端策略自动修复本地配置。
+- **支持同版本覆盖重复升级，严格禁止版本回退**：服务端与客户端统一采用 SemVer 2.0.0 版本比较，严格拦截向低版本回退（新增 `downgrade_blocked` 状态与发布提示）；客户端在内存还原空白 v3 配置槽后计算模板摘要 `binarySha256` 并在 `register` 时上报，同版本重新上传新包时支持覆盖重推，且 `upgrade_reports` 按摘要校验 `staged → applied`（回滚旧包不误标成功，目标包上线后不循环重复升级）。
+
+### 升级提示
+
+本次同时包含网关（同版本覆盖重推、禁止回退及 `upgrade_reports.sha256` 自动迁移）与 Windows 客户端加固。建议先停服备份配置与数据目录后更新网关，再通过 Web 管理台向在线客户端推送新版通用 `DeskPingNative.exe` 完成静默升级（现有 `v1.0.5` 等旧版客户端升级至 `v1.0.6` 后，后续即可支持同版本覆盖重推与新加固逻辑）。
+
+### 验证范围
+
+- 网关与集成测试：Server 单元测试 `65/65` 通过（含 SemVer 比较、回退拦截、同版本覆盖重推、回滚防误标与新摘要确认）；macOS 真实网关 `-race` 集成测试全过。
+- Win11 实机（144 DPI / 150% 缩放，普通用户）：原生 x64 与 x86 各 `81/81` 通过（含模板摘要计算、瞬时锁重试及本地配置损坏回退连接回归测试）。
+- 五个发布包由 CI 自动构建并校验 SHA-256。
 
 ## v1.0.5 更新与修复
 
