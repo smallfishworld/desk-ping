@@ -352,11 +352,21 @@ func TestCandidatePolicyWaitsForDurableMigration(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	primary.command <- makeMigration(priv, target.routeEndpoint, now.UnixMilli()+1, time.Now())
+	issued := time.Now()
+	// A newly signed plan needs a sequence at least as recent as its issue time.
+	second := makeMigration(priv, target.routeEndpoint, max(now.UnixMilli()+1, issued.UnixMilli()), issued)
+	if !second.authentic(key) || second.Sequence <= now.UnixMilli() {
+		t.Fatal("retry migration must have a valid signature and newer sequence")
+	}
+	primary.command <- second
 	if got := until(t, primary.responses); got != "applied" {
 		t.Fatal(got)
 	}
 	if got := until(t, policies); got.Rev != 9 {
 		t.Fatal(got)
+	}
+	routes, err := loadTrustedRoutes(c.cfg.TrustCode, path, c.user, c.machine)
+	if err != nil || routes.latest.Sequence != second.Sequence {
+		t.Fatalf("accepted target policy without durable route: %+v, %v", routes, err)
 	}
 }

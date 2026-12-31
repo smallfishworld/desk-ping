@@ -194,7 +194,7 @@ func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
 	offlineSlot = encodedSlot
 	defer func() { offlineSlot = prevSlot }()
 
-	applied := make(chan []byte, 1)
+	staged := make(chan []byte, 1)
 	restarted := make(chan struct{}, 1)
 	done := make(chan struct{})
 	c := &client{
@@ -205,8 +205,8 @@ func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
 		version:        "0.1.0-preview.10",
 		routeStatePath: t.TempDir() + "/route.json",
 		applyUpgradeFn: func(patched []byte) (string, error) {
-			applied <- patched
-			return "applied", nil
+			staged <- patched
+			return "staged", nil
 		},
 		ui: hooks{
 			status:  func(string) {},
@@ -257,16 +257,18 @@ func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
 		t.Fatalf("publish failed with %d", pubResp.StatusCode)
 	}
 
+	var upgradedCfg config
 	select {
-	case patched := <-applied:
+	case patched := <-staged:
 		if len(patched) != len(pe) || peSha == "" {
 			t.Fatal("unexpected patched length")
 		}
 		idx := bytes.Index(pe, []byte(provision.DefaultSlot))
 		decoded, present, err := provision.Decode(string(patched[idx : idx+len(provision.DefaultSlot)]))
-		if err != nil || !present || decoded.TrustCode != gw.trustCode {
-			t.Fatalf("patched exe did not preserve TrustCode: present=%v err=%v", present, err)
+		if err != nil || !present || decoded.TrustCode != gw.trustCode || decoded.Host != gw.Host || decoded.Port != gw.Port || decoded.Duration != 8 {
+			t.Fatalf("patched exe did not preserve configuration: present=%v err=%v", present, err)
 		}
+		upgradedCfg = configFromProvision(decoded)
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for client upgrade apply")
 	}
@@ -283,27 +285,84 @@ func TestSignedGatewaySilentUpgradeIntegration(t *testing.T) {
 		t.Fatal("client.run did not exit after upgrade restart")
 	}
 
-	// Verify gateway recorded 'applied' report
-	stReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades", gw.Host, gw.adminPort), nil)
-	stReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
-	stResp, err := (&http.Client{}).Do(stReq)
-	if err != nil {
-		t.Fatal(err)
+	// An accepted helper handoff is not evidence that installation completed.
+	type report struct {
+		Sequence int64
+		Username string
+		Machine  string
+		Arch     string
+		Version  string
+		Status   string
 	}
-	defer stResp.Body.Close()
-	var st struct {
-		Reports []struct {
-			Username string
-			Version  string
-			Status   string
+	readReports := func() []report {
+		t.Helper()
+		stReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/api/v1/admin/upgrades", gw.Host, gw.adminPort), nil)
+		if err != nil {
+			t.Fatal(err)
 		}
+		stReq.Header.Set("x-admin-key", "fixture-only-signed-admin-key")
+		stResp, err := (&http.Client{}).Do(stReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stResp.Body.Close()
+		if stResp.StatusCode != 200 {
+			t.Fatalf("upgrade status HTTP %d", stResp.StatusCode)
+		}
+		var st struct{ Reports []report }
+		if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Reports
 	}
-	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
-		t.Fatal(err)
+	var handedOff report
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		reports := readReports()
+		if len(reports) != 0 {
+			if len(reports) != 1 || reports[0].Status != "staged" || reports[0].Username != "upuser" || reports[0].Machine != "up-pc" || reports[0].Arch != "amd64" || reports[0].Version != "0.1.0-preview.11" || reports[0].Sequence <= 0 {
+				t.Fatalf("handoff must not be reported as completed: %+v", reports)
+			}
+			handedOff = reports[0]
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if len(st.Reports) != 1 || st.Reports[0].Status != "applied" || st.Reports[0].Username != "upuser" || st.Reports[0].Version != "0.1.0-preview.11" {
-		t.Fatalf("unexpected upgrade reports: %+v", st.Reports)
+	if handedOff.Sequence == 0 {
+		t.Fatal("gateway did not record staged handoff")
 	}
+
+	// Model the restarted EXE by a fresh native protocol client with the config
+	// decoded from the staged binary and the actual target version. It must perform
+	// the normal signed registration; calling store confirmation directly would
+	// not test the trust and identity boundary on the wire.
+	restartCtx, stopRestarted := context.WithCancel(ctx)
+	restartDone := make(chan struct{})
+	upgraded := &client{
+		cfg: upgradedCfg, user: c.user, machine: c.machine, arch: c.arch,
+		version: "0.1.0-preview.11", routeStatePath: c.routeStatePath,
+		applyUpgradeFn: func([]byte) (string, error) {
+			t.Error("already-current client must not install the same version again")
+			return "replace_failed", errors.New("unexpected upgrade")
+		},
+		ui: hooks{status: func(string) {}, notify: func(notice) {}},
+	}
+	go func() { defer close(restartDone); upgraded.run(restartCtx) }()
+	defer func() { stopRestarted(); <-restartDone }()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		reports := readReports()
+		if len(reports) != 1 || reports[0].Sequence != handedOff.Sequence || reports[0].Username != handedOff.Username || reports[0].Machine != handedOff.Machine || reports[0].Arch != handedOff.Arch || reports[0].Version != handedOff.Version {
+			t.Fatalf("registration must confirm the same handoff: %+v", reports)
+		}
+		switch reports[0].Status {
+		case "applied":
+			return
+		case "staged": // Still waiting for the restarted client registration.
+		default:
+			t.Fatalf("unexpected confirmation report: %+v", reports)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("trusted registration with target identity and version did not confirm the staged upgrade")
 }
 
 func TestSignedGatewayUpgradeFailureRestoresConnectedStatus(t *testing.T) {
