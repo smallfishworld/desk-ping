@@ -232,10 +232,7 @@ func fillFast(dc uintptr, area rect, color uintptr) {
 		d2dFillRect(dc, area, color)
 		return
 	}
-	oldBrush := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 18)) // DC_BRUSH
-	call(gdi, "SetDCBrushColor", dc, color)
-	call(user32, "FillRect", dc, ptr(&area), call(gdi, "GetStockObject", 18))
-	call(gdi, "SelectObject", dc, oldBrush)
+	gdiFill(dc, area, color)
 }
 
 // drawRadiusBox treats radius as a true corner radius (not arc diameter).
@@ -261,17 +258,56 @@ type paintBuffer struct {
 }
 
 var paintBuffers = map[uintptr]paintBuffer{}
+var paintBufferCall = call // Fallible buffer operations used by fault-injection tests.
+
+func newPaintBuffer(dc uintptr, w, h int32) paintBuffer {
+	b := paintBuffer{dc: paintBufferCall(gdi, "CreateCompatibleDC", dc), w: w, h: h}
+	if b.dc == 0 {
+		return paintBuffer{}
+	}
+	b.bmp = paintBufferCall(gdi, "CreateCompatibleBitmap", dc, w, h)
+	if b.bmp != 0 {
+		b.original = paintBufferCall(gdi, "SelectObject", b.dc, b.bmp)
+		if b.original != 0 && b.original != ^uintptr(0) {
+			return b
+		}
+		paintBufferCall(gdi, "DeleteObject", b.bmp)
+	}
+	paintBufferCall(gdi, "DeleteDC", b.dc)
+	return paintBuffer{}
+}
+
+func (b paintBuffer) release() {
+	call(gdi, "SelectObject", b.dc, b.original)
+	paintBufferCall(gdi, "DeleteDC", b.dc)
+	paintBufferCall(gdi, "DeleteObject", b.bmp)
+}
 
 func releasePaintBuffer(hwnd uintptr) {
-	b, ok := paintBuffers[hwnd]
-	if !ok {
-		return
+	if b, ok := paintBuffers[hwnd]; ok {
+		delete(paintBuffers, hwnd)
+		b.release()
 	}
-	delete(paintBuffers, hwnd)
-	call(gdi, "SelectObject", b.dc, b.original)
-	call(gdi, "DeleteObject", b.bmp)
-	call(gdi, "DeleteDC", b.dc)
 }
+
+func getPaintBuffer(hwnd, dc uintptr, w, h int32) (paintBuffer, bool) {
+	if b, ok := paintBuffers[hwnd]; ok && b.w == w && b.h == h {
+		return b, false
+	}
+	releasePaintBuffer(hwnd)
+	b := newPaintBuffer(dc, w, h)
+	if hwnd != 0 && b.dc != 0 {
+		paintBuffers[hwnd] = b
+	}
+	return b, true
+}
+
+func paintIntoBuffer(dc uintptr, saved uintptr, draw func()) {
+	defer call(gdi, "RestoreDC", dc, saved)
+	call(gdi, "SetBkMode", dc, 1)
+	draw()
+}
+
 func paintBuffered(hwnd uintptr, drawFn func(dc uintptr, w, h int32)) {
 	paintBufferedRegion(hwnd, func(dc uintptr, w, h int32, _ rect, _ bool) { drawFn(dc, w, h) })
 }
@@ -288,24 +324,7 @@ func paintBufferedRegion(hwnd uintptr, drawFn func(dc uintptr, w, h int32, dirty
 	if w <= 0 || h <= 0 {
 		return
 	}
-	b := paintBuffers[hwnd]
-	fresh := b.dc == 0 || b.w != w || b.h != h
-	if fresh {
-		releasePaintBuffer(hwnd)
-		b = paintBuffer{w: w, h: h, dc: call(gdi, "CreateCompatibleDC", dc)}
-		if b.dc != 0 {
-			b.bmp = call(gdi, "CreateCompatibleBitmap", dc, w, h)
-		}
-		if b.bmp != 0 {
-			b.original = call(gdi, "SelectObject", b.dc, b.bmp)
-			paintBuffers[hwnd] = b
-		} else {
-			if b.dc != 0 {
-				call(gdi, "DeleteDC", b.dc)
-			}
-			b.dc = 0
-		}
-	}
+	b, fresh := getPaintBuffer(hwnd, dc, w, h)
 	if b.dc == 0 {
 		drawFn(dc, w, h, ps.Paint, true)
 		return
@@ -316,13 +335,12 @@ func paintBufferedRegion(hwnd uintptr, drawFn func(dc uintptr, w, h int32, dirty
 		drawFn(dc, w, h, ps.Paint, true)
 		return
 	}
-	call(gdi, "SetBkMode", b.dc, 1)
-	drawFn(b.dc, w, h, ps.Paint, fresh)
-	if saved != 0 {
-		call(gdi, "RestoreDC", b.dc, saved)
-	}
+	paintIntoBuffer(b.dc, saved, func() { drawFn(b.dc, w, h, ps.Paint, fresh) })
 	r := ps.Paint
-	call(gdi, "BitBlt", dc, r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top, b.dc, r.Left, r.Top, 0x00CC0020)
+	if r.Right > r.Left && r.Bottom > r.Top && paintBufferCall(gdi, "BitBlt", dc, r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top, b.dc, r.Left, r.Top, 0x00CC0020) == 0 {
+		releasePaintBuffer(hwnd)
+		drawFn(dc, w, h, r, true)
+	}
 }
 
 func drawBufferedItem(hwnd, targetDC uintptr, r rect, drawFn func(dc uintptr, w, h int32)) {
@@ -330,40 +348,7 @@ func drawBufferedItem(hwnd, targetDC uintptr, r rect, drawFn func(dc uintptr, w,
 	if targetDC == 0 || w <= 0 || h <= 0 {
 		return
 	}
-	var memDC, bmp, original uintptr
-	cached := false
-	if hwnd != 0 {
-		b := paintBuffers[hwnd]
-		if b.dc == 0 || b.w != w || b.h != h {
-			releasePaintBuffer(hwnd)
-			b = paintBuffer{w: w, h: h, dc: call(gdi, "CreateCompatibleDC", targetDC)}
-			if b.dc != 0 {
-				b.bmp = call(gdi, "CreateCompatibleBitmap", targetDC, w, h)
-			}
-			if b.bmp != 0 {
-				b.original = call(gdi, "SelectObject", b.dc, b.bmp)
-				paintBuffers[hwnd] = b
-			} else if b.dc != 0 {
-				call(gdi, "DeleteDC", b.dc)
-				b.dc = 0
-			}
-		}
-		if b.dc != 0 {
-			memDC = b.dc
-			cached = true
-		}
-	} else {
-		memDC = call(gdi, "CreateCompatibleDC", targetDC)
-		if memDC != 0 {
-			bmp = call(gdi, "CreateCompatibleBitmap", targetDC, w, h)
-			if bmp != 0 {
-				original = call(gdi, "SelectObject", memDC, bmp)
-			} else {
-				call(gdi, "DeleteDC", memDC)
-				memDC = 0
-			}
-		}
-	}
+	b, _ := getPaintBuffer(hwnd, targetDC, w, h)
 	drawDirect := func() {
 		savedTarget := call(gdi, "SaveDC", targetDC)
 		if savedTarget == 0 {
@@ -375,29 +360,22 @@ func drawBufferedItem(hwnd, targetDC uintptr, r rect, drawFn func(dc uintptr, w,
 		call(gdi, "SetBkMode", targetDC, 1)
 		drawFn(targetDC, w, h)
 	}
-	if memDC == 0 {
+	if b.dc == 0 {
 		drawDirect()
 		return
 	}
-	if !cached {
-		defer func() {
-			call(gdi, "SelectObject", memDC, original)
-			call(gdi, "DeleteObject", bmp)
-			call(gdi, "DeleteDC", memDC)
-		}()
+	if hwnd == 0 {
+		defer b.release()
 	}
-	saved := call(gdi, "SaveDC", memDC)
-	if saved == 0 {
-		if cached {
-			releasePaintBuffer(hwnd)
+	saved := call(gdi, "SaveDC", b.dc)
+	if saved != 0 {
+		paintIntoBuffer(b.dc, saved, func() { drawFn(b.dc, w, h) })
+		if paintBufferCall(gdi, "BitBlt", targetDC, r.Left, r.Top, w, h, b.dc, 0, 0, 0x00CC0020) != 0 {
+			return
 		}
-		drawDirect()
-		return
 	}
-	call(gdi, "SetBkMode", memDC, 1)
-	drawFn(memDC, w, h)
-	call(gdi, "RestoreDC", memDC, saved)
-	call(gdi, "BitBlt", targetDC, r.Left, r.Top, w, h, memDC, 0, 0, 0x00CC0020)
+	releasePaintBuffer(hwnd)
+	drawDirect()
 }
 
 func floatArg(v float32) uintptr { return uintptr(math.Float32bits(v)) }
@@ -430,7 +408,7 @@ func measureTextWidth(dc, font uintptr, text string) int32 {
 	}
 	old := call(gdi, "SelectObject", dc, font)
 	defer call(gdi, "SelectObject", dc, old)
-	w, _, ok := measureDirectWriteText(dc, text, 10000, true)
+	w, _, ok := measureFrameText(dc, text, 10000, true)
 	if !ok {
 		return 0
 	}

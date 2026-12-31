@@ -188,6 +188,7 @@ const (
 	timerCardID        = 1
 	timerPruneID       = 2
 	timerPolicyRetryID = 3
+	timerRenderRetryID = 4
 )
 
 type procCacheKey struct {
@@ -260,20 +261,28 @@ func utf16(s string) *uint16 {
 	return p
 }
 
-func registerStyled(winClass string, style uint32, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
+func registerStyled(winClass string, style uint32, inst, proc, bigIcon, smallIcon, bgColor uintptr) error {
+	// A registered class owns its brush. Control brushes stay with the tray.
+	var bgBrush uintptr
+	if bgColor != 0 {
+		bgBrush = call(gdi, "CreateSolidBrush", bgColor)
+	}
 	c := wndClass{
 		Size: uint32(unsafe.Sizeof(wndClass{})), Style: style, Proc: proc, Inst: inst, Icon: bigIcon, IconSmall: smallIcon,
 		Background: bgBrush, Cursor: call(user32, "LoadCursorW", 0, 32512), ClassName: utf16(winClass),
 	}
 	if call(user32, "RegisterClassExW", ptr(&c)) == 0 {
+		if bgBrush != 0 {
+			call(gdi, "DeleteObject", bgBrush)
+		}
 		return errors.New("cannot register desktop window class")
 	}
 	runtime.KeepAlive(c)
 	return nil
 }
 
-func register(winClass string, inst, proc, bigIcon, smallIcon, bgBrush uintptr) error {
-	return registerStyled(winClass, 0, inst, proc, bigIcon, smallIcon, bgBrush)
+func register(winClass string, inst, proc, bigIcon, smallIcon, bgColor uintptr) error {
+	return registerStyled(winClass, 0, inst, proc, bigIcon, smallIcon, bgColor)
 }
 
 func acquireSingleInstanceMutex(waitForUpgrade bool) uintptr {
@@ -374,12 +383,12 @@ func main() {
 		pref: settings{Duration: cfg.Duration, Sound: cfg.Sound, SystemNotify: cfg.systemNotifyEnabled(), HistoryDays: cfg.historyRetentionDays()}, dpi: 96,
 	}
 	active = ui
+	defer ui.cleanupGDI()
 	if err := ui.setup(); err != nil {
 		log.Print(err)
 		call(user32, "MessageBoxW", 0, ptr(utf16("DeskPing 无法初始化 Windows 托盘。")), ptr(utf16("DeskPing")), 0x10)
 		return
 	}
-	defer ui.cleanupGDI()
 	if *flagUpgraded {
 		removeStaleUpgradeFiles(exe, 5*time.Second)
 	} else {
@@ -467,13 +476,13 @@ func (t *tray) setup() error {
 	if err := register(class, inst, proc, t.bigIcon, t.smallIcon, 0); err != nil {
 		return err
 	}
-	if err := register("DeskPingNativeCard", inst, proc, t.bigIcon, t.smallIcon, t.cardBrush); err != nil {
+	if err := register("DeskPingNativeCard", inst, proc, t.bigIcon, t.smallIcon, clrCard); err != nil {
 		return err
 	}
-	if err := register("DeskPingPanel", inst, proc, t.bigIcon, t.smallIcon, t.bgBrush); err != nil {
+	if err := register("DeskPingPanel", inst, proc, t.bigIcon, t.smallIcon, clrBg); err != nil {
 		return err
 	}
-	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, proc, 0, 0, t.cardBrush); err != nil {
+	if err := registerStyled("DeskPingTrayMenu", 0x00020000, inst, proc, 0, 0, clrCard); err != nil {
 		return err
 	}
 	// Hidden top-level window, not HWND_MESSAGE, so Explorer restart is observable.
@@ -818,6 +827,20 @@ func (t *tray) tipText(s string) {
 	copy(t.icon.Tip[:127], buf)
 }
 
+func (t *tray) invalidateRenderWindows() {
+	refresh := func(hwnd uintptr) {
+		if hwnd != 0 {
+			call(user32, "RedrawWindow", hwnd, 0, 0, 0x81) // RDW_INVALIDATE | RDW_ALLCHILDREN
+		}
+	}
+	refresh(t.center.hwnd)
+	refresh(t.options.hwnd)
+	refresh(t.menuWnd)
+	for _, c := range t.cards {
+		refresh(c.wnd)
+	}
+}
+
 func (t *tray) cleanupGDI() {
 	for _, f := range []*uintptr{&t.fontBody, &t.fontBold, &t.fontTitle, &t.fontSmall} {
 		if *f != 0 {
@@ -870,6 +893,15 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			return 0
 		case wmTimer:
 			switch w {
+			case timerRenderRetryID:
+				call(user32, "KillTimer", hwnd, timerRenderRetryID)
+				if !d2dRecovery.retryAfter.IsZero() {
+					if left := time.Until(d2dRecovery.retryAfter); left > 0 {
+						call(user32, "SetTimer", hwnd, timerRenderRetryID, int(left/time.Millisecond)+1, 0)
+					} else {
+						t.invalidateRenderWindows()
+					}
+				}
 			case timerCardID:
 				t.tick()
 			case timerPolicyRetryID:
@@ -890,7 +922,8 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 			return 0
 		case 0x007E, 0x001A: // WM_DISPLAYCHANGE / WM_SETTINGCHANGE
 			if msg == 0x007E {
-				releaseD2DTarget()
+				resetD2DDisplay()
+				t.invalidateRenderWindows()
 			}
 			if len(t.cards) > 0 {
 				t.cardMonitor = call(user32, "MonitorFromWindow", t.cards[0].wnd, 2)
@@ -922,17 +955,10 @@ func windowProc(hwnd, msg, w, l uintptr) (ret uintptr) {
 				call(user32, "KillTimer", hwnd, timerCardID)
 				t.cardTimerOn = false
 			}
+			call(user32, "KillTimer", hwnd, timerRenderRetryID)
 			call(user32, "KillTimer", hwnd, timerPruneID)
 			call(user32, "KillTimer", hwnd, timerPolicyRetryID)
 			call(shell, "Shell_NotifyIconW", 2, ptr(&t.icon))
-			for _, obj := range []uintptr{t.fontBody, t.fontBold, t.fontTitle, t.fontSmall, t.bgBrush, t.cardBrush, t.headerBrush, t.inputBrush} {
-				if obj != 0 {
-					call(gdi, "DeleteObject", obj)
-				}
-			}
-			for _, f := range t.cardFonts {
-				deleteUIFont(f)
-			}
 			t.cancel()
 			call(user32, "PostQuitMessage", 0)
 			return 0
@@ -1282,7 +1308,7 @@ func (t *tray) size(n notice) (int32, int32) {
 			}
 			old := call(gdi, "SelectObject", dc, t.fontOrStock(font))
 			measure := func(body string) int32 {
-				if _, h, ok := measureDirectWriteText(dc, body, width-t.cardPx(28), false); ok && h > 0 {
+				if _, h, ok := measureFrameText(dc, body, width-t.cardPx(28), false); ok && h > 0 {
 					return h
 				}
 				return 0
