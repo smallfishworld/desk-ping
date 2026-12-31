@@ -148,7 +148,7 @@ func TestFlickerPreventionPopupsAndBuffers(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ui := &tray{ctx: ctx, dpi: 96, cfg: config{Host: "127.0.0.1", Port: 3303}, pref: settings{Duration: 60}, shown: map[string]bool{}, saveSig: make(chan struct{}, 1)}
+	ui := &tray{ctx: ctx, dpi: 96, cfg: config{Host: "127.0.0.1", Port: 3303}, pref: settings{Duration: 60}, shown: map[string]bool{}, saveSig: make(chan struct{}, 1), ignoreUserNotifyState: true}
 	active = ui
 	defer func() { active = nil }()
 	defer func() {

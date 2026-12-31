@@ -168,6 +168,7 @@ type tray struct {
 	pendingMirror          map[string]*notice
 	pendingMirrorKeep      map[string]struct{}
 	mirrorChanges          map[string]*notice
+	ignoreUserNotifyState  bool
 	mirrorReconcilePending bool
 	mirrorCookie           uint32
 	mirrorClearPending     bool
@@ -1085,7 +1086,7 @@ func (t *tray) updateCardDPI() {
 	t.cardDPI = dpi
 }
 func (t *tray) displayPending() {
-	if len(t.queue) > 0 {
+	if !t.ignoreUserNotifyState && len(t.queue) > 0 {
 		var state int32
 		if cachedProc(shell, "SHQueryUserNotificationState").Find() == nil && hrError(call(shell, "SHQueryUserNotificationState", ptr(&state))) == nil && (state >= 1 && state <= 4 || state == 6) {
 			t.ensureCardTimer()
