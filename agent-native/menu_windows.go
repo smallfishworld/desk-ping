@@ -57,11 +57,10 @@ func (t *tray) buildMenuState(dpi int32) trayMenuState {
 	}
 	addItem(4, "通知中心", badge, false, false)
 	addItem(5, "网关与通知设置", "", false, false)
-	addSep()
 	if !t.noAutostart {
+		addSep()
 		addItem(1, "开机自启", "", t.autostart(), false)
 	}
-	addItem(3, "第三方许可", "", false, false)
 	addSep()
 	addItem(2, "退出", "", false, true)
 
@@ -299,8 +298,6 @@ func (t *tray) chooseMenu(hwnd uintptr, idx int) {
 		if err := t.setAutostart(!t.autostart()); err != nil {
 			t.setStatus("无法更新自启动")
 		}
-	case chosen == 3:
-		showLicenses(t.root)
 	case chosen == 2:
 		call(user32, "PostMessageW", t.root, wmClose, 0, 0)
 	case chosen == 4:
@@ -339,10 +336,6 @@ func drawMenuGlyph(dc uintptr, id int, x, y, sz int32, color uintptr) {
 		path(6, 11, 6, 15)
 	case 1:
 		path(2, 8, 6, 12, 14, 3)
-	case 3: // link
-		path(8, 3, 5, 3, 1, 7, 1, 10, 4, 13, 8, 11)
-		path(8, 5, 12, 3, 15, 6, 15, 9, 11, 13, 8, 13)
-		path(5, 11, 11, 5)
 	case 2: // power
 		path(8, 1, 8, 8)
 		path(4, 3, 1, 6, 1, 11, 4, 14, 12, 14, 15, 11, 15, 6, 12, 3)
