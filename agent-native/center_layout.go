@@ -71,10 +71,32 @@ func centerRowDPI(dpi int32) int32 {
 	return min(dpi, 255*96/centerRowDIP)
 }
 
-// Match the reference's roughly 36% list at normal window sizes, while
-// retaining the existing 386-DIP readability cap for maximized windows.
-// Extra horizontal space belongs to the full message, not an oversized
-// list of one-line titles and summaries.
+// Widen the list without taking the minimum usable width from the detail.
+// Extra space in maximized windows belongs to the full message.
 func centerSplit(w int32) int32 {
-	return min(386, max(230, w*36/100))
+	return min(520, max(230, w*42/100), max(230, w-370))
+}
+
+type centerFooterGeometry struct {
+	readLeft, copyLeft, secondaryWidth, openLeft, openWidth int32
+}
+
+// The three buttons use the same DIP split as the detail background.
+func centerFooterButtons(w int32) centerFooterGeometry {
+	split := centerSplit(w)
+	secondary := min(90, max(52, (w-split-54)/3))
+	open := min(110, max(160, w-split-38)/3)
+	return centerFooterGeometry{split + 18, split + 18 + secondary + 8, secondary, w - open - 22, open}
+}
+
+type centerRowMarkerGeometry struct {
+	left, top, diameter, contentLeft int32
+	visible                          bool
+}
+
+// Use physical row height to honor the owner-draw height cap and row-font scaling.
+func centerRowMarker(rowHeight int32, read bool) centerRowMarkerGeometry {
+	p := func(n int32) int32 { return n * rowHeight / centerRowDIP }
+	d := max(1, p(6))
+	return centerRowMarkerGeometry{p(4) + p(6), p(1) + p(19) - d/2, d, p(4) + p(21), !read}
 }

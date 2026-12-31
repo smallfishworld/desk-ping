@@ -346,6 +346,9 @@ func drawMenuGlyph(dc uintptr, id int, x, y, sz int32, color uintptr) {
 	case 2: // power
 		path(8, 1, 8, 8)
 		path(4, 3, 1, 6, 1, 11, 4, 14, 12, 14, 15, 11, 15, 6, 12, 3)
+	case 7: // external link
+		path(3, 13, 13, 3)
+		path(6, 3, 13, 3, 13, 10)
 	case 6: // pin
 		path(5, 1, 11, 1, 10, 6, 13, 10, 3, 10, 6, 6, 5, 1)
 		path(8, 10, 8, 15)

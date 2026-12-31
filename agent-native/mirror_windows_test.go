@@ -33,9 +33,9 @@ func TestReadBeforeMirrorWorkerConsumesSnapshot(t *testing.T) {
 	}
 }
 func TestCenterSplitFitsNarrowViewport(t *testing.T) {
-	for _, w := range []int32{600, 700, 880, 1000, 1920} {
+	for _, w := range []int32{600, 700, 720, 880, 1080, 1440, 1920, 2560} {
 		left := centerSplit(w)
-		if left < 230 || left > 386 || w-left < 250 {
+		if left < 230 || left > 520 || w-left < 370 {
 			t.Fatalf("unsafe split for %d: %d", w, left)
 		}
 	}

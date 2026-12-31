@@ -438,7 +438,7 @@ func (t *tray) centerCommand(id, event int) {
 
 func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 	p := t.px
-	dx := p(centerSplit(w*96/t.dpi) - 386)
+	split := centerSplit(w * 96 / t.dpi)
 	c := &t.center
 	// Charcoal Aurora gradient obsidian canvas
 	fillGradient(dc, rect{0, 0, w, h}, clrBg, clrBgBot, false)
@@ -482,9 +482,9 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 
 	// A single outer card and a continuous vertical divider.
 	drawRoundedBox(dc, rect{p(16), p(82), w - p(16), h - p(38)}, p(9), clrCard, clrBorder)
-	fillFast(dc, rect{p(379) + dx, p(83), p(380) + dx, h - p(39)}, clrDivider)
-	drawRoundedBox(dc, rect{p(26), p(129), p(362) + dx, p(158)}, p(6), clrInputBg, clrInputBdr)
-	fillFast(dc, rect{p(380) + dx, h - p(92), w - p(17), h - p(91)}, clrDivider)
+	fillFast(dc, rect{p(split - 7), p(83), p(split - 6), h - p(39)}, clrDivider)
+	drawRoundedBox(dc, rect{p(26), p(129), p(split - 24), p(158)}, p(6), clrInputBg, clrInputBdr)
+	fillFast(dc, rect{p(split - 6), h - p(92), w - p(17), h - p(91)}, clrDivider)
 	call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 	statusColor := clrMuted
 	if strings.HasPrefix(t.status, "已连接 ") {
@@ -500,7 +500,7 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 		lbl, fg, bg, bar := noticeLevelMeta(n.Level)
 		// Level badge with colored dot
 		lblW := measureTextWidth(dc, t.fontOrStock(t.fontSmall), lbl)
-		badgeR := rect{p(404) + dx, p(96), p(404) + dx + lblW + p(26), p(118)}
+		badgeR := rect{p(split + 18), p(96), p(split+18) + lblW + p(26), p(118)}
 		drawRoundedBox(dc, badgeR, p(11), bg, bg)
 		drawCircle(dc, badgeR.Left+p(10), (badgeR.Top+badgeR.Bottom)/2, p(3), bar)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
@@ -514,18 +514,18 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 
 		// Full title (up to 2 lines)
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontTitle))
-		draw(dc, n.Title, rect{p(404) + dx, p(centerTitleTop), w - p(34), p(centerTitleBottom)}, clrText, 0x8810)
+		draw(dc, n.Title, rect{p(split + 18), p(centerTitleTop), w - p(34), p(centerTitleBottom)}, clrText, 0x8810)
 
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
-		draw(dc, "来源："+n.App, rect{p(404) + dx, p(centerTitleBottom), w - p(34), p(centerDetailDivider - 3)}, clrMuted, 0x8824)
+		draw(dc, "来源："+n.App, rect{p(split + 18), p(centerTitleBottom), w - p(34), p(centerDetailDivider - 3)}, clrMuted, 0x8824)
 		// Header/body separator
-		fillFast(dc, rect{p(387) + dx, p(centerDetailDivider), w - p(17), p(centerDetailDivider) + 1}, clrDivider)
+		fillFast(dc, rect{p(split + 1), p(centerDetailDivider), w - p(17), p(centerDetailDivider) + 1}, clrDivider)
 
 		// URL info bar above footer
 		if u := reportURL(n.URL); u != "" {
 			urlTop := p(centerBodyTop) + c.bodyHeight + p(22)
-			draw(dc, "报告链接", rect{p(404) + dx, urlTop - p(17), w - p(34), urlTop}, clrMuted, 0x0824)
-			urlBox := rect{p(404) + dx, urlTop, w - p(34), urlTop + p(27)}
+			draw(dc, "报告链接", rect{p(split + 18), urlTop - p(17), w - p(34), urlTop}, clrMuted, 0x0824)
+			urlBox := rect{p(split + 18), urlTop, w - p(34), urlTop + p(27)}
 			drawRoundedBox(dc, urlBox, p(8), clrInputBg, clrBorder)
 			call(gdi, "SelectObject", dc, t.fontOrStock(t.fontSmall))
 			draw(dc, "↗  "+u, rect{urlBox.Left + p(10), urlBox.Top, urlBox.Right - p(66), urlBox.Bottom}, clrDotUnread, 0x8824)
@@ -533,8 +533,8 @@ func (t *tray) paintCenterBackground(dc uintptr, w, h int32) {
 		}
 	} else {
 		call(gdi, "SelectObject", dc, t.fontOrStock(t.fontBold))
-		draw(dc, "详情预览", rect{p(404) + dx, p(102), w - p(34), p(126)}, clrText, 0x0820)
-		fillFast(dc, rect{p(387) + dx, p(134), w - p(17), p(135)}, clrDivider)
+		draw(dc, "详情预览", rect{p(split + 18), p(102), w - p(34), p(126)}, clrText, 0x0820)
+		fillFast(dc, rect{p(split + 1), p(134), w - p(17), p(135)}, clrDivider)
 	}
 }
 
@@ -592,15 +592,16 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		}
 		font := smallFont
 		call(gdi, "SelectObject", dc, font)
-		badge := rect{cardR.Left + p(11), cardR.Top + p(9), cardR.Left + p(23) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
+		marker := centerRowMarker(rh, item.Read)
+		badge := rect{marker.contentLeft, cardR.Top + p(9), marker.contentLeft + p(12) + measureTextWidth(dc, font, label), cardR.Top + p(29)}
 		drawRoundedBox(dc, badge, p(5), bg, bg)
 		draw(dc, label, badge, fg, 0x0825)
 		draw(dc, formatRelativeTime(n.Received, time.Now()), rect{badge.Right + p(8), badge.Top, cardR.Right - p(10), badge.Bottom}, clrMuted, 0x8826)
-		textL := cardR.Left + p(11)
-		if !item.Read {
-			drawCircle(dc, textL+p(3), cardR.Top+p(43), p(3), clrDotUnread)
-			textL += p(12)
+		if marker.visible {
+			dot := rect{marker.left, marker.top, marker.left + marker.diameter, marker.top + marker.diameter}
+			drawFilledEllipse(dc, dot, clrListUnread)
 		}
+		textL := marker.contentLeft
 		call(gdi, "SelectObject", dc, bodyFont)
 		draw(dc, strings.Join(strings.Fields(n.Title), " "), rect{textL, cardR.Top + p(32), cardR.Right - p(10), cardR.Top + p(55)}, clrText, 0x8824)
 		call(gdi, "SelectObject", dc, font)
@@ -608,7 +609,7 @@ func (t *tray) drawCenterListRow(dis *drawItemStruct) {
 		if preview == "" {
 			preview = "（无正文内容）"
 		}
-		draw(dc, preview, rect{cardR.Left + p(11), cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
+		draw(dc, preview, rect{textL, cardR.Top + p(57), cardR.Right - p(10), cardR.Bottom - p(7)}, clrMuted, 0x8824)
 	}
 
 	memDC := call(gdi, "CreateCompatibleDC", dis.HDC)

@@ -106,20 +106,47 @@ func TestCenterRowHeightHighDPI(t *testing.T) {
 
 func TestCenterResponsiveSplit(t *testing.T) {
 	for _, c := range []struct{ width, left int32 }{
-		{600, 230}, {700, 252}, {880, 316}, {1000, 360},
-		{1920, 386}, {2560, 386}, {3840, 386},
+		{600, 230}, {700, 294}, {720, 302}, {880, 369}, {1000, 420}, {1080, 453},
+		{1440, 520}, {1920, 520}, {2560, 520}, {3840, 520},
 	} {
 		got := centerSplit(c.width)
-		if got != c.left || c.width-got < 250 {
+		if got != c.left || c.width-got < 370 {
 			t.Fatalf("split %d: %d want %d", c.width, got, c.left)
 		}
 	}
 	// A 4K monitor at 100%,150%,200% DPI keeps the same logical
 	// upper list width, scaled to native pixels.
-	for _, dpi := range []int32{96, 144, 192} {
+	for _, dpi := range []int32{96, 144, 192, 288} {
 		logical := 3840 * 96 / dpi
-		if centerSplit(logical) != 386 {
+		if centerSplit(logical) != 520 {
 			t.Fatalf("4K DPI %d split changed", dpi)
+		}
+	}
+}
+
+func TestCenterUnreadMarkerGeometry(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192, 288, 384} {
+		h := centerRowHeight(dpi)
+		unread := centerRowMarker(h, false)
+		read := centerRowMarker(h, true)
+		if !unread.visible || read.visible || unread.contentLeft != read.contentLeft || unread.left+unread.diameter >= unread.contentLeft || unread.diameter != 6*h/centerRowDIP || unread.top < h*9/centerRowDIP || unread.top+unread.diameter > h*30/centerRowDIP {
+			t.Fatalf("dpi=%d unread=%+v read=%+v", dpi, unread, read)
+		}
+	}
+}
+
+// Validate the same footer geometry used by the native controls, including
+// physical coordinates after one DIP-to-pixel conversion.
+func TestCenterWideSplitActions(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192, 288} {
+		p := func(n int32) int32 { return n * dpi / 96 }
+		for _, w := range []int32{600, 700, 720, 880, 1080, 1440, 1920, 2560} {
+			split := centerSplit(w)
+			b := centerFooterButtons(w)
+			cell := max(60, (split-62)/3)
+			if p(29+2*(cell+3)+cell) > p(split-7) || p(b.readLeft) < p(split+18) || p(b.readLeft)+p(b.secondaryWidth) >= p(b.copyLeft) || p(b.copyLeft)+p(b.secondaryWidth) >= p(b.openLeft) || p(b.openLeft)+p(b.openWidth) > p(w-20) || b.openWidth < 100 || w-split-61 < 300 {
+				t.Fatalf("width=%d dpi=%d split=%d footer=%+v", w, dpi, split, b)
+			}
 		}
 	}
 }
