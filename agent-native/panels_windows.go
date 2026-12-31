@@ -100,12 +100,14 @@ func (t *tray) panelTheme(title string, width, height int, darkTitlebar bool) ui
 		h = min(h, work.Bottom-work.Top)
 	}
 	x, y := work.Left+(work.Right-work.Left-w)/2, work.Top+(work.Bottom-work.Top-h)/2
-	hwnd := call(user32, "CreateWindowExW", 0, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style, x, y, w, h, 0, 0, inst, 0)
+	// Composite child controls together rather than exposing partially painted layouts.
+	hwnd := call(user32, "CreateWindowExW", 0x02000000, ptr(utf16("DeskPingPanel")), ptr(utf16(title)), style, x, y, w, h, 0, 0, inst, 0)
 	if hwnd != 0 {
 		m := &panelMetrics{title: title}
 		m.updateFonts(dpiForWindow(hwnd, dpi))
 		panels[hwnd] = m
 		applyWindowChromeTheme(hwnd, t.bigIcon, t.smallIcon, darkTitlebar)
+		configurePanelPresentation(hwnd, m, width == int(panelBaseCenterW))
 	}
 	return hwnd
 }
@@ -147,7 +149,13 @@ func (t *tray) control(parent uintptr, class, title string, style uintptr, id, x
 }
 
 func raisePanel(h uintptr) {
-	call(user32, "ShowWindow", h, 9)
+	// Restore only an iconic window; an already maximized center retains its size.
+	if call(user32, "IsIconic", h) != 0 {
+		call(user32, "ShowWindow", h, 9)
+	} else if call(user32, "IsWindowVisible", h) == 0 {
+		call(user32, "ShowWindow", h, 5)
+	}
+	call(user32, "RedrawWindow", h, 0, 0, 0x05a1) // FRAME | UPDATENOW | ALLCHILDREN | NOERASE | INVALIDATE
 	call(user32, "SetForegroundWindow", h)
 }
 

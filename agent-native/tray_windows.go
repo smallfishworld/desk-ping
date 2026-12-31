@@ -304,7 +304,12 @@ func main() {
 	flagEmbedding := flag.Bool("Embedding", false, "Windows notification activation")
 	flagUpgraded := flag.Bool("upgraded", false, "wait for previous instance to exit after upgrade")
 	flagUpgradeHelper := flag.Bool("upgrade-helper", false, "complete a staged signed upgrade")
+	flagLicenses := flag.Bool("licenses", false, "show embedded third-party notices without starting the client")
 	flag.Parse()
+	if *flagLicenses {
+		showLicenses(0)
+		return
+	}
 
 	exe, err := os.Executable()
 	if err != nil {

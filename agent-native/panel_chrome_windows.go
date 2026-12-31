@@ -22,6 +22,7 @@ type panelMetrics struct {
 	rowFonts [2]uintptr
 	scroll   int32
 	hover    int
+	ownFrame bool
 }
 
 var panels = map[uintptr]*panelMetrics{}
@@ -121,7 +122,7 @@ func (t *tray) usePanelMetrics(hwnd uintptr) func() {
 }
 func (t *tray) layoutPanel(hwnd uintptr) {
 	m := panels[hwnd]
-	if m == nil {
+	if m == nil || call(user32, "IsIconic", hwnd) != 0 {
 		return
 	}
 	var cr rect
@@ -203,25 +204,82 @@ func (t *tray) layoutPanel(hwnd uintptr) {
 				x += dx
 			}
 		}
-		call(user32, "MoveWindow", c.hwnd, m.px(x), m.px(y+titleHeight-m.scroll), m.px(cw), m.px(ch), 1)
-		// Keep scrolling content from covering the title bar.
-		show := 1
+		// Position controls without painting intermediate layouts.
+		flags := uint32(0x001c | 0x0040) // NOZORDER | NOREDRAW | NOACTIVATE | SHOWWINDOW
 		if y < m.scroll || y+ch-m.scroll > h {
-			show = 0
+			flags = 0x001c | 0x0080 // HIDEWINDOW
 		}
-		call(user32, "ShowWindow", c.hwnd, show)
+		call(user32, "SetWindowPos", c.hwnd, 0, m.px(x), m.px(y+titleHeight-m.scroll), m.px(cw), m.px(ch), flags)
 	}
 	if center && t.center.body != 0 {
 		var r rect
 		call(user32, "GetClientRect", t.center.body, ptr(&r))
 		t.center.bodyHeight = t.fitCenterBody(m, r.Bottom)
-		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right, t.center.bodyHeight, 1)
+		call(user32, "MoveWindow", t.center.body, m.px(centerSplit(w)+18), m.px(centerBodyTop+titleHeight), r.Right, t.center.bodyHeight, 0)
 	}
 	if center && t.center.list != 0 {
 		send(t.center.list, 0x01a0, 0, int(centerRowHeight(m.dpi)))
 	}
-	call(user32, "InvalidateRect", hwnd, 0, 0)
+	call(user32, "RedrawWindow", hwnd, 0, 0, 0x00a1) // INVALIDATE | NOERASE | ALLCHILDREN
 }
+
+// Keep the native sizing frame, but prevent the system theme from drawing a bright edge.
+func configurePanelPresentation(hwnd uintptr, m *panelMetrics, center bool) {
+	if cachedProc(dwmapi, "DwmSetWindowAttribute").Find() != nil {
+		return
+	}
+	disableTransitions := uint32(1)
+	call(dwmapi, "DwmSetWindowAttribute", hwnd, 3, ptr(&disableTransitions), 4)
+	if !center {
+		return
+	}
+	border := uint32(clrHeader)
+	if hrError(call(dwmapi, "DwmSetWindowAttribute", hwnd, 34, ptr(&border), 4)) == nil {
+		return
+	}
+	// Windows 10 lacks DWMWA_BORDER_COLOR; draw only the non-client frame ourselves.
+	enableOwnedPanelFrame(hwnd, m)
+}
+
+func enableOwnedPanelFrame(hwnd uintptr, m *panelMetrics) bool {
+	policy := uint32(1) // DWMNCRP_DISABLED
+	m.ownFrame = true
+	if hrError(call(dwmapi, "DwmSetWindowAttribute", hwnd, 2, ptr(&policy), 4)) != nil {
+		m.ownFrame = false
+	}
+	return m.ownFrame
+}
+
+func panelFrameRects(window, client rect, origin point) [4]rect {
+	w, h := window.Right-window.Left, window.Bottom-window.Top
+	x, y := origin.X-window.Left, origin.Y-window.Top
+	left, top := max(0, min(x, w)), max(0, min(y, h))
+	right, bottom := max(left, min(x+client.Right, w)), max(top, min(y+client.Bottom, h))
+	return [4]rect{{0, 0, w, top}, {0, bottom, w, h}, {0, top, left, bottom}, {right, top, w, bottom}}
+}
+
+func paintPanelFrame(hwnd uintptr) bool {
+	var window, client rect
+	var origin point
+	if call(user32, "IsIconic", hwnd) != 0 ||
+		call(user32, "GetWindowRect", hwnd, ptr(&window)) == 0 ||
+		call(user32, "GetClientRect", hwnd, ptr(&client)) == 0 ||
+		call(user32, "ClientToScreen", hwnd, ptr(&origin)) == 0 {
+		return false
+	}
+	dc := call(user32, "GetWindowDC", hwnd)
+	if dc == 0 {
+		return false
+	}
+	defer call(user32, "ReleaseDC", hwnd, dc)
+	for _, r := range panelFrameRects(window, client, origin) {
+		if r.Right > r.Left && r.Bottom > r.Top {
+			fillFast(dc, r, clrHeader)
+		}
+	}
+	return true
+}
+
 func (t *tray) paintChrome(dc, hwnd uintptr, w int32) {
 	p := t.px
 	m := panels[hwnd]
@@ -298,6 +356,17 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 		return 0
 	}
 	switch msg {
+	case 0x0085: // WM_NCPAINT
+		if m.ownFrame && paintPanelFrame(hwnd) {
+			return 0, true
+		}
+	case 0x0086: // WM_NCACTIVATE
+		if m.ownFrame {
+			// Leave activation semantics to Windows without repainting its light frame.
+			result := call(user32, "DefWindowProcW", hwnd, msg, w, ^uintptr(0))
+			paintPanelFrame(hwnd)
+			return result, true
+		}
 	case 0x0084: // WM_NCHITTEST
 		def := call(user32, "DefWindowProcW", hwnd, msg, w, l)
 		if def != 1 {
@@ -362,7 +431,9 @@ func (t *tray) panelChromeMessage(hwnd, msg, w, l uintptr) (uintptr, bool) {
 			return 0, true
 		}
 	case 0x0005: // WM_SIZE
-		t.layoutPanel(hwnd)
+		if w != 1 { // SIZE_MINIMIZED has no usable client layout.
+			t.layoutPanel(hwnd)
+		}
 		return 0, true
 	case 0x0115: // WM_VSCROLL
 		if hwnd == t.options.hwnd {
