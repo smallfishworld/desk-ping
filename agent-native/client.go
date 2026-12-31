@@ -82,6 +82,7 @@ type client struct {
 	routeStatePath string // Empty in shipped EXEs; unit tests isolate the application journal.
 	arch           string
 	version        string
+	binarySHA256   string
 	exePath        string
 	noAutostart    bool
 	applyUpgradeFn func(patched []byte) (string, error)
@@ -101,6 +102,16 @@ func (c *client) effectiveVersion() string {
 		return c.version
 	}
 	return agentVersion
+}
+
+func (c *client) effectiveBinarySHA256() string {
+	if c.binarySHA256 != "" {
+		return c.binarySHA256
+	}
+	if c.exePath != "" {
+		c.binarySHA256 = templateBinarySHA256(c.exePath, offlineSlot)
+	}
+	return c.binarySHA256
 }
 
 func (c *client) run(ctx context.Context) {
@@ -288,14 +299,18 @@ func (c *client) openSession(ctx context.Context, cfg config, routes *trustedRou
 			return nil, err
 		}
 	}
-	if err := writeFrame(verifyCtx, conn, map[string]any{
+	reg := map[string]any{
 		"type":         "register",
 		"username":     c.user,
 		"machine":      c.machine,
 		"platform":     "windows",
 		"arch":         c.effectiveArch(),
 		"agentVersion": c.effectiveVersion(),
-	}); err != nil {
+	}
+	if binSHA := c.effectiveBinarySHA256(); binSHA != "" {
+		reg["binarySha256"] = binSHA
+	}
+	if err := writeFrame(verifyCtx, conn, reg); err != nil {
 		return nil, err
 	}
 	kind, data, err := conn.Read(verifyCtx)
@@ -581,9 +596,16 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 				if strictJSON(wire.data, &up) != nil || !up.authentic(routes.key) || !up.forAgent(c.user, c.machine, c.effectiveArch()) {
 					continue
 				}
-				if normalizeUpgradeVersion(c.effectiveVersion()) == up.Version {
-					upgradeReport(up.Sequence, up.Version, "already_current")
+				verCmp := compareUpgradeVersions(up.Version, c.effectiveVersion())
+				if verCmp < 0 {
+					upgradeReport(up.Sequence, up.Version, "downgrade_blocked")
 					continue
+				}
+				if verCmp == 0 {
+					if curSHA := c.effectiveBinarySHA256(); curSHA == "" || curSHA == up.SHA256 {
+						upgradeReport(up.Sequence, up.Version, "already_current")
+						continue
+					}
 				}
 				now := time.Now()
 				if !routeFresh(up.IssuedAt, up.ExpiresAt, now) {
@@ -630,7 +652,10 @@ func (c *client) serveConnection(root context.Context, s *registeredConn, routes
 							return stageAndLaunchUpgrade(c.exePath, raw, target, c.noAutostart)
 						}
 					}
-					status, _ := apply(patched)
+					status, applyErr := apply(patched)
+					if applyErr != nil {
+						writeCrashLog("client.upgrade.apply", applyErr, nil)
+					}
 					sent = true
 					ch <- upgradeOutcome{sequence: target.Sequence, version: target.Version, status: status}
 				}(up, c.effectiveArch())

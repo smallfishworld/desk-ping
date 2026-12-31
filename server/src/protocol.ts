@@ -35,6 +35,7 @@ export interface RegisterMessage {
   platform: string;
   agentVersion: string;
   arch?: string;
+  binarySha256?: string;
 }
 
 export interface AckMessage {
@@ -77,6 +78,7 @@ export const UPGRADE_STATUSES = [
   'slot_failed',
   'permission_denied',
   'replace_failed',
+  'downgrade_blocked',
   'expired',
 ] as const;
 export type UpgradeStatus = typeof UPGRADE_STATUSES[number];

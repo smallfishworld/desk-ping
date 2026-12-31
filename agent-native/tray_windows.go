@@ -346,7 +346,12 @@ func main() {
 		configErr = initialErr
 	}
 	source := "EXE 初始配置"
-	if _, err := os.Stat(cfgPath); err == nil {
+	if configErr != nil {
+		writeCrashLog("load config fallback", configErr, nil)
+		if cfg.valid() {
+			source = "EXE 初始配置（本地设置回退）"
+		}
+	} else if _, err := os.Stat(cfgPath); err == nil {
 		if cfg.PolicyDefault {
 			source = "服务器默认设置"
 		} else {
@@ -404,7 +409,7 @@ func main() {
 	defer ui.flushHistory()
 
 	ui.connect()
-	if initAutostartOnLaunch(*flagNoAutostart, *flagEmbedding) && configErr == nil && cfg.valid() {
+	if initAutostartOnLaunch(*flagNoAutostart, *flagEmbedding) && initialErr == nil && cfg.valid() {
 		ui.firstAutostart()
 	}
 	isPanelMsg := func(panel, target uintptr) bool {

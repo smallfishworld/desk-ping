@@ -558,3 +558,67 @@ func TestLegacyConfigAndSlotUpgradeCompatibility(t *testing.T) {
 		t.Fatalf("expected legacy settings historyRetentionDays=365, got %d", cfg.historyRetentionDays())
 	}
 }
+
+func TestCompareUpgradeVersionsTemplateHashAndRetry(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0.10", "1.0.5", 1},
+		{"1.0.5", "1.0.10", -1},
+		{"v1.0.5", "1.0.5", 0},
+		{"1.0.5", "1.0.5-preview.1", 1},
+		{"1.0.5-preview.10", "1.0.5-preview.2", 1},
+		{"1.0.5", "dev", 1},
+		{"1.0.4", "1.0.5", -1},
+	} {
+		if got := compareUpgradeVersions(tc.a, tc.b); got != tc.want {
+			t.Fatalf("compareUpgradeVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+
+	generic := buildSyntheticPEFixture(t, "amd64", false, false)
+	wantSum := sha256.Sum256(generic)
+	wantHex := hex.EncodeToString(wantSum[:])
+	slot, err := provision.Encode(provision.Parameters{
+		Host:      "192.168.10.20",
+		Port:      3303,
+		Duration:  10,
+		Sound:     true,
+		TrustCode: "DP1." + base64.RawURLEncoding.EncodeToString(make([]byte, 32)) + ".38443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched, errStatus, err := transplantConfigSlot(generic, slot, "", "amd64")
+	if err != nil || errStatus != "" {
+		t.Fatalf("transplantConfigSlot failed: %s %v", errStatus, err)
+	}
+	exePath := t.TempDir() + "/DeskPing.exe"
+	if err := os.WriteFile(exePath, patched, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := templateBinarySHA256(exePath, slot); got != wantHex {
+		t.Fatalf("templateBinarySHA256 = %s, want %s", got, wantHex)
+	}
+
+	transient := errors.New("sharing violation")
+	permanent := errors.New("invalid argument")
+	attempts := 0
+	if err := retryTransientOp(2*time.Second, func(e error) bool { return errors.Is(e, transient) }, func() error {
+		attempts++
+		if attempts < 3 {
+			return transient
+		}
+		return nil
+	}); err != nil || attempts != 3 {
+		t.Fatalf("retryTransientOp transient: err=%v attempts=%d", err, attempts)
+	}
+	attempts = 0
+	if err := retryTransientOp(2*time.Second, func(e error) bool { return errors.Is(e, transient) }, func() error {
+		attempts++
+		return permanent
+	}); !errors.Is(err, permanent) || attempts != 1 {
+		t.Fatalf("retryTransientOp permanent: err=%v attempts=%d", err, attempts)
+	}
+}

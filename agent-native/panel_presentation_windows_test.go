@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"syscall"
 	"testing"
@@ -280,4 +281,24 @@ func TestHiddenParentLayoutHidesOverflowControls(t *testing.T) {
 			t.Fatalf("child paint buffer retained after close: %#x", ch)
 		}
 	}
+}
+
+func TestConnectFallsBackWhenLocalConfigCorrupt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ui := &tray{
+		ctx:       ctx,
+		cfg:       config{Host: "127.0.0.1", Port: 3303, Duration: 60},
+		configErr: errors.New("config.json 不是有效的对象"),
+		shown:     map[string]bool{},
+		events:    make(chan uiEvent, 16),
+	}
+	ui.connect()
+	if ui.disconnect == nil {
+		t.Fatal("expected tray.connect to proceed with valid fallback config despite configErr")
+	}
+	if ui.status == configError(ui.configErr) {
+		t.Fatalf("unexpected aborted status: %q", ui.status)
+	}
+	ui.disconnect()
 }

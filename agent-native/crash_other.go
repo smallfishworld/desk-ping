@@ -4,8 +4,12 @@ package main
 
 import "log"
 
+func writeCrashLog(where string, recovered any, _ []byte) {
+	log.Printf("error in %s: %v", where, recovered)
+}
+
 func logPanic(where string, recovered any) {
-	log.Printf("panic in %s: %v", where, recovered)
+	writeCrashLog(where, recovered, nil)
 }
 
 func recoverAndLog(where string) {

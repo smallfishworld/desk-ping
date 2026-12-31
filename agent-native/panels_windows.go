@@ -37,17 +37,17 @@ func (t *tray) connect() {
 	}
 	t.generation++
 	generation := t.generation
-	if t.configErr != nil {
-		t.setStatus(configError(t.configErr))
-		return
-	}
 	user := windowsUsername()
 	if user == "" {
 		t.setStatus("无法读取当前 Windows 用户")
 		return
 	}
 	if !t.cfg.valid() {
-		t.setStatus("右键托盘，在网关与通知设置中填写地址")
+		if t.configErr != nil {
+			t.setStatus(configError(t.configErr))
+		} else {
+			t.setStatus("右键托盘，在网关与通知设置中填写地址")
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(t.ctx)
@@ -277,6 +277,13 @@ func (t *tray) showSettings() {
 		s.save = t.controlFont(h, "Button", "保存设置", 0x0001000B, t.fontBold, 22, 540, 578, 120, int(uiPrimaryH))
 	}
 	t.updateInfo()
+	if t.configErr != nil {
+		if t.cfg.valid() {
+			put(s.result, configError(t.configErr)+"（已回退初始配置上线，保存设置可修复本地配置）")
+		} else {
+			put(s.result, configError(t.configErr))
+		}
+	}
 	t.layoutPanel(s.hwnd)
 	raisePanel(s.hwnd)
 }
@@ -284,10 +291,6 @@ func (t *tray) showSettings() {
 func (t *tray) checkOptions(save bool) {
 	s := &t.options
 	if s.pending != nil {
-		return
-	}
-	if t.configErr != nil {
-		put(s.result, "配置文件异常，请先检查个人设置或重新生成客户端。")
 		return
 	}
 	next := t.cfg
@@ -353,6 +356,7 @@ func (t *tray) applyClientPolicy(p clientPolicy) {
 	if !applied {
 		return
 	}
+	t.configErr = nil
 	t.cfg = next
 	if next.PolicyDefault {
 		t.source = "服务器默认设置"
@@ -409,12 +413,14 @@ func (t *tray) applyProbe(out *probeOutcome) {
 		put(s.result, "保存失败，未修改当前连接。请检查用户目录权限。")
 		return
 	}
+	hadConfigErr := t.configErr != nil
+	t.configErr = nil
 	t.cfg, t.source = out.cfg, "个人设置"
 	t.pref = settings{Duration: t.cfg.Duration, Sound: t.cfg.Sound, SystemNotify: t.cfg.systemNotifyEnabled(), HistoryDays: t.cfg.historyRetentionDays()}
 	t.pruneHistory()
 	t.scheduleHistorySave()
 	t.renderCenterHeader()
-	if changed {
+	if changed || hadConfigErr {
 		t.queue = nil
 		t.connect()
 	}

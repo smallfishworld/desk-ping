@@ -9,7 +9,7 @@ import { isRoutingIPv4 } from '../src/config';
 import { DEFAULT_SLOT_MARKER, inspectUpgradeBinary } from '../src/client-upgrade';
 import { Gateway } from '../src/gateway';
 import { PROTOCOL_VERSION, type ClientUpgrade } from '../src/protocol';
-import { RoutingIdentity } from '../src/signed-routing';
+import { compareUpgradeVersions, RoutingIdentity, upgradeActionForAgent } from '../src/signed-routing';
 
 function buildSyntheticPE(arch: 'amd64' | '386', opts: { signed?: boolean; omitSlot?: boolean; duplicateSlot?: boolean } = {}): Buffer {
   const peOffset = 0x80;
@@ -83,7 +83,15 @@ test('inspectUpgradeBinary validates PE arch, unsigned directory, and unique v3 
   assert.equal(inspectUpgradeBinary(buildSyntheticPE('amd64', { duplicateSlot: true })).ok, false);
 });
 
-async function connectEnrolledAgent(host: string, apiPort: number, username: string, machine: string, arch: string, agentVersion: string): Promise<{ ws: WebSocket; frames: ClientUpgrade[] }> {
+async function connectEnrolledAgent(
+  host: string,
+  apiPort: number,
+  username: string,
+  machine: string,
+  arch: string,
+  agentVersion: string,
+  binarySha256?: string,
+): Promise<{ ws: WebSocket; frames: ClientUpgrade[] }> {
   const ws = new WebSocket(`ws://${host}:${apiPort}/ws`);
   const frames: ClientUpgrade[] = [];
   await new Promise<void>((resolve, reject) => {
@@ -95,7 +103,9 @@ async function connectEnrolledAgent(host: string, apiPort: number, username: str
     ws.on('message', (raw) => {
       const msg = JSON.parse(raw.toString()) as { type: string };
       if (msg.type === 'routing_proof') {
-        ws.send(JSON.stringify({ type: 'register', v: PROTOCOL_VERSION, username, machine, platform: 'windows', arch, agentVersion }));
+        const reg: Record<string, unknown> = { type: 'register', v: PROTOCOL_VERSION, username, machine, platform: 'windows', arch, agentVersion };
+        if (binarySha256) reg.binarySha256 = binarySha256;
+        ws.send(JSON.stringify(reg));
       } else if (msg.type === 'registered') {
         clearTimeout(timer);
         resolve();
@@ -340,6 +350,120 @@ test('overwrite upload invalidates stale active plan and deleting duplicate-sha 
     assert.equal(stAfterDel.plans[0].version, '1.0.1');
     assert.equal(stAfterDel.plans[0].sha256, shaB);
     assert.equal((await fetch(`http://${host}:${apiPort}/api/v1/upgrade/download?sha256=${shaB}`)).status, 200);
+  } finally {
+    await gw.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compareUpgradeVersions and upgradeActionForAgent enforce SemVer ordering and same-version overwrite', () => {
+  assert.equal(compareUpgradeVersions('1.0.10', '1.0.5'), 1);
+  assert.equal(compareUpgradeVersions('1.0.5', '1.0.10'), -1);
+  assert.equal(compareUpgradeVersions('1.0.5', '1.0.5-preview.1'), 1);
+  assert.equal(compareUpgradeVersions('v1.0.5', '1.0.5'), 0);
+  assert.equal(compareUpgradeVersions('1.0.5-preview.10', '1.0.5-preview.2'), 1);
+  assert.equal(compareUpgradeVersions('1.0.5', 'dev'), 1);
+  assert.equal(compareUpgradeVersions('1.0.4', '1.0.5'), -1);
+
+  const shaA = 'a'.repeat(64);
+  const shaB = 'b'.repeat(64);
+  assert.equal(upgradeActionForAgent({ version: '1.0.4', sha256: shaB }, '1.0.5', shaA), 'downgrade_blocked');
+  assert.equal(upgradeActionForAgent({ version: '1.0.6', sha256: shaB }, '1.0.5', shaA), 'upgrade');
+  assert.equal(upgradeActionForAgent({ version: '1.0.5', sha256: shaB }, '1.0.5', shaA), 'upgrade');
+  assert.equal(upgradeActionForAgent({ version: '1.0.5', sha256: shaA }, '1.0.5', shaA), 'already_current');
+  assert.equal(upgradeActionForAgent({ version: '1.0.5', sha256: shaB }, '1.0.5', ''), 'already_current');
+});
+
+test('gateway allows same-version overwrite re-upgrade with digest verification and blocks downgrades', async (t) => {
+  const nic = privateInterface();
+  if (!nic) { t.skip('no RFC1918 IPv4 interface for live private-LAN sockets'); return; }
+  const host = nic.address;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskping-up-overwrite-'));
+  const adminKey = 'test-admin-secret-for-overwrite';
+  const gw = new Gateway({
+    host,
+    port: 0,
+    adminPort: 0,
+    adminKey,
+    apps: [],
+    dataDir: dir,
+    queueTtlDays: 7,
+    maxQueuePerUser: 100,
+    heartbeatSec: 30,
+    logRetentionDays: 7,
+    historyRetentionDays: 7,
+    suppressSuccess: false,
+    routing: { discoveryPort: 0, advertiseHost: host },
+  });
+  const apiPort = await gw.start();
+  const adminPort = gw.adminPort;
+
+  try {
+    const binA = buildSyntheticPE('amd64');
+    const binB = Buffer.concat([buildSyntheticPE('amd64'), Buffer.from('REBUILD_105_B')]);
+    const shaA = crypto.createHash('sha256').update(binA).digest('hex');
+    const shaB = crypto.createHash('sha256').update(binB).digest('hex');
+
+    // Upload older v1.0.4 and confirm downgrade is blocked against a 1.0.5 client.
+    const upOld = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/upload?version=1.0.4`, {
+      method: 'POST', headers: { 'x-admin-key': adminKey }, body: new Uint8Array(binA),
+    });
+    assert.equal(upOld.status, 200);
+    const agentA = await connectEnrolledAgent(host, apiPort, 'alice', 'PC-1', 'amd64', '1.0.5', shaA);
+    const pubOld = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/publish`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.4', targetUid: 'alice', targetMachine: 'PC-1' }),
+    });
+    assert.equal(pubOld.status, 200);
+    const pubOldJson = await pubOld.json() as { eligible: number; downgradeBlocked: number };
+    assert.equal(pubOldJson.eligible, 0);
+    assert.equal(pubOldJson.downgradeBlocked, 1);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(agentA.frames.length, 0);
+
+    // Upload new binary binB under the SAME version 1.0.5 and publish -> pushed to agent running shaA.
+    const upB = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/upload?version=1.0.5`, {
+      method: 'POST', headers: { 'x-admin-key': adminKey }, body: new Uint8Array(binB),
+    });
+    assert.equal(upB.status, 200);
+    const pubB = await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades/publish`, {
+      method: 'POST',
+      headers: { 'x-admin-key': adminKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.5', targetUid: 'alice', targetMachine: 'PC-1' }),
+    });
+    assert.equal(pubB.status, 200);
+    const pubBJson = await pubB.json() as { eligible: number; downgradeBlocked: number };
+    assert.equal(pubBJson.eligible, 1);
+    assert.equal(pubBJson.downgradeBlocked, 0);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(agentA.frames.length, 1);
+    assert.equal(agentA.frames[0].sha256, shaB);
+
+    agentA.ws.send(JSON.stringify({
+      type: 'upgrade_result', v: 1, sequence: agentA.frames[0].sequence, version: '1.0.5', status: 'staged',
+    }));
+    await new Promise(r => setTimeout(r, 60));
+    agentA.ws.close();
+
+    // Rolled-back reconnect still reporting shaA must NOT mark staged as applied.
+    const rollbackAgent = await connectEnrolledAgent(host, apiPort, 'alice', 'PC-1', 'amd64', '1.0.5', shaA);
+    await new Promise(r => setTimeout(r, 60));
+    const afterRollback = await (await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades`, {
+      headers: { 'x-admin-key': adminKey },
+    })).json() as { reports: Array<{ status: string }> };
+    assert.equal(afterRollback.reports[0].status, 'staged');
+    rollbackAgent.ws.close();
+
+    // Upgraded reconnect reporting shaB confirms applied and receives zero duplicate upgrade frame.
+    const upgradedAgent = await connectEnrolledAgent(host, apiPort, 'alice', 'PC-1', 'amd64', '1.0.5', shaB);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(upgradedAgent.frames.length, 0);
+    const afterApplied = await (await fetch(`http://${host}:${adminPort}/api/v1/admin/upgrades`, {
+      headers: { 'x-admin-key': adminKey },
+    })).json() as { reports: Array<{ status: string }> };
+    assert.equal(afterApplied.reports[0].status, 'applied');
+    upgradedAgent.ws.close();
   } finally {
     await gw.stop();
     fs.rmSync(dir, { recursive: true, force: true });

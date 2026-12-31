@@ -84,6 +84,7 @@ export class Store {
         machine TEXT NOT NULL,
         arch TEXT NOT NULL,
         version TEXT NOT NULL,
+        sha256 TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL,
         at INTEGER NOT NULL,
         PRIMARY KEY (sequence, username, machine)
@@ -96,6 +97,10 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
     `);
+    const reportCols = this.db.prepare('PRAGMA table_info(upgrade_reports)').all() as Array<{ name: string }>;
+    if (!reportCols.some(c => c.name === 'sha256')) {
+      this.db.exec("ALTER TABLE upgrade_reports ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   private transaction<T>(fn: () => T): T {
@@ -341,23 +346,24 @@ export class Store {
     return row && Number(row.expires_at) >= now ? JSON.parse(String(row.envelope)) as ClientUpgrade : null;
   }
 
-  recordUpgradeReport(sequence: number, username: string, machine: string, arch: string, version: string, status: UpgradeStatus): void {
+  recordUpgradeReport(sequence: number, username: string, machine: string, arch: string, version: string, status: UpgradeStatus, sha256 = ''): void {
     this.transaction(() => {
       this.db.prepare(
-        'INSERT INTO upgrade_reports (sequence, username, machine, arch, version, status, at) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
-        "ON CONFLICT (sequence, username, machine) DO UPDATE SET arch=excluded.arch, version=excluded.version, status=excluded.status, at=excluded.at WHERE upgrade_reports.status != 'applied'",
-      ).run(sequence, username, machine, arch, version, status, Date.now());
+        'INSERT INTO upgrade_reports (sequence, username, machine, arch, version, sha256, status, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ' +
+        "ON CONFLICT (sequence, username, machine) DO UPDATE SET arch=excluded.arch, version=excluded.version, sha256=excluded.sha256, status=excluded.status, at=excluded.at WHERE upgrade_reports.status != 'applied'",
+      ).run(sequence, username, machine, arch, version, sha256, status, Date.now());
       this.db.exec('DELETE FROM upgrade_reports WHERE rowid NOT IN (SELECT rowid FROM upgrade_reports ORDER BY at DESC, rowid DESC LIMIT 300)');
     });
   }
 
-  confirmUpgradeRegistration(username: string, machine: string, arch: UpgradeArch, version: string): number {
-    // A matching version registration may confirm a prior handoff, even after its plan expires.
-    if (!this.db.prepare("SELECT 1 FROM upgrade_reports WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=? LIMIT 1")
-      .get(username, machine, arch, version)) return 0;
+  confirmUpgradeRegistration(username: string, machine: string, arch: UpgradeArch, version: string, binarySha256 = ''): number {
+    // A matching version (and template digest when available) confirms a prior handoff, even after plan expiry.
+    if (!this.db.prepare(
+      "SELECT 1 FROM upgrade_reports WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=? AND (sha256='' OR ?='' OR sha256=?) LIMIT 1",
+    ).get(username, machine, arch, version, binarySha256, binarySha256)) return 0;
     return Number(this.db.prepare(
-      "UPDATE upgrade_reports SET status='applied', at=? WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=?",
-    ).run(Date.now(), username, machine, arch, version).changes);
+      "UPDATE upgrade_reports SET status='applied', at=? WHERE status='staged' AND username=? AND machine=? AND arch=? AND version=? AND (sha256='' OR ?='' OR sha256=?)",
+    ).run(Date.now(), username, machine, arch, version, binarySha256, binarySha256).changes);
   }
 
   recentUpgradeReports() {

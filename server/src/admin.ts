@@ -694,7 +694,7 @@ tbody tr:last-child td{border-block-end:0}
         <div class="grid-2">
           <section class="panel">
             <h2 id="upgradeUploadTitle">上传客户端安装包</h2>
-            <p class="muted">请上传新版本未配对的通用模板 <code>DeskPingNative.exe</code>（x64 或 x86）。服务端会自动校验 PE 架构与空白 v3 配置槽；客户端静默升级时会自动迁移自身连接配置与信任码并原地替换（保持 <code>DeskPing.exe</code> 文件名与开机自启不变）。</p>
+            <p class="muted">请上传新版本未配对的通用模板 <code>DeskPingNative.exe</code>（x64 或 x86）。服务端会自动校验 PE 架构与空白 v3 配置槽，支持同版本覆盖重推，禁止低版本回退；客户端静默升级时会自动迁移自身连接配置与信任码并原地替换（保持 <code>DeskPing.exe</code> 文件名与开机自启不变）。</p>
             <form id="upgradeUploadForm" class="stack" method="post">
               <div class="row">
                 <label for="upgradeVersion">版本号<input id="upgradeVersion" placeholder="0.1.0-preview.11" required maxlength="64"></label>

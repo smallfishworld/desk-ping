@@ -79,6 +79,77 @@ export function normalizeUpgradeVersion(value: unknown): string | null {
   return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(version) ? version : null;
 }
 
+interface SemverParts {
+  nums: [number, number, number];
+  pre: string[];
+}
+
+function parseSemver(raw: string): SemverParts | null {
+  const v = normalizeUpgradeVersion(raw);
+  if (!v) return null;
+  const noBuild = v.split('+', 1)[0];
+  const dash = noBuild.indexOf('-');
+  const coreStr = dash >= 0 ? noBuild.slice(0, dash) : noBuild;
+  const preStr = dash >= 0 ? noBuild.slice(dash + 1) : '';
+  if (dash >= 0 && !preStr) return null;
+  const core = coreStr.split('.');
+  if (core.length !== 3 || !core.every(part => /^[0-9]+$/.test(part))) return null;
+  const nums: [number, number, number] = [Number(core[0]), Number(core[1]), Number(core[2])];
+  if (!nums.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  return { nums, pre: preStr ? preStr.split('.') : [] };
+}
+
+/**
+ * SemVer 2.0.0 comparison after stripping an optional leading "v"/"V".
+ * A non-semver current version (e.g. "dev") sorts older than any valid semver target.
+ */
+export function compareUpgradeVersions(a: string, b: string): number {
+  const na = normalizeUpgradeVersion(a) ?? a.trim();
+  const nb = normalizeUpgradeVersion(b) ?? b.trim();
+  if (na === nb) return 0;
+  const pa = parseSemver(na);
+  const pb = parseSemver(nb);
+  if ((pa !== null) !== (pb !== null)) return pa !== null ? 1 : -1;
+  if (!pa || !pb) return na < nb ? -1 : 1;
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] < pb.nums[i] ? -1 : 1;
+  }
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  const limit = Math.min(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < limit; i++) {
+    const ia = pa.pre[i];
+    const ib = pb.pre[i];
+    if (ia === ib) continue;
+    const da = /^[0-9]+$/.test(ia);
+    const db = /^[0-9]+$/.test(ib);
+    if (da && db) {
+      const av = BigInt(ia);
+      const bv = BigInt(ib);
+      return av < bv ? -1 : 1;
+    }
+    if (da !== db) return da ? -1 : 1;
+    return ia < ib ? -1 : 1;
+  }
+  if (pa.pre.length === pb.pre.length) return 0;
+  return pa.pre.length < pb.pre.length ? -1 : 1;
+}
+
+export type UpgradeAction = 'upgrade' | 'already_current' | 'downgrade_blocked';
+
+export function upgradeActionForAgent(
+  plan: Pick<ClientUpgrade, 'version' | 'sha256'>,
+  agentVersion: string,
+  binarySha256: string,
+): UpgradeAction {
+  const cmp = compareUpgradeVersions(plan.version, agentVersion);
+  if (cmp < 0) return 'downgrade_blocked';
+  if (cmp > 0) return 'upgrade';
+  if (isSha256Hex(binarySha256) && binarySha256 !== plan.sha256) return 'upgrade';
+  return 'already_current';
+}
+
 export function isUpgradeArch(value: unknown): value is UpgradeArch {
   return typeof value === 'string' && (UPGRADE_ARCHES as readonly string[]).includes(value);
 }

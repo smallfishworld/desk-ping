@@ -32,9 +32,10 @@ import { DESKPING_ICO, DESKPING_SVG } from './icon';
 import { AdminAuth } from './admin-auth';
 import { Logger, type LogEntry } from './logger';
 import {
-  isRecord, isRoutingNonce, isRoutingPort, isSha256Hex, isUpgradeArch,
+  compareUpgradeVersions, isRecord, isRoutingNonce, isRoutingPort, isSha256Hex, isUpgradeArch,
   matchesRoutingPlan, matchesUpgradePlan, normalizeRoutingLabel, normalizeUpgradeVersion,
   preflightRouting, publicRoutingPlan, publicUpgradePlan, RoutingIdentity, startRoutingDiscovery,
+  upgradeActionForAgent,
 } from './signed-routing';
 
 const LEVELS: Level[] = ['info', 'success', 'warning', 'error'];
@@ -57,13 +58,14 @@ interface AgentConn {
   platform: string;
   arch: string;
   agentVersion: string;
+  binarySha256: string;
   ip: string;
   connectedAt: number;
   lastSeen: number;
   retry: Map<string, { due: number; delay: number; initial?: StoredMessage; acknowledged?: boolean }>;
   acknowledgedInitials: number;
   routingSent: Set<number> | null;
-  upgradeSent: Map<number, { version: string; arch: UpgradeArch }> | null;
+  upgradeSent: Map<number, { version: string; arch: UpgradeArch; sha256: string }> | null;
 }
 
 export class Gateway {
@@ -409,7 +411,7 @@ export class Gateway {
       return false;
     }
     if (!send(agent.ws, plan)) return false;
-    sent.set(plan.sequence, { version: plan.version, arch: plan.arch });
+    sent.set(plan.sequence, { version: plan.version, arch: plan.arch, sha256: plan.sha256 });
     if (sent.size > 32) sent.delete(sent.keys().next().value!);
     return true;
   }
@@ -634,11 +636,17 @@ export class Gateway {
       }
       let eligible = 0;
       let alreadyCurrent = 0;
+      let downgradeBlocked = 0;
       for (const set of this.agents.values()) {
         for (const agent of set) {
           for (const plan of plans) {
             if (!matchesUpgradePlan(plan, agent.username, agent.machine, agent.arch)) continue;
-            if (normalizeUpgradeVersion(agent.agentVersion) === plan.version) {
+            const action = upgradeActionForAgent(plan, agent.agentVersion, agent.binarySha256);
+            if (action === 'downgrade_blocked') {
+              downgradeBlocked++;
+              continue;
+            }
+            if (action === 'already_current') {
               alreadyCurrent++;
               continue;
             }
@@ -649,10 +657,10 @@ export class Gateway {
       const audience = targetUid || targetMachine ? JSON.stringify({ targetUid, targetMachine }) : 'all';
       this.audit(
         'client_upgrade',
-        `version=${version} arches=${packages.map(p => p.arch).join(',')} target=${audience} eligible=${eligible}`,
+        `version=${version} arches=${packages.map(p => p.arch).join(',')} target=${audience} eligible=${eligible} downgradeBlocked=${downgradeBlocked}`,
       );
-      this.logger.info(`已签发客户端静默升级 version=${version} target=${audience} eligible=${eligible}`);
-      json(res, 200, { plans: plans.map(publicUpgradePlan), eligible, alreadyCurrent });
+      this.logger.info(`已签发客户端静默升级 version=${version} target=${audience} eligible=${eligible} downgradeBlocked=${downgradeBlocked}`);
+      json(res, 200, { plans: plans.map(publicUpgradePlan), eligible, alreadyCurrent, downgradeBlocked });
     });
   }
 
@@ -1208,13 +1216,15 @@ export class Gateway {
             return;
           }
           if (msg.type !== 'register' || typeof msg.username !== 'string' || !msg.username.trim() ||
-              [msg.machine, msg.platform, msg.agentVersion, msg.arch].some((v) => v !== undefined && typeof v !== 'string')) {
+              [msg.machine, msg.platform, msg.agentVersion, msg.arch, msg.binarySha256].some((v) => v !== undefined && typeof v !== 'string')) {
             ws.close(4002, 'first message must be register');
             return;
           }
           clearTimeout(registerTimeout);
           const username = msg.username.trim().toLowerCase();
           const arch = isUpgradeArch(msg.arch) ? msg.arch : '';
+          const rawSha = typeof msg.binarySha256 === 'string' ? msg.binarySha256.trim().toLowerCase() : '';
+          const binarySha256 = isSha256Hex(rawSha) ? rawSha : '';
           conn = {
             ws,
             username,
@@ -1222,6 +1232,7 @@ export class Gateway {
             platform: msg.platform ?? '',
             arch,
             agentVersion: msg.agentVersion ?? '',
+            binarySha256,
             ip: req.socket.remoteAddress ?? '',
             connectedAt: Date.now(),
             lastSeen: Date.now(),
@@ -1237,7 +1248,7 @@ export class Gateway {
             const machine = normalizeRoutingLabel(conn.machine);
             const version = normalizeUpgradeVersion(conn.agentVersion);
             if (uid && machine !== null && version)
-              this.store.confirmUpgradeRegistration(uid, machine, conn.arch, version);
+              this.store.confirmUpgradeRegistration(uid, machine, conn.arch, version, conn.binarySha256);
           }
           this.logger.info(`agent 注册 ${username}@${conn.machine} ip=${conn.ip}`);
           this.audit(
@@ -1260,7 +1271,7 @@ export class Gateway {
               if (plan) sentMigration = this.sendRoutingPlan(conn, plan);
               if (!sentMigration && isUpgradeArch(conn.arch)) {
                 const upgradePlan = this.store.nextUpgradePlan(uid, machine, conn.arch);
-                if (upgradePlan && normalizeUpgradeVersion(conn.agentVersion) !== upgradePlan.version) {
+                if (upgradePlan && upgradeActionForAgent(upgradePlan, conn.agentVersion, conn.binarySha256) === 'upgrade') {
                   this.sendUpgradePlan(conn, upgradePlan);
                 }
               }
@@ -1290,9 +1301,12 @@ export class Gateway {
           const meta = conn.upgradeSent.get(msg.sequence);
           if (uid && machine !== null && meta) {
             // A report from an old process is only a handoff, not proof the replacement ran.
-            const status = msg.status === 'applied' || (msg.status === 'already_current' &&
-              normalizeUpgradeVersion(conn.agentVersion) !== meta.version) ? 'staged' : msg.status;
-            this.store.recordUpgradeReport(msg.sequence, uid, machine, meta.arch, meta.version, status);
+            const sameBuild = compareUpgradeVersions(meta.version, conn.agentVersion) === 0 &&
+              (!isSha256Hex(conn.binarySha256) || conn.binarySha256 === meta.sha256);
+            const status = msg.status === 'applied' || (msg.status === 'already_current' && !sameBuild)
+              ? 'staged'
+              : msg.status;
+            this.store.recordUpgradeReport(msg.sequence, uid, machine, meta.arch, meta.version, status, meta.sha256);
             conn.upgradeSent.delete(msg.sequence);
             this.logger.info(`客户端升级反馈 ${uid}@${machine} #${msg.sequence} v=${meta.version} (${meta.arch}) status=${status}`);
           }

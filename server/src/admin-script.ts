@@ -821,6 +821,7 @@ export const ADMIN_JS = String.raw`
     slot_failed: { label: '内嵌配置迁移失败', tone: 'err' },
     permission_denied: { label: '目录无写入权限', tone: 'err' },
     replace_failed: { label: '替换或拉起失败', tone: 'err' },
+    downgrade_blocked: { label: '已拒绝版本回退', tone: 'warn' },
     expired: { label: '计划已过期', tone: 'warn' }
   };
 
@@ -1110,7 +1111,9 @@ export const ADMIN_JS = String.raw`
       upgradePackagesKey = '';
       upgradeReportsKey = '';
       status('upgradePublishMsg', '升级指令已下发给 ' + result.eligible + ' 台在线客户端（另有 ' +
-        (result.alreadyCurrent || 0) + ' 台已是目标版本），离线客户端上线后将自动升级。', 'ok');
+        (result.alreadyCurrent || 0) + ' 台已是目标版本' +
+        ((result.downgradeBlocked || 0) > 0 ? '，已拒绝 ' + result.downgradeBlocked + ' 台版本回退' : '') +
+        '），离线客户端上线后将自动升级。', 'ok');
       await loadUpgrades(false, true);
     } catch (error) {
       if (appActive && token === session) status('upgradePublishMsg', error.message, 'err');

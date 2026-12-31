@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,175 @@ func validSha256Hex(h string) bool {
 		}
 	}
 	return true
+}
+
+type semverParts struct {
+	nums [3]uint64
+	pre  []string
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSemver(raw string) (semverParts, bool) {
+	v := normalizeUpgradeVersion(raw)
+	if v == "" {
+		return semverParts{}, false
+	}
+	if plus := strings.IndexByte(v, '+'); plus >= 0 {
+		v = v[:plus]
+	}
+	var pre []string
+	if dash := strings.IndexByte(v, '-'); dash >= 0 {
+		preStr := v[dash+1:]
+		if preStr == "" {
+			return semverParts{}, false
+		}
+		pre = strings.Split(preStr, ".")
+		v = v[:dash]
+	}
+	core := strings.Split(v, ".")
+	if len(core) != 3 {
+		return semverParts{}, false
+	}
+	var p semverParts
+	for i := 0; i < 3; i++ {
+		if !isAllDigits(core[i]) {
+			return semverParts{}, false
+		}
+		n, err := strconv.ParseUint(core[i], 10, 64)
+		if err != nil {
+			return semverParts{}, false
+		}
+		p.nums[i] = n
+	}
+	p.pre = pre
+	return p, true
+}
+
+// compareUpgradeVersions follows SemVer 2.0.0 ordering after stripping an
+// optional leading "v"/"V". A non-semver current version (e.g. "dev") is
+// treated as older than any valid semver target.
+func compareUpgradeVersions(a, b string) int {
+	na, nb := normalizeUpgradeVersion(a), normalizeUpgradeVersion(b)
+	if na == nb {
+		return 0
+	}
+	pa, oka := parseSemver(na)
+	pb, okb := parseSemver(nb)
+	if oka != okb {
+		if oka {
+			return 1
+		}
+		return -1
+	}
+	if !oka {
+		return strings.Compare(na, nb)
+	}
+	for i := 0; i < 3; i++ {
+		if pa.nums[i] < pb.nums[i] {
+			return -1
+		}
+		if pa.nums[i] > pb.nums[i] {
+			return 1
+		}
+	}
+	if len(pa.pre) == 0 && len(pb.pre) == 0 {
+		return 0
+	}
+	if len(pa.pre) == 0 {
+		return 1
+	}
+	if len(pb.pre) == 0 {
+		return -1
+	}
+	limit := min(len(pa.pre), len(pb.pre))
+	for i := 0; i < limit; i++ {
+		ia, ib := pa.pre[i], pb.pre[i]
+		if ia == ib {
+			continue
+		}
+		da, db := isAllDigits(ia), isAllDigits(ib)
+		if da && db {
+			naVal, errA := strconv.ParseUint(ia, 10, 64)
+			nbVal, errB := strconv.ParseUint(ib, 10, 64)
+			if errA == nil && errB == nil {
+				if naVal < nbVal {
+					return -1
+				}
+				return 1
+			}
+		}
+		if da != db {
+			if da {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(ia, ib)
+	}
+	if len(pa.pre) < len(pb.pre) {
+		return -1
+	}
+	if len(pa.pre) > len(pb.pre) {
+		return 1
+	}
+	return 0
+}
+
+// templateBinarySHA256 hashes the running executable with any populated v3
+// offline config slot restored to the blank marker so the digest matches the
+// generic DeskPingNative.exe uploaded to the gateway.
+func templateBinarySHA256(exePath, currentSlot string) string {
+	if exePath == "" {
+		return ""
+	}
+	f, err := os.Open(exePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxUpgradeBytes+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > maxUpgradeBytes {
+		return ""
+	}
+	if currentSlot != "" {
+		if _, present, err := provision.Decode(currentSlot); err == nil && present {
+			slotBytes := []byte(currentSlot)
+			empty := blankSlotMarker()
+			if len(slotBytes) == len(empty) {
+				if idx := bytes.Index(data, slotBytes); idx >= 0 && bytes.Index(data[idx+len(slotBytes):], slotBytes) < 0 {
+					copy(data[idx:idx+len(empty)], empty)
+				}
+			}
+		}
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func retryTransientOp(timeout time.Duration, isTransient func(error) bool, op func() error) error {
+	deadline := time.Now().Add(timeout)
+	delay := 100 * time.Millisecond
+	for {
+		err := op()
+		if err == nil || isTransient == nil || !isTransient(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(delay)
+		if delay < 300*time.Millisecond {
+			delay += 50 * time.Millisecond
+		}
+	}
 }
 
 func (u clientUpgrade) signatureText() string {
